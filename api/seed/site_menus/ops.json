@@ -1,0 +1,9 @@
+{
+  "why": "Owner, 2026-11-25 (docs/WORKSPACE-REGROUP-PLAN.md Q1): Evals, Ask feedback and Test questions moved to the Improve Databook AI project's own site, /sites/databook-ai; their old Ops addresses 301 there. The rest of the Ops menu is unchanged, and Data health keeps its members-only status (set_menu keeps a page's status). The org register and Security analysis are added by an Ops editor in Manage site, as members-only pages.",
+  "menu": [
+    {"slug": "mcp-tools", "title": "MCP tools", "route": "maintenance.mcp-tools"},
+    {"slug": "chat-sections", "title": "Chat sections", "route": "maintenance.chat-sections"},
+    {"slug": "styleguide", "title": "Styleguide", "route": "maintenance.styleguide"},
+    {"slug": "data-health", "title": "Data health", "route": "maintenance.data-health"}
+  ]
+}

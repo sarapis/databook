@@ -10,13 +10,7 @@
     $page   = $data['page'] ?? 1;
     $pages  = $data['pages'] ?? 1;
 
-    $compact = function ($n) {
-        $n = (float) $n;
-        if ($n >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if ($n >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if ($n >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
 
     $chipLabels = ['agency' => 'Agency', 'status' => 'Status', 'method' => 'Method', 'industry' => 'Industry', 'expense_category' => 'Expense category', 'q' => 'Keyword'];
     $baseQuery = request()->query();
@@ -35,17 +29,16 @@
         $chips[] = ['text' => 'Amount: ' . ($minA !== '' ? $compact($minA) : '$0') . ' – ' . ($maxA !== '' ? $compact($maxA) : 'any'),
                     'url' => route('procurement.contracts', $remove)];
     }
-    $sortOptions = ['amount-desc' => 'Award (high → low)', 'amount-asc' => 'Award (low → high)', 'date-desc' => 'Newest', 'vendor-asc' => 'Vendor (A–Z)'];
+    // ⚠ Audit B2: the amount sort is COMMITTED money (the api puts master agreements,
+    // whose figure is a registered amount, after every committed row either way).
+    $sortOptions = ['amount-desc' => 'Committed (high → low)', 'amount-asc' => 'Committed (low → high)', 'date-desc' => 'Newest', 'vendor-asc' => 'Vendor (A–Z)'];
 @endphp
 
 @section('content')
 <div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-4); padding-bottom: var(--db-space-8);">
+    <div class="container" style="padding-bottom: var(--db-space-8);">
 
-        <div style="display: flex; align-items: baseline; gap: var(--db-space-2); margin-bottom: var(--db-space-2);">
-            <h1 style="margin: 0;">Contracts</h1>
-            <span style="color: var(--db-text-muted); font-size: var(--db-text-sm);">registered awards + spending</span>
-        </div>
+        <x-db.page-head title="Contracts" tab="City contracts" description="Registered City contracts, with what has been paid on each. Filter by agency, status, method, industry and amount." />
 
         <form method="GET" action="{{ route('procurement.contracts') }}">
             <div class="db-filter-bar">
@@ -80,11 +73,11 @@
                 </div>
                 @endforeach
                 <div class="db-field" style="flex: 0 0 auto;">
-                    <label>Award amount</label>
+                    <label>Amount</label>
                     <div style="display: flex; align-items: center; gap: 6px;">
-                        <input class="db-input" type="number" name="min_amount" value="{{ $filters['min_amount'] ?? '' }}" placeholder="Min $" style="width: 100px;" aria-label="Minimum award">
+                        <input class="db-input" type="number" name="min_amount" value="{{ $filters['min_amount'] ?? '' }}" placeholder="Min $" style="width: 100px;" aria-label="Minimum amount">
                         <span style="color: var(--db-text-muted);">–</span>
-                        <input class="db-input" type="number" name="max_amount" value="{{ $filters['max_amount'] ?? '' }}" placeholder="Max $" style="width: 100px;" aria-label="Maximum award">
+                        <input class="db-input" type="number" name="max_amount" value="{{ $filters['max_amount'] ?? '' }}" placeholder="Max $" style="width: 100px;" aria-label="Maximum amount">
                     </div>
                 </div>
                 <button type="submit" class="db-btn db-btn-primary">Apply filters</button>
@@ -121,7 +114,7 @@
                         <th>Contract</th>
                         <th>Agency</th>
                         <th>Vendor</th>
-                        <th style="text-align: right;">Award</th>
+                        <th style="text-align: right;">Amount</th>
                         <th style="text-align: right;">Spent</th>
                         <th style="width: 130px;">Utilization</th>
                         <th>Status</th>
@@ -132,6 +125,12 @@
                     @php
                         $pct = $c['pct_used'] ?? null;
                         $registered = ($c['status'] ?? '') === 'Registered';
+                        // One owner for the cell: current-else-award, a master's registered
+                        // amount labelled, never "$0" for a missing figure (ContractAmount).
+                        [$amtText, $amtNote] = \App\Custom\ContractAmount::cell($c, $compact);
+                        if (($c['amount_kind'] ?? '') === 'in_approval' && $amtText !== 'Not registered') {
+                            $amtNote = 'in approval, not committed';
+                        }
                     @endphp
                     <tr class="se-row" data-target="cdet-{{ $i }}" style="cursor: pointer;">
                         <td style="color: var(--db-gray-500);"><button type="button" class="db-row-toggle" aria-expanded="false" aria-label="Expand row"><i class="bi bi-chevron-right"></i></button></td>
@@ -141,8 +140,8 @@
                         </td>
                         <td style="color: var(--db-text-muted);">{{ $c['agency'] ?? '—' }}</td>
                         <td><a href="{{ route('procurement.vendors', ['q' => $c['vendor_name'] ?? '']) }}">{{ $c['vendor_name'] ?? 'Unknown' }}</a></td>
-                        <td style="text-align: right; color: var(--db-primary); font-weight: var(--db-weight-semibold); font-variant-numeric: tabular-nums;">{{ $compact($c['award_amount'] ?? 0) }}</td>
-                        <td style="text-align: right; color: var(--db-primary); font-variant-numeric: tabular-nums;">{{ $compact($c['spent_to_date'] ?? 0) }}</td>
+                        <td style="text-align: right; color: var(--db-primary); font-weight: var(--db-weight-semibold); font-variant-numeric: tabular-nums;">{{ $amtText }}@if($amtNote !== '')<div style="color: var(--db-text-muted); font-size: var(--db-text-2xs); font-weight: normal;">{{ $amtNote }}</div>@endif</td>
+                        <td style="text-align: right; color: var(--db-primary); font-variant-numeric: tabular-nums;">{{ ($c['spent_to_date'] ?? null) === null ? '—' : $compact($c['spent_to_date']) }}</td>
                         <td>
                             @if($pct !== null)
                             <div style="display: flex; align-items: center; gap: 6px;">
@@ -160,14 +159,14 @@
                     <tr class="db-row-detail se-detail" id="cdet-{{ $i }}" style="display: none;">
                         <td colspan="8">
                             <dl class="db-detail-grid">
-                                <div><dt>Award amount</dt><dd style="font-variant-numeric: tabular-nums;">${{ number_format((float) ($c['award_amount'] ?? 0)) }}</dd></div>
-                                <div><dt>Spent to date</dt><dd style="font-variant-numeric: tabular-nums;">${{ number_format((float) ($c['spent_to_date'] ?? 0)) }}</dd></div>
-                                <div><dt>Payments</dt><dd>{{ number_format($c['payment_count'] ?? 0) }}</dd></div>
+                                <div><dt>Award amount</dt><dd style="font-variant-numeric: tabular-nums;">{{ ($c['award_amount'] ?? null) === null ? 'None on record' : '$' . number_format((float) $c['award_amount']) }}</dd></div>
+                                <div><dt>Spent to date</dt><dd style="font-variant-numeric: tabular-nums;">{{ ($c['spent_to_date'] ?? null) === null ? 'Loading — reload in a minute' : '$' . number_format((float) $c['spent_to_date']) }}</dd></div>
+                                <div><dt>Payments</dt><dd>{{ ($c['payment_count'] ?? null) === null ? '—' : number_format($c['payment_count']) }}</dd></div>
                                 <div><dt>Expense category</dt><dd>{{ ($c['expense_category'] ?? '') ?: '—' }}</dd></div>
                                 <div><dt>Method</dt><dd>{{ ($c['award_method'] ?? '') ?: ($c['procurement_method'] ?? '—') }}</dd></div>
                                 <div><dt>Industry</dt><dd>{{ $c['industry'] ?? '—' }}</dd></div>
-                                <div><dt>Start</dt><dd>{{ $c['start_date'] ?? '—' }}</dd></div>
-                                <div><dt>End</dt><dd>{{ $c['end_date'] ?? '—' }}</dd></div>
+                                <div><dt>Start</dt><dd>{{ \App\Custom\DateText::date($c['start_date'] ?? null) ?? '—' }}</dd></div>
+                                <div><dt>End</dt><dd>{{ \App\Custom\DateText::date($c['end_date'] ?? null) ?? '—' }}</dd></div>
                                 @if(!empty($c['purpose']))
                                 <div style="grid-column: 1 / -1;"><dt>Purpose</dt><dd>{{ $c['purpose'] }}</dd></div>
                                 @endif

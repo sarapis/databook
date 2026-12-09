@@ -114,9 +114,13 @@ def test_every_capital_page_title_is_the_same_size_as_its_siblings():
     checked = 0
     for view in PAGE_VIEWS:
         src = _blade_code(_read(os.path.join(VIEWS, view + '.blade.php')))
-        tag = re.search(r'<h1[^>]*>', src)
+        tag = re.search(r'<h1[^>]*>|<x-db\.page-head\b', src)
         assert tag, '%s declares no <h1>' % view
         checked += 1
+        if tag.group(0).startswith('<x-db.page-head'):
+            # The Data pages' one header (owner, 2026-10-30) titles the page with its own
+            # size pair (h1.db-page-head-title, smaller on a phone), the same on every sibling.
+            continue
         assert 'db-profile-title' in tag.group(0), (
             '%s titles itself %s — with no `db-profile-title` it renders the '
             'browser default 36px at every width, against 30px/24px on every '
@@ -131,7 +135,8 @@ def test_every_capital_page_declares_exactly_one_h1():
         path = os.path.join(VIEWS, view + '.blade.php')
         assert os.path.exists(path), 'a named capital page view is gone: %s' % view
         src = _blade_code(_read(path))
-        n = len(re.findall(r'<h1[\s>]', src))
+        # <x-db.page-head> renders the page's <h1> (components/db/page-head.blade.php).
+        n = len(re.findall(r'<h1[\s>]|<x-db\.page-head\b', src))
         checked += 1
         assert n == 1, (
             '%s declares %d <h1> elements; a page has exactly one, and it is '
@@ -146,7 +151,8 @@ def test_the_h1_is_the_first_heading_in_each_capital_page():
     BELOW the `<h2>` that named the page. The outline is about ORDER."""
     for view in PAGE_VIEWS:
         src = _blade_code(_read(os.path.join(VIEWS, view + '.blade.php')))
-        heads = [(m.start(), m.group(1)) for m in re.finditer(r'<(h[1-6])[\s>]', src)]
+        heads = [(m.start(), 'h1' if m.group(0).startswith('<x-db') else m.group(1))
+                 for m in re.finditer(r'<(h[1-6])[\s>]|<x-db\.page-head\b', src)]
         if not heads:
             continue
         first = heads[0][1]

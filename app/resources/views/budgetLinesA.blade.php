@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="NYC Capital Projects Budget Lines." />
-	<meta rel="canonical" href="{!! route('budgetLines') !!}" />
 @endsection
 
 
@@ -24,11 +23,11 @@
 		select.filter {width: 46%;}
 	</style>
 	<script>
-		var FAMILY_SLUGS = {!! json_encode(array_values($famSlugs ?? [])) !!}
+		var FAMILY_SLUGS = {{ Js::from(array_values($famSlugs ?? [])) }}
 		var table = null
 		
-		var data = {!! json_encode($data) !!}
-		var colors = ['#1f5673', '#759FBC', '#90C3C8', '#B9B8D3', '#463730']
+		var data = {{ Js::from($data) }}
+		var colors = DBChart.palette   // the design system's categorical palette (js/db-charts.js)
 
 		$(document).ready(function() {
 			table = $('#budgLines').DataTable( {
@@ -37,7 +36,7 @@
 				order: [[1, 'asc']],
 				dom: '<"toolbar container-flex"<"row ml-4">>frtip',
 				ajax: function (url, cb) {
-					fapireq("{!! $dataUrl !!}", cb);
+					fapireq({{ Js::from($dataUrl) }}, cb);
 			    },
 				columns: [
 					{data: 'Published Date', visible: false},
@@ -87,66 +86,28 @@
 				@endif	
 
 				initComplete: function () {
-					this.api().columns([2,4]).every(function () {						// pubdate
-						var tt = {2: 'Project Type Name', 4: 'Funding Type'}
-						var column = this;
-						var select = $('<select class="filter" id="filter-' + column[0][0] + '" aria-controls="budgLines"><option value="">- ' + $(column.header()).text() + ' -</option></select>')
-							.appendTo($('div.toolbar .row'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+					// ⚠ SUBSTRING match, not exact, on purpose: the old code escapeRegex'd the value
+					// and handed it to a NON-regex search, which is a substring match (that also
+					// missed any value holding a regex special, the backslashes being searched for).
+					DBTable.columnFilters(this.api(), { columns: [2, 4] });
 
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+d+'</option>' )
-						});
-					});
-
-					this.api().columns([0]).every(function () {						// pubdate
-						var column = this;
-						var select = $('<select class="filter" style="width: 100%;" id="filter-' + column[0][0] + '" aria-controls="budgLines"><option value="">- Published Date -</option></select>')
-							//.appendTo($('div.toolbar .row'))
-							.appendTo($('#pub_date_filter'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-								graphsUpdate();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							//while ((t = rg.exec(d)) !== null) {
-							//	tt.push(t[1])
-							//}
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+toDashDate(d)+'</option>' )
-						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-							//select.val('20210426').trigger('change')
-						}, 700);
-					});
+					// The publication date sits in the summary table's #pub_date_filter cell and
+					// redraws the charts. Its visible heading is the cell beside it, so the builder's
+					// label is kept for screen readers only.
+					var pub = DBTable.columnFilters(this.api(), {
+						columns: [0],
+						into: '#pub_date_filter',
+						labels: {0: 'Publication date'},
+						format: {0: toDashDate},
+						onChange: function () { graphsUpdate(); },
+					})[0];
+					// ⚠ width 100%: the page's own `select.filter {width: 46%}` would halve it in the cell.
+					pub.css('width', '100%').siblings('label').addClass('visually-hidden');
+					// Open on the LATEST publication, as the page always has.
+					setTimeout(function(){
+						pub.val(pub.find('option').last().val()).trigger('change');
+					}, 700);
 					
 				}
 			});
@@ -269,7 +230,7 @@
 							return '';
 						  },
 						  labelTextColor: function(context) {
-							return '#444';
+							return DBChart.navy;
 						  }
 						}
 					  },
@@ -418,7 +379,8 @@
 		function ftChartUpd(chart, data) {
 			var datasets = []
 			var labels = {}
-			var colors = {'City': '#1f5673', 'Federal': '#759FBC', 'State': '#90C3C8', 'Private': '#B9B8D3'}
+			// Funding sources in the design palette: the City navy, then the accent ramp.
+			var colors = {'City': DBChart.navy, 'Federal': DBChart.accent, 'State': DBChart.palette[3], 'Private': DBChart.palette[7]}
 			for (const [label, dd] of Object.entries(data)) {
 				console.log(dd)
 				if (dd) {
@@ -430,7 +392,7 @@
 						borderColor: colors[label],
 						borderWidth: 2,
 						pointBackgroundColor: 'transparent',
-						pointBorderColor: '#CCCCCC',
+						pointBorderColor: DBChart.border,
 						pointBorderWidth: 3,
 						pointHoverBorderColor: 'rgba(0, 0, 0, 0.8)',
 						pointHoverBorderWidth: 6,
@@ -449,22 +411,20 @@
 	</script>
 <div class="inner_container">
 
-	<div class="db-eyebrow mt-4">Projects</div>
-	<h1 class="db-profile-title">Budget Lines</h1>
-	<div class="row justify-content-center">
-		<div class="col-md-9 my-4">
-			<p class="lead">The Mayor submits an <a target="_blank" href="https://data.cityofnewyork.us/City-Government/Capital-Budget/46m8-77gv/about_data">Executive Capital Budget</a> for approval by the City Council every year. That budget contains budget lines that are used to fund specific capital projects.</p>
-		</div>
-		<div class="col-md-3 mt-2" id="org_summary">
-			<table class="table-sm stats-table" width="100%">
-				<thead>
-					<tr>
-					<th scope="col" width="50%" class="text-center px-0" data-content="See the project info published on specific dates.">Publication Date&nbsp;<small><i class="bi bi-question-circle-fill ml-1" style="top:-1px; position:relative;"></i></small></th>
-					<th scope="col" width="50%" id="pub_date_filter"></th>
-					</tr>
-				</thead>
-			</table>
-		</div>
+	<div class="container">
+		<x-db.page-head title="Budget Lines">
+			The budget lines in the Mayor's <a target="_blank" href="https://data.cityofnewyork.us/City-Government/Capital-Budget/46m8-77gv/about_data">Executive Capital Budget</a>, which the City Council approves each year, that fund specific capital projects.
+			<x-slot:actions>
+				<table class="table-sm stats-table" id="org_summary">
+					<thead>
+						<tr>
+						<th scope="col" class="text-center px-0" data-content="See the project info published on specific dates.">Publication Date&nbsp;<small><i class="bi bi-question-circle-fill ml-1" style="top:-1px; position:relative;"></i></small></th>
+						<th scope="col" id="pub_date_filter"></th>
+						</tr>
+					</thead>
+				</table>
+			</x-slot:actions>
+		</x-db.page-head>
 	</div>
 
 	<div class="container">

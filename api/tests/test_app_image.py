@@ -12,7 +12,7 @@ thing that justifies it: while the base image is still PHP 7.4 the flag must be
 present (or the build is broken), and the moment the base image moves off 7.4 the
 flag must be gone.
 
-Also pinned here: no `#` comment inside a `\`-continued RUN. A comment there
+Also pinned here: no `#` comment inside a `\\`-continued RUN. A comment there
 swallows the lines that follow and breaks the build — hit for real while writing
 the CDN-retry work (#377), and this file's own fix sits next to that exact shape.
 """
@@ -135,3 +135,26 @@ def test_no_comment_hides_inside_a_continued_run():
             assert not line.lstrip().startswith('#'), (
                 'a `#` comment sits inside a continued RUN and will swallow the '
                 'lines after it:\n  %s\nMove it above the RUN.' % '\n  '.join(run))
+
+
+def test_phpredis_is_built_from_a_checksummed_tarball_never_pecl():
+    """No build step may depend on pecl.php.net being up.
+
+    `pecl install redis` failed CI's smoke twice on 2026-10-21 (#933, #939:
+    "No releases available for package pecl.php.net/redis") during a pecl.php.net
+    outage; a prod rebuild that missed the layer cache would have failed the same
+    way. The extension now comes from GitHub's tag tarball, verified by sha256
+    before it is unpacked, so the download is pinned AND checked.
+    """
+    runs = [' '.join(r) for r in _runs(_code())]
+    assert not [r for r in runs if 'pecl ' in r], \
+        'a RUN calls pecl again: the build then fails whenever pecl.php.net is down'
+    redis = [r for r in runs if 'phpredis' in r]
+    assert len(redis) == 1, 'expected exactly one RUN that builds phpredis, found %d' % len(redis)
+    run = redis[0]
+    assert 'sha256sum -c' in run, 'the phpredis tarball is unpacked without a checksum check'
+    assert run.index('sha256sum -c') < run.index('tar -x'), \
+        'the checksum must be verified BEFORE the tarball is unpacked'
+    assert re.search(r'(?m)^ARG PHPREDIS_SHA256=[0-9a-f]{64}$', _code()), \
+        'PHPREDIS_SHA256 must be pinned to a full sha256 in the Dockerfile'
+    assert 'docker-php-ext-install redis' in run

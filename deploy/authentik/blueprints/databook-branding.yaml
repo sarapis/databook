@@ -1,0 +1,176 @@
+version: 1
+metadata:
+  name: Databook - branding and the return to databook.nyc after sign-out
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# The sign-in pages and emails should read as Databook, not as stock Authentik
+# (IdP spike, "not tested: branding"). Assets: deploy/authentik/branding, mounted
+# at /web/dist/custom, which Authentik serves as /static/dist/custom/.
+entries:
+  - model: authentik_brands.brand
+    identifiers: {domain: authentik-default}
+    attrs:
+      # ⚠⚠ Set HERE, not left to Authentik's own default-brand.yaml. On prod's
+      # first start (2026-10-01) this blueprint created the brand first, without
+      # `default` or flows; Authentik's then failed ("domain must be unique"), so
+      # the brand had NO authentication flow and Authentik fell back to the first
+      # authentication flow it found: Sign in opened the passkey-only page.
+      # (test_the_brand_is_the_default_and_names_its_flows)
+      default: true
+      flow_authentication: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      flow_invalidation: !Find [authentik_flows.flow, [slug, default-invalidation-flow]]
+      flow_user_settings: !Find [authentik_flows.flow, [slug, default-user-settings-flow]]
+      branding_title: Databook
+      # ⚠ Light, always: Authentik otherwise follows the browser's dark-mode
+      # preference, and a dark card on Databook's light page left the "Sign up"
+      # link nearly unreadable (seen in the harness). databook.nyc is light-only.
+      attributes:
+        settings:
+          theme:
+            base: light
+      branding_logo: /static/dist/custom/databook-wordmark.svg
+      branding_favicon: !Format ["%sfavicon.ico", !Env [DATABOOK_WEB_HOME, "https://databook.nyc/"]]
+      # Databook's tokens (app/public/css/databook-tokens.css): primary navy
+      # #162e51, brand orange #ff941f, accent #2491ff, Public Sans.
+      branding_custom_css: |
+        :root, :host {
+          --pf-global--primary-color--100: #162e51;
+          --pf-global--primary-color--200: #0b1f3a;
+          --pf-global--link--Color: #1f3a63;
+          --pf-global--link--Color--hover: #0b1f3a;
+          --pf-global--FontFamily--sans-serif: 'Public Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+          --pf-global--FontFamily--heading--sans-serif: 'Public Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+        }
+        .pf-c-background-image { display: none !important; }
+        .pf-c-login, :host(ak-flow-executor) { background: #f3f6fa !important; }
+        .pf-c-login__main { border-top: 4px solid #162e51; border-radius: 4px; box-shadow: 0 4px 10px rgba(11,31,58,0.08); }
+        .pf-c-button.pf-m-primary { background-color: #162e51; }
+        .pf-c-button.pf-m-primary:hover { background-color: #0b1f3a; }
+        .pf-c-login__main-header-desc, .pf-c-form__helper-text { color: #4a5568; }
+        /* The footer ("Powered by authentik") and the language picker are white,
+           made for Authentik's photo background; on Databook's light page they
+           vanished (seen in the harness). */
+        ul.pf-c-list.pf-m-inline li, ul.pf-c-list.pf-m-inline a { color: #4a5568 !important; }
+        select.ak-m-capitalize { color: #4a5568 !important; }
+        /* "Use a security key" (Authentik's fixed string for the passwordless
+           link) reads as hardware-only; Databook's word is passkey. APPEND, never
+           replace: CSS cannot take the stock text out of the accessibility tree,
+           so hiding it made Chrome name the link "Use a security key Use a
+           passkey" and collapsed the button (measured in the harness). Appended,
+           both sighted and screen-reader users get "Use a security key or
+           passkey". Selector: Authentik's own data-ouia-component-id.
+           ⚠ PatternFly draws the button's border with an absolutely placed
+           ::after, so the words landed on top of the label: the ::after flows
+           inline here, and the border moves onto the link itself. */
+        a[data-ouia-component-id="passwordless"] {
+          border: 1px solid var(--pf-global--primary-color--100, #162e51);
+        }
+        a[data-ouia-component-id="passwordless"]::after {
+          content: "or passkey"; position: static; border: 0;
+        }
+        /* "Log in to continue to Databook." (Authentik's fixed prelude) repeats the
+           heading with the other verb. Hidden as a WHOLE element: display:none
+           also takes it out of the accessibility tree, unlike hiding words inside
+           an element (see "or passkey" above). The button's own label is set in
+           deploy/authentik/locale (Email me a sign-in link). */
+        :host(ak-stage-identification) .pf-c-form > p:first-child { display: none; }
+        /* The "check your inbox" page (sign-in, sign-up, and an address with no
+           account, which must read the same) says nothing about what to do when
+           no email comes. APPENDED, so screen readers get both sentences.
+           ⚠ The second sentence (owner, 2026-10-05: he typed an address with no
+           account and waited for a link that never comes) says WHO gets a link
+           without saying whether THIS address has an account: it reads the same
+           on every path. Since 2026-10-30 (owner) an address with no account is
+           emailed a link to create one, and the sentence says so instead. */
+        :host(ak-stage-email) .pf-c-form > .pf-c-form__group:first-child > p::after {
+          content: "No email after a few minutes? Check your spam folder and the address you typed. If this address has no Databook account yet, the email we send lets you create one.";
+          display: block; margin-top: 12px; color: #4a5568;
+        }
+        /* ── Layout (2026-10-02 review) ─────────────────────────────────────── */
+        /* Inputs: PatternFly underlines a field until it is focused, so the
+           focused sign-in field looked boxed and the sign-up fields looked like
+           lines. Every field is boxed. */
+        .pf-c-form-control {
+          border: 1px solid #8a94a6 !important; border-radius: 4px;
+          --pf-c-form-control--after--BorderBottomWidth: 0;
+        }
+        .pf-c-form-control:focus { border-color: #162e51 !important; }
+        /* The sign-up terms box sat ~60px from its sentence. */
+        /* A two-column grid, not flex: the "Required." helper is a sibling and
+           must stay under the sentence (flex put it beside it). */
+        .pf-c-check { display: grid !important; grid-template-columns: auto 1fr; column-gap: 10px; align-items: start; }
+        .pf-c-check__input { margin-top: 4px; }
+        .pf-c-check__label { margin: 0 !important; }
+        .pf-c-check > .pf-c-form__helper-text { grid-column: 2; margin-top: 2px; }
+        /* Google, GitHub and LinkedIn were small text links under a full-width
+           passkey button; for most people they are the way in. Full-width
+           buttons, one per row (their accessible names are Authentik's own
+           "Continue with GitHub" etc.). */
+        fieldset[name="login-sources"] { display: flex; flex-direction: column; gap: 8px; }
+        fieldset[name="login-sources"] .source-button {
+          width: 100%; justify-content: center;
+          border: 1px solid #162e51; border-radius: 3px; padding: 8px 12px;
+        }
+        /* The access-denied page (a reviewer or admin trying the email link or
+           LinkedIn) led with a red X and "Request has been denied."; the line
+           saying what to do instead was small grey text. The icon and the
+           generic heading are hidden whole; the message is the text. */
+        :host(ak-stage-access-denied) ak-empty-state::part(icon),
+        :host(ak-stage-access-denied) ak-empty-state::part(heading) { display: none; }
+        :host(ak-stage-access-denied) ak-empty-state [slot="body"] p {
+          font-size: 1rem; color: #1a202c; line-height: 1.5;
+        }
+        /* The avatar: initials in a colour from outside Databook's palette. The
+           address and "Not you?" stay. (Gravatar lookups are off as well: see
+           scripts/identity-tenant-settings.sh.) */
+        :host(ak-form-static) .pf-c-avatar { display: none; }
+        /* Language picker: Databook's pages and emails are English only, so a
+           translated card around English text helped no one; on a phone it
+           also overlapped the card. */
+        ak-locale-select { display: none !important; }
+        /* "Powered by authentik" and the footer links rendered with a blurry
+           shadow made for a photo background. */
+        .pf-c-login__footer { filter: none !important; }
+        ul.pf-c-list.pf-m-inline li, ul.pf-c-list.pf-m-inline a { text-shadow: none !important; }
+        /* "Back to Databook.nyc" (identity-tenant-settings.sh) and "Powered by
+           authentik" side by side, centred under the card. */
+        /* Authentik lays the list out as a grid with named start/end tracks,
+           which left-aligned the link: a centred, wrapping flex row instead. */
+        ak-brand-links ul.pf-c-list.pf-m-inline {
+          display: flex !important; flex-wrap: wrap; justify-content: center; gap: 4px 24px;
+        }
+        ak-brand-links ul.pf-c-list.pf-m-inline li { white-space: nowrap; }
+        /* Success toasts surface on the NEXT Authentik page ("Email address
+           confirmed." appeared on Add a passkey, minutes later), and every
+           Databook flow ends on databook.nyc, so that next page is always the
+           wrong moment. Errors and warnings still show. */
+        .pf-c-alert-group.pf-m-toast .pf-c-alert.pf-m-success { display: none; }
+
+  # ── Signing out ends at databook.nyc, not at the IdP's sign-in page ──────────
+  # The full logout (UserLogoutStage, which ends the IdP session: measured, the
+  # provider flow alone left it alive), then a redirect home. The databook-web
+  # provider uses this flow (databook-signin.yaml).
+  - model: authentik_flows.flow
+    id: flow-signout
+    identifiers: {slug: databook-sign-out}
+    attrs:
+      name: Databook sign-out
+      title: Signing you out
+      designation: invalidation
+      authentication: none
+  - model: authentik_stages_user_logout.userlogoutstage
+    id: s-logout
+    identifiers: {name: databook-user-logout}
+  - model: authentik_stages_redirect.redirectstage
+    id: s-home
+    identifiers: {name: databook-return-home}
+    attrs:
+      mode: static
+      # /signed-out says so, with a way back in (it used to be the home page
+      # with no sign it had worked).
+      target_static: !Format ["%ssigned-out", !Env [DATABOOK_WEB_HOME, "https://databook.nyc/"]]
+      keep_context: false
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-signout, stage: !KeyOf s-logout, order: 10}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-signout, stage: !KeyOf s-home, order: 20}

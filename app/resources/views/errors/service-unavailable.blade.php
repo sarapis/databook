@@ -1,7 +1,9 @@
 @extends('layout')
 
+@php $pagetitle = 'Temporarily unavailable'; @endphp
+
 @section('head')
-	<meta name="description" content="Temporarily unavailable — Databook.NYC" />
+	<meta name="description" content="Databook could not load this page just now. It will try again in a few seconds." />
 	{{-- Auto-retry: the API is briefly unreachable (e.g. a routine deploy restart),
 	     so reload this same URL shortly instead of stranding the visitor on an error. --}}
 	<meta http-equiv="refresh" content="5">

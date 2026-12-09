@@ -19,7 +19,7 @@
             <div class="db-hero-copy">
                 <div class="db-eyebrow" style="color: var(--db-accent);">Agency</div>
                 <h1>{{ $agency['name'] ?? 'Agency' }}</h1>
-                <p style="max-width: 62ch; font-size: var(--db-text-lg); line-height: 1.5; color: var(--db-text-on-navy-muted); margin: var(--db-space-2) 0 0;">Procurement overview — contracts, solicitations, vendors, and actual Checkbook spending for {{ $agency['name'] ?? 'this agency' }}.</p>
+                <p style=" font-size: var(--db-text-lg); line-height: 1.5; color: var(--db-text-on-navy-muted); margin: var(--db-space-2) 0 0;">Procurement overview — contracts, solicitations, vendors, and actual Checkbook spending for {{ $agency['name'] ?? 'this agency' }}.</p>
                 <form action="{{ route('procurement.transactions.search') }}" method="GET" style="margin-top: var(--db-space-4); max-width: 620px;">
                     <input type="hidden" name="agency" value="{{ $agency['name'] ?? '' }}">
                     <div class="db-search">

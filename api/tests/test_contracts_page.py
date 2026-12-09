@@ -9,6 +9,11 @@ section's money rule is `digitalscope.value_sql`: coalesce(current, award).
 import io
 import os
 import re
+import importlib.util as _ilu  # noqa: E402
+_ab_spec = _ilu.spec_from_file_location(  # tests/ is a package: load the helper by path
+    'agencybands', __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)), 'agencybands.py'))
+_ab = _ilu.module_from_spec(_ab_spec); _ab_spec.loader.exec_module(_ab)
+outside_agency_bands = _ab.outside_agency_bands
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..'))
 OCE = os.path.join(ROOT, 'api/routers/oce.py')
@@ -70,7 +75,7 @@ def test_the_band_charts_have_one_owner():
 
 def test_both_pages_get_the_pies_from_one_fold():
     ctrl = _read(CTRL)
-    assert ctrl.count('self::_contractsBookSlices($shared)') == 2, \
+    assert outside_agency_bands(ctrl, 'self::_contractsBookSlices($shared)') == 2, \
         "the Overview and the Contracts page no longer share one slice fold"
     assert ctrl.count("self::_slices($agRows") == 1, \
         "the agency pie is folded in more than one place"
@@ -87,7 +92,7 @@ def test_the_flag_mix_covers_every_flag_as_a_share_of_the_queue():
         "the flag mix no longer walks the same flag list the filter offers"
     assert "$expCount > 0 ? 100 * $n / $expCount : 0" in block, \
         "the flag mix is not a share of the queue"
-    assert "route('research.digital-reform.review', ['expiring_flag' => $fm['key']]) }}#expiring-contracts" in ct, \
+    assert "RenewalQueue::href(['expiring_flag' => $fm['key']], 'expiring-contracts')" in ct, \
         "a flag row no longer links into the filtered Renewal Review Queue"
 
 
@@ -99,9 +104,6 @@ def test_the_page_lead_is_one_sentence_again():
     assert lead.count('searchable below') == 0 and lead.count('.') == 1, lead
 
 
-REVIEW = os.path.join(VIEWS, 'digital-reform-review.blade.php')
-
-
 def test_renewing_soon_is_the_queues_first_ten_and_links_to_the_queue():
     """The Contracts page shows the ten soonest, read-only, and links to the
     queue's own page. ⚠ It must never carry the queue's filters: those URLs
@@ -111,7 +113,7 @@ def test_renewing_soon_is_the_queues_first_ten_and_links_to_the_queue():
     block = ct[i:ct.index('</section>', i)]
     assert "array_slice($expiring['contracts'] ?? [], 0, 10)" in block, \
         "Renewing soon no longer shows the queue's first ten"
-    assert "route('research.digital-reform.review')" in block, \
+    assert "RenewalQueue::href()" in block, \
         "Renewing soon no longer links to the Renewal Review Queue"
     assert '<form' not in block and '<select' not in block, \
         "Renewing soon grew filters — the tool is the queue's own page"
@@ -127,11 +129,13 @@ def test_old_queue_urls_on_contracts_redirect_to_the_queue():
     ctrl = _read(CTRL)
     fn = ctrl[ctrl.index('public function digitalReformExpiring('):]
     fn = fn[:fn.index('\n    }\n')]
-    assert 'self::QUEUE_PARAMS' in fn and "redirect()->route('research.digital-reform.review', $request->query())" in fn
+    # Since the Opportunities plan's step 6 the queue is the Workspace's Opportunities task:
+    # the old filters it keeps are carried by WorkspaceMoves (test_opportunities_workspace.py).
+    assert 'self::QUEUE_PARAMS' in fn and "redirect(\\App\\Custom\\WorkspaceMoves::renewals($request->query()))" in fn
     params = re.search(r"QUEUE_PARAMS = \[(.*?)\];", ctrl, re.S).group(1)
-    form = _read(REVIEW)
-    for name in set(re.findall(r'name="(expiring_[a-z]+)"', form)):
-        assert f"'{name}'" in params, f"{name} is a queue control but not in QUEUE_PARAMS"
+    moves = _read(os.path.join(ROOT, 'app', 'app', 'Custom', 'WorkspaceMoves.php'))
+    for name in set(re.findall(r"'(expiring_[a-z]+)' =>", moves)):
+        assert f"'{name}'" in params, f"{name} is carried to the new queue but is not a queue parameter"
 
 
 def test_the_queue_export_is_every_matching_row_and_says_when_it_is_not():
@@ -144,8 +148,10 @@ def test_the_queue_export_is_every_matching_row_and_says_when_it_is_not():
     oce = _read(OCE)
     assert 'expiring_limit = min(max(1, expiring_limit), 1000)' in oce, \
         "the API caps the queue below the export's page size"
-    assert "request()->except(['expiring_page', 'expiring_limit'])" in _read(REVIEW), \
-        "the export link no longer carries the current filters"
+    routes = _read(os.path.join(ROOT, 'app', 'routes', 'web.php'))
+    assert "Route::get('/review/opportunities/export', [ProcurementController::class, 'digitalReformReviewExport'])" in routes
+    assert "redirect(\\App\\Custom\\WorkspaceMoves::export(request()->query()), 301)" in routes, \
+        "the old export address no longer carries the current filters"
 
 
 AGREEMENTS = os.path.join(VIEWS, 'digital-reform-agreements.blade.php')
@@ -160,8 +166,11 @@ def test_the_pipeline_on_agreements_comes_from_the_one_owner():
     fn = fn[:fn.index("return view('procurement.digital-reform-agreements'")]
     assert "$this->digitalReformViewData($request)['pipeline']" in fn, \
         "the Agreements page no longer reads the shared pipeline figure"
-    assert 'reqOCE' in fn and fn.count('reqOCE') == 1, \
-        "the Agreements page makes a second request for the pipeline"
+    # Every api call it makes is named: the masters list, and (2026-10-18) the
+    # requirements-estimates section. Neither is a pipeline query.
+    calls = re.findall(r"reqOCE\('([^'?]+)", fn)
+    assert sorted(calls) == ['/oce/digital-reform/masters', '/oce/licenses/requirements-estimates'], \
+        f"the Agreements page makes a second request for the pipeline: {calls}"
 
 
 def test_a_pending_agreement_names_registered_ones_as_a_fact_not_a_successor():
@@ -194,9 +203,13 @@ def test_the_index_agency_filter_is_bound_keyed_and_forwarded():
     assert "contract_agency: str = ''" in oce
     assert '{contract_segment}:{contract_agency}:' in oce, \
         "contract_agency is not in the /all cache key — one agency's table serves all"
-    assert 'filt += f" AND c.agency = ${len(params)}"' in oce, \
+    # ⚠ By organisation since 2026-10-20 (audit C12): still bound, over the
+    # organisation's spellings rather than one string.
+    assert 'filt += f" AND c.agency = ANY(${len(params)}::text[])"' in oce, \
         "the agency filter is not a bound parameter"
-    assert '"agencies": [r[\'a\'] for r in (ag or [])]' in oce, \
+    assert 'params.append(sorted(agencyalias.spellings_for(ident, contract_agency)))' in oce, \
+        "the agency filter no longer expands an option to every spelling of its organisation"
+    assert '"agency_options": agencyalias.options(ident)' in oce, \
         "the Agency dropdown has no served options"
     ctrl = _read(CTRL)
     assert "'contract_agency' => $contractAgency," in ctrl, \

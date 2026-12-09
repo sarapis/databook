@@ -84,7 +84,16 @@ probe() { curl -s -o /dev/null -w '%{http_code}' --max-time 40 "$BASE$1"; }
 # the flake at its source rather than retrying until it passes.
 for u in "${URLS[@]}"; do probe "$u" >/dev/null; done
 
-observed=$(for u in "${URLS[@]}"; do printf '%s\t%s\n' "$(probe "$u")" "$u"; done)
+# The measured pass keeps each page's body, for the inline-script check below.
+BODIES=$(mktemp -d)
+trap 'rm -rf "$BODIES"' EXIT
+n=0
+observed=$(for u in "${URLS[@]}"; do
+  n=$((n + 1))
+  code=$(curl -s -o "$BODIES/$(printf '%04d' "$n").html" -w '%{http_code}' --max-time 40 "$BASE$u")
+  [ "$code" = "200" ] || rm -f "$BODIES/$(printf '%04d' "$n").html"
+  printf '%s\t%s\n' "$code" "$u"
+done)
 
 if [ "$MODE" = "--baseline" ]; then
   printf '# frontend page-family baseline — see scripts/frontend-smoke.sh\n'
@@ -110,3 +119,13 @@ if [ -s /tmp/fe-smoke.diff ]; then
   exit 1
 fi
 echo "frontend smoke OK — ${#URLS[@]} page families, all matching the baseline"
+
+# Every inline script on every page that answered 200 must PARSE (scripts/inline-js-check.mjs).
+# A page whose script is broken still returns 200, so the status diff above cannot see it:
+# /projects/categories shipped that way (a leftover `});`, 2026-10-23), its tables and charts
+# never starting. Compiled, never run. Fails closed without node (CI's runner has it).
+if ! command -v node >/dev/null 2>&1; then
+  echo "::error::node is needed for the inline-script check (scripts/inline-js-check.mjs)" >&2
+  exit 3
+fi
+node "$ROOT/scripts/inline-js-check.mjs" "$BODIES"/*.html || exit 1

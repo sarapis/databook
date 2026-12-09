@@ -1,0 +1,11 @@
+{
+ "$comment": "One signed notebook (docs/TYPED-STANDARDS.md). sign_typed_records.py notebook <this file> pins each input, runs the notebook beside them, signs the inputs and the executed notebook, and publishes all three under https://databook.nyc/typed/.",
+ "name": "renewal-queue-build-vs-buy",
+ "title": "Renewal Review Queue by AI build-vs-buy rating",
+ "notebook": "renewal-queue-build-vs-buy.ipynb",
+ "prompt": "Count the Renewal Review Queue by the AI classifier's build-vs-buy rating, with committed money and authorized limits kept apart, and list the agencies holding the contracts rated high.",
+ "inputs": [
+  "https://api.databook.nyc/oce/digital-reform/all?expiring_page=1&expiring_limit=1000&contract_limit=0&vendor_limit=0",
+  "https://api.databook.nyc/oce/digital-reform/all?expiring_page=2&expiring_limit=1000&contract_limit=0&vendor_limit=0"
+ ]
+}

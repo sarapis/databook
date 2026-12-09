@@ -69,3 +69,12 @@ def test_mcp_page_tool_count_header_matches():
     assert int(m.group(1)) == len(_registered_tools()), (
         f"Header says {m.group(1)} tools but mcp_server.py registers "
         f"{len(_registered_tools())}")
+
+
+def test_no_other_tool_count_on_the_page():
+    """The header is the page's one tool count. "55 tools" (in the Claude Desktop note) and
+    "52 read-only tools" (in the meta description) stood unchecked beside a correct header
+    of 64 until 2026-12-02 (docs/MCP-OVERVIEW.md): a count typed anywhere else goes stale."""
+    html = _MCP_PAGE.read_text()
+    counts = [m.group(0) for m in re.finditer(r"\b\d+\s+(?:[a-z-]+\s+)?tools\b", html)]
+    assert not counts, f"tool counts typed outside the header: {counts}"

@@ -51,6 +51,22 @@ DEFAULT_MODE = "derived"
 QUEUE_MODE_ENV = "DIGITAL_SCOPE_QUEUE"
 QUEUE_DEFAULT_MODE = "derived"
 
+# How accurate the classification behind the derived scope is: the measurement,
+# stated once. Rides the `scope` payload so the MCP overview reports it from the
+# api; the scope note (sub/digital-scope-note.blade.php) words the same figures,
+# pinned by test_classifier_accuracy.py. Re-measure (eval_contract_classifier.py)
+# and change both together.
+CLASSIFIER_ACCURACY = {
+    "is_technology_pct": 95.8,
+    "is_licence_pct": 97.5,
+    "high_confidence_pct": 100.0,
+    "sample": 120,
+    "sample_kind": "stratified",
+    "drawn_from": "the whole population",
+    "measured": "August 2026",
+    "labels": "AI-adjudicated: a careful second opinion, not ground truth",
+}
+
 # The licences-page dedup, verbatim semantics: one row per contract, keeping the
 # row with the highest current value (then award) — amendment history collapses.
 _DERIVED_TABLE = (
@@ -120,6 +136,35 @@ def value_sql(scope_mode: str, alias: str) -> str:
     return f"coalesce({alias}.current_amount, {alias}.award_amount)"
 
 
+def _master_sql(alias: str) -> str:
+    # Imported here, not at the top: tests load this file by path while `modules`
+    # is a MagicMock, and only the money helpers need the rule.
+    from modules import contractkind
+    return contractkind.sql_is_master(f"{alias}.contract_id")
+
+
+def committed_sql(scope_mode: str, alias: str) -> str:
+    """⚠⚠ THE DEFAULT MONEY COLUMN FOR ANY AGGREGATE: committed money only.
+
+    A master agreement's figure is a REGISTERED AMOUNT (modules/contractkind), not
+    money committed, so this is NULL on a master: `SUM()` skips it and an
+    `ORDER BY … NULLS LAST` puts masters after every committed row instead of among
+    them. `value_sql` is current-else-award for EVERY contract, masters included,
+    and summing it is how the "Value by agency" pie came to draw OTI at $12.71B
+    ($2.90B committed + $9.81B registered amount, audit H1/C1 2026-10-20).
+    test_committed_money_sums.py fails any SUM over contracts' money that uses
+    neither this nor `registered_sql` nor an explicit master FILTER."""
+    return (f"(CASE WHEN {_master_sql(alias)} THEN NULL "
+            f"ELSE {value_sql(scope_mode, alias)} END)")
+
+
+def registered_sql(scope_mode: str, alias: str) -> str:
+    """A master agreement's registered amount, NULL on an ordinary contract. Stated
+    BESIDE committed money, never added to it (AuthorizedLimit's rule)."""
+    return (f"(CASE WHEN {_master_sql(alias)} THEN {value_sql(scope_mode, alias)} "
+            f"ELSE NULL END)")
+
+
 def exclude_confirmed_nontech_sql(scope_mode: str, alias: str, enr_exists: bool) -> str:
     """Tag mode's compensating patch: drop contracts the AI explicitly confirmed
     non-tech. Redundant in derived mode (the scope is already positive)."""
@@ -148,8 +193,14 @@ class Scope:
     enrichment table is missing — in which case serving zeros IS the honest
     answer, not a shell."""
 
-    def __init__(self, scope_mode, vendor_meta, vendor_count, enr_exists, empty):
+    def __init__(self, scope_mode, vendor_meta, vendor_count, enr_exists, empty, agencies=None):
         self.mode = scope_mode
+        # ⚠ An agency slice (the Digital Services agency tab): the PUBLISHED
+        # `contracts.agency` strings of ONE organisation, exact, never a pattern.
+        # Appended to where() so every figure an endpoint builds from this scope
+        # is scoped by the same predicate. Sorted and de-duplicated, so it can key
+        # a cache.
+        self.agencies = tuple(sorted({a for a in (agencies or ()) if a}))
         self.vendor_meta = vendor_meta          # name -> {classification, description}
         self.vendor_count = vendor_count
         self.enr_exists = enr_exists
@@ -160,10 +211,20 @@ class Scope:
         return table_sql(self.mode)
 
     def where(self, alias: str) -> str:
-        return where_sql(self.mode, alias, self._vendor_list)
+        return where_sql(self.mode, alias, self._vendor_list) + agency_sql(alias, self.agencies)
 
     def value(self, alias: str) -> str:
+        """One ROW's figure, whatever its kind: for printing a row next to its
+        `amount_kind`, never for a SUM (use committed() / registered())."""
         return value_sql(self.mode, alias)
+
+    def committed(self, alias: str) -> str:
+        """The money column for totals, rankings and sorts: masters excluded."""
+        return committed_sql(self.mode, alias)
+
+    def registered(self, alias: str) -> str:
+        """Masters' registered amount only, for the figure stated beside committed."""
+        return registered_sql(self.mode, alias)
 
     def exclude_nontech(self, alias: str) -> str:
         return exclude_confirmed_nontech_sql(self.mode, alias, self.enr_exists)
@@ -175,7 +236,14 @@ class Scope:
         return self.vendor_meta.get(vendor_name, {})
 
 
-async def load(pg, logger=None, mode_override=None) -> Scope:
+def agency_sql(alias: str, agencies) -> str:
+    """` AND alias.agency IN (…)` for an agency slice, or "" for the city.
+    A quoted literal list, not `$n`: the callers number their own parameters."""
+    agencies = tuple(agencies or ())
+    return f" AND {alias}.agency IN ({quote_names(agencies)})" if agencies else ""
+
+
+async def load(pg, logger=None, mode_override=None, agencies=None) -> Scope:
     """Resolve the scope for one request. `pg` is PostgresModelAsync (passed in
     so this module stays importable without the DB stack — the same reason the
     licences tests load modules by path).
@@ -203,7 +271,15 @@ async def load(pg, logger=None, mode_override=None) -> Scope:
         meta = {r["vendor_name"]: {"classification": r.get("classification"),
                                    "description": r.get("description")}
                 for r in rows}
-        return Scope(scope_mode, meta, len(meta), enr_exists, empty=not meta)
+        if agencies:
+            vc = await pg.select_safe(
+                "SELECT COUNT(DISTINCT c.vendor_name) AS n FROM contracts c WHERE "
+                "c.vendor_name IN (" + quote_names(meta.keys() or ['']) + ")"
+                + agency_sql("c", agencies))
+            n = int(vc[0]["n"]) if vc else 0
+        else:
+            n = len(meta)
+        return Scope(scope_mode, meta, n, enr_exists, empty=not meta, agencies=agencies)
 
     # Derived: the vendor set is an OUTPUT of classification, never an input.
     vendor_count = 0
@@ -212,9 +288,10 @@ async def load(pg, logger=None, mode_override=None) -> Scope:
             vc = await pg.select_safe(
                 "SELECT COUNT(DISTINCT c.vendor_name) AS n FROM contracts c "
                 "WHERE coalesce(c.vendor_name,'') <> '' AND "
-                + where_sql("derived", "c", ""))
+                + where_sql("derived", "c", "") + agency_sql("c", agencies))
             vendor_count = int(vc[0]["n"]) if vc else 0
         except Exception as exc:  # noqa: BLE001
             if logger:
                 logger.warning("digitalscope vendor count failed: %s", exc_str(exc))
-    return Scope(scope_mode, {}, vendor_count, enr_exists, empty=not enr_exists)
+    return Scope(scope_mode, {}, vendor_count, enr_exists, empty=not enr_exists,
+                 agencies=agencies)

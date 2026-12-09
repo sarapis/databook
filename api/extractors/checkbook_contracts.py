@@ -12,15 +12,11 @@ Consolidated from Databook Pipeline's download_contracts.py with improvements:
 import csv
 import os
 import time
-import xml.etree.ElementTree as ET
-
-import requests
 
 from extractors import (
-    S3_BUCKET, S3_PREFIX, clean_text,
+    S3_BUCKET, S3_PREFIX, checkbook_page, checkbook_last_page, records_pages, removed_on_failure, clean_text,
     get_current_fiscal_year, upload_to_s3,
 )
-from modules.errfmt import exc_str
 
 # Checkbook NYC XML API
 API_URL = "https://www.checkbooknyc.com/api"
@@ -29,6 +25,7 @@ MAX_RECORDS_PER_REQUEST = 2000
 STATUSES = ['active', 'registered']
 
 
+@records_pages("contracts")
 def download_contracts(year: str = None, dry_run: bool = False) -> tuple[str | None, int]:
     """
     Download Checkbook NYC contracts for a given fiscal year.
@@ -52,7 +49,7 @@ def download_contracts(year: str = None, dry_run: bool = False) -> tuple[str | N
     writer = None
     fieldnames = []
 
-    with open(output_file, 'w', newline='', encoding='utf-8') as csvfile:
+    with removed_on_failure(output_file), open(output_file, 'w', newline='', encoding='utf-8') as csvfile:
         for status in STATUSES:
             print(f"[contracts] Fetching status: {status}")
             offset = 1
@@ -81,61 +78,48 @@ def download_contracts(year: str = None, dry_run: bool = False) -> tuple[str | N
     </search_criteria>
 </request>"""
 
-                try:
-                    response = requests.post(API_URL, data=payload, timeout=60)
-                    response.raise_for_status()
+                # The shared client retries Checkbook's throttling and records the
+                # page for provenance; a page that still fails (transport, unparseable
+                # body, <result>failure</result>) raises CheckbookIncomplete and the
+                # CSV is removed — never a partial year returned as whole
+                # (review 2026-11-14 M18).
+                root = checkbook_page(payload, label="contracts", timeout=60,
+                                      where=f"FY{year} {status} offset {offset}")
 
-                    try:
-                        root = ET.fromstring(response.content)
-                    except ET.ParseError:
-                        print("[contracts] XML parse error, skipping batch")
-                        break
+                records = root.findall(".//contract")
+                if not records:
+                    records = root.findall(".//transaction")
 
-                    # Check for API-level error
-                    status_node = root.find('status')
-                    if status_node is not None:
-                        result = status_node.find('result')
-                        if result is not None and result.text == 'failure':
-                            print(f"[contracts] API error for {status}")
-                            break
-
-                    records = root.findall(".//contract")
-                    if not records:
-                        records = root.findall(".//transaction")
-
-                    if not records:
-                        print(f"[contracts] No records at offset {offset} "
-                              f"for {status}")
-                        break
-
-                    if writer is None and records:
-                        fieldnames = [elem.tag for elem in records[0]]
-                        fieldnames.append('extraction_status_filter')
-                        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-                        writer.writeheader()
-
-                    for record in records:
-                        row = {child.tag: clean_text(child.text)
-                               for child in record}
-                        row['extraction_status_filter'] = status
-                        csv_row = {k: row.get(k, '') for k in fieldnames}
-                        writer.writerow(csv_row)
-
-                    total_records += len(records)
-                    offset += len(records)
-
-                    if len(records) < MAX_RECORDS_PER_REQUEST:
-                        break
-
-                    if dry_run:
-                        print("[contracts] Dry run — stopping per status")
-                        break
-
-                    time.sleep(1)
-
-                except Exception as e:
-                    print(f"[contracts] Error: {exc_str(e)}")
+                if not records:
+                    print(f"[contracts] No records at offset {offset} "
+                          f"for {status}")
                     break
+
+                if writer is None and records:
+                    fieldnames = [elem.tag for elem in records[0]]
+                    fieldnames.append('extraction_status_filter')
+                    writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                    writer.writeheader()
+
+                for record in records:
+                    row = {child.tag: clean_text(child.text)
+                           for child in record}
+                    row['extraction_status_filter'] = status
+                    csv_row = {k: row.get(k, '') for k in fieldnames}
+                    writer.writerow(csv_row)
+
+                total_records += len(records)
+                first, offset = offset, offset + len(records)
+
+                # the exact end by Checkbook's own count too (review 2026-11-20 L33)
+                if checkbook_last_page(root, first, len(records), MAX_RECORDS_PER_REQUEST):
+                    break
+
+                if dry_run:
+                    print("[contracts] Dry run — stopping per status")
+                    break
+
+                time.sleep(1)
 
     print(f"[contracts] Download complete: {total_records} records")
 
@@ -168,6 +152,8 @@ async def run(dry_run: bool = False) -> dict:
 
 if __name__ == "__main__":
     import argparse
+    from extractors import configure_cli_logging
+    configure_cli_logging()
 
     parser = argparse.ArgumentParser(
         description="Download Checkbook NYC Contracts"

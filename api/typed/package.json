@@ -1,0 +1,9 @@
+{
+  "name": "databook-typed",
+  "private": true,
+  "description": "host-core for the typed-sign job (api/Dockerfile.typed). The CLI comes vendored inside the typedstandards Python wheel.",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@typedstandards/host-core": "0.1.2"
+  }
+}

@@ -48,14 +48,14 @@
     .lic-card { background: var(--db-bg); border: 1px solid var(--db-border);
                 border-radius: var(--db-radius); padding: var(--db-space-3); }
     .lic-card-head { padding: var(--db-space-3) var(--db-space-3) 0; }
-    .lic-card.is-accent { border-top: 3px solid var(--db-brand); }
+    .lic-card.is-accent { border-top: 3px solid var(--db-primary); }
     /* ⚠ A NAMED VARIANT, NOT DRIFT. The two rollup cards under the tiles carry
        16px padding where every other card carries 24px, and the reason is
        measured: at 24px the header ran to 947 at 1440x900 and the fold guard
        fired. A variant with a name is a decision the next reader can see; a
        one-off inline padding is the inconsistency the audit was removing. */
     .lic-card.is-compact { padding: var(--db-space-2); }
-    .lic-card.is-brandwash { background: var(--db-brand-wash); border-color: var(--db-brand); }
+    .lic-card.is-brandwash { background: var(--db-bg-tertiary); border-color: var(--db-border); }
 
     .lic-h2 { font-size: var(--db-text-lg); margin: 0; }
     .lic-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -129,7 +129,12 @@
     $sum = $fam['summary'] ?? [];
     $products = $fam['products'] ?? [];
     $agencies = $fam['agencies'] ?? [];
-    $vendors  = $fam['vendors'] ?? [];
+    // ⭐ Sellers RANKED by what the City paid them in the last full FY once loaded,
+    // committed breaking ties (App\Custom\FamilyRank): by committed, Dell, the
+    // Microsoft ELA's reseller ($939.9M paid, $381.0M in FY2026), came last at $0.
+    $famPaid  = \App\Custom\FamilyRank::paidLoaded($fam['summary']['money'] ?? []);
+    $famFy    = $fam['summary']['money']['last_fy'] ?? null;
+    $vendors  = \App\Custom\FamilyRank::rank($fam['vendors'] ?? [], $famPaid);
     $rows     = $fam['contracts'] ?? [];
     $years    = $fam['by_year']['years'] ?? [];
     $methods  = $fam['by_method'] ?? [];
@@ -141,17 +146,10 @@
     $isGeneric = (bool) ($fam['is_generic'] ?? false);
     $curated   = (bool) ($fam['curated'] ?? false);
 
-    $fmtM = function ($v) {
-        $v = (float) $v;
-        if ($v >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-        if ($v >= 1000000)    return '$' . number_format($v / 1000000, 1) . 'M';
-        if ($v >= 1000)       return '$' . number_format($v / 1000, 0) . 'K';
-        return '$' . number_format($v, 0);
-    };
+    $fmtM = \App\Custom\Money::short(...);
     $licRoute = route('research.digital-reform.products');
-    $expLink = route('research.digital-reform.review')
-        . '?expiring_license=1&expiring_product=' . urlencode($fam['family'] ?? '')
-        . '#expiring-contracts';
+    // The queue is in the Workspace: null (no link) for a visitor not signed in.
+    $expLink = \App\Custom\RenewalQueue::href(['expiring_license' => 1, 'expiring_product' => $fam['family'] ?? ''], 'expiring-contracts');
     // Precomputed: a Blade directive glued to a word character is not compiled.
     $rep = $fam['replaceability'] ?? [];
     // Plain-English label, precomputed: a Blade directive glued to a word
@@ -175,6 +173,13 @@
     $pClass = $fam['purchase_class'] ?? '';
     $pLever = $fam['lever'] ?? '';
     $cands  = $fam['candidates'] ?? [];
+    // Grouped by the product line each candidate is filed on ('' = the publisher, which
+    // has one line), publisher-level first: owner ruling 5.
+    $candGroups = [];
+    foreach ($cands as $cd) {
+        $candGroups[(string) ($cd['product_line'] ?? '')][] = $cd;
+    }
+    uksort($candGroups, fn ($a, $b) => [$a !== '', $a] <=> [$b !== '', $b]);
     $catMeta = $fam['catalogue'] ?? [];
     // ⚠ Build-vs-buy is only a meaningful question for a software license.
     // For hosting, cloud, content or services it is the WRONG question, and
@@ -206,7 +211,7 @@
     $reviewed = $fam['reviewed'] ?? [];
     $reviewedLine = '';
     if (($reviewed['families'] ?? 0) > 0) {
-        $reviewedLine = number_format($reviewed['families']) . ' product families - '
+        $reviewedLine = number_format($reviewed['families']) . ' publishers - '
             . $reviewed['share'] . '% of the value in this analysis - have been reviewed by hand so far.';
     }
     $classWords = \App\Custom\PurchaseClass::LABELS;
@@ -261,6 +266,9 @@
     $endedCount = (int) ($fam['by_year']['ended']['contracts'] ?? 0);
     $endedValue = (float) ($fam['by_year']['ended']['value'] ?? 0);
     $noEndDate  = (int) ($fam['by_year']['no_end_date'] ?? 0);
+    // Renewal pending: registered term over, an amendment in approval runs it on.
+    // Its own bucket (licensewindow), neither ended nor a future year.
+    $pendCount  = (int) ($fam['by_year']['renewal_pending']['contracts'] ?? 0);
     $futureCount = 0;
     foreach ($years as $y) { $futureCount += (int) $y['contracts']; }
 
@@ -305,7 +313,45 @@
     // hold two answers for one number.
     // ⚠ COUNT BEFORE YOU CAP. Each rollup states the full total beside the three
     // it shows, and links to the table that has the rest.
-    $topAgencies = array_slice($agencies, 0, 3);
+    // ⚠ BOTH ROUTES when payments are loaded (owner, 2026-09-30): an agency's own
+    // contracts plus the orders it placed under this family's master agreements,
+    // ranked by what it paid. Committed stays beside it for the ordinary contracts.
+    // The api merges the two vocabularies (PASSPort's contract agency, Checkbook's
+    // order agency) on org id and carries each agency's committed amount itself.
+    $agencyPaid = $fam['agency_paid'] ?? null;
+    // Spend per year, both routes (owner, 2026-09-30). ⚠ Read by @section('scripts'),
+    // so set here, in the unconditional top block.
+    $spendByYear = $fam['spend_by_year'] ?? null;
+    $spendPartial = is_array($spendByYear) ? ($spendByYear['partial'] ?? null) : null;
+    // Composed here: a directive glued to a word ("agreements@endif.") is not compiled.
+    $spendCaption = 'Paid in Checkbook by City fiscal year (July to June), on ' . ($fam['family'] ?? '') . '\'s own contracts'
+        . ((is_array($spendByYear) && array_sum(array_column($spendByYear['years'] ?? [], 'orders')) > 0)
+            ? ' and on the orders placed under its master agreements.' : '.');
+    // Master agreements known only from Checkbook's total so far (2026-09-30): the
+    // bars miss their payments until each order is traced.
+    $spendUntraced = (int) ($sum['money']['masters_fy_untraced'] ?? 0);
+    if ($spendUntraced > 0) {
+        $spendCaption .= ' Orders under ' . $spendUntraced . ' of its master agreements are not yet traced by year, so these bars are low.';
+    }
+    $spendYears = is_array($spendByYear) ? ($spendByYear['years'] ?? []) : [];  // @json splits on commas
+    $hasMasterOrders = is_array($spendByYear) && array_sum(array_column($spendByYear['years'] ?? [], 'orders')) > 0;
+    // The one comparable number's fiscal year (owner, 2026-09-30); null while loading.
+    $csFy = $sum['money']['last_fy'] ?? null;
+    $buyers = [];
+    if (is_array($agencyPaid)) {
+        foreach ($agencyPaid as $ap) {
+            $buyers[] = ['key' => $ap['agency'], 'paid' => (float) $ap['paid'], 'paid_orders' => (float) $ap['paid_orders'],
+                         'fy' => array_key_exists('paid_last_fy', $ap) && $ap['paid_last_fy'] !== null ? (float) $ap['paid_last_fy'] : null,
+                         'fy_orders' => (float) ($ap['paid_last_fy_orders'] ?? 0),
+                         'orders' => (int) $ap['orders'], 'contracts' => (int) $ap['contracts'],
+                         'value' => (float) $ap['value'], 'authorized_limit' => $ap['authorized_limit'] ?? 0,
+                         'masters' => $ap['masters'] ?? 0];
+        }
+    } else {
+        foreach ($agencies as $ag) { $buyers[] = $ag + ['paid' => null, 'paid_orders' => 0, 'orders' => 0, 'fy' => null, 'fy_orders' => 0]; }
+    }
+    $topAgencies = array_slice($buyers, 0, 3);
+    $buyersInFy = count(array_filter($buyers, function ($b) { return ($b['fy'] ?? 0) > 0; }));
     $topVendors  = array_slice($vendors, 0, 3);
 
     // ⭐⭐ THE PRODUCTS IN THIS FAMILY, DERIVED -- NO SEED AND NO NEW CLAIM.
@@ -317,28 +363,50 @@
     // contracts, and they were rendered at the bottom of the page as evidence
     // that a merge was correct rather than as the product list they are.
     // ⚠ EVERY ROW CARRIES HOW WE KNOW IT, because the grades are not equally
-    // strong. "Named on a contract" is the City's own word for what it bought;
+    // strong. ⚠ "Identified from the contract" is our CLASSIFIER's reading of the
+    // contract text (digital_contract_enrichment.license_product -- AI), never the
+    // City's own word: it was once badged "named on a contract", which presented
+    // model output as source data (docs/PROVENANCE-AUDIT-DIGITAL-SERVICES.md);
     // "observed on a City host" is an outside audit's inference about what is
     // running, which is a different claim and is labelled as one.
-    // ⚠ A spelling equal to the family name is NOT a product row -- it is the
-    // family itself, and listing "Microsoft" as a product of Microsoft is noise.
+    // ⭐⭐ ONE ROW PER PRODUCT LINE (owner, Group H, 2026-10-20). The family is the
+    // PUBLISHER now, and each former family is one of its product lines
+    // (`product_line`); the spellings the classifier read off the contracts are listed
+    // under each line as the evidence for it.
     $famName = $fam['family'] ?? '';
     $prodRows = [];
     foreach ($rows as $r0) {
-        $pn = trim((string) ($r0['product'] ?? ''));
-        if ($pn === '' || strcasecmp($pn, $famName) === 0) { continue; }
+        $pn = trim((string) ($r0['product_line'] ?? '')) ?: trim((string) ($r0['product'] ?? ''));
+        if ($pn === '') { continue; }
         if (!isset($prodRows[$pn])) {
-            $prodRows[$pn] = ['name' => $pn, 'contracts' => 0, 'value' => 0.0,
-                              'evidence' => 'contract-name', 'purposes' => []];
+            $prodRows[$pn] = ['name' => $pn, 'contracts' => 0, 'value' => 0.0, 'limit' => 0.0, 'masters' => 0,
+                              'paid' => null, 'evidence' => 'contract-name', 'purposes' => [], 'spellings' => []];
+        }
+        $sp = trim((string) ($r0['product'] ?? ''));
+        if ($sp !== '' && strcasecmp($sp, $pn) !== 0 && !in_array($sp, $prodRows[$pn]['spellings'], true)) {
+            $prodRows[$pn]['spellings'][] = $sp;
         }
         $prodRows[$pn]['contracts']++;
         $prodRows[$pn]['value'] += (float) ($r0['value'] ?? 0);
+        // Both routes per product (owner, 2026-09-30): a master agreement's row carries
+        // its registered amount and what its orders were paid, never "$0 committed".
+        $prodRows[$pn]['limit'] += (float) ($r0['authorized_limit'] ?? 0);
+        $prodRows[$pn]['masters'] += !empty($r0['is_master']) ? 1 : 0;
+        if (array_key_exists('paid_own', $r0) && $r0['paid_own'] !== null) {
+            $prodRows[$pn]['paid'] = ($prodRows[$pn]['paid'] ?? 0.0) + (float) $r0['paid_own'] + (float) ($r0['paid_orders'] ?? 0);
+        }
         $pu = trim((string) ($r0['purpose'] ?? ''));
         if ($pu !== '' && !in_array($pu, $prodRows[$pn]['purposes'], true)) {
             $prodRows[$pn]['purposes'][] = $pu;
         }
     }
-    uasort($prodRows, function ($a, $b) { return $b['value'] <=> $a['value']; });
+    // ⚠ A publisher whose ONE line is its own name, with no other spelling, has no
+    // product lines to list: a row saying "Zoom" under Zoom says nothing.
+    if (count($prodRows) === 1 && strcasecmp((string) array_key_first($prodRows), $famName) === 0
+        && !count(reset($prodRows)['spellings'])) {
+        $prodRows = [];
+    }
+    uasort($prodRows, function ($a, $b) { return [$b['paid'] ?? 0, $b['value']] <=> [$a['paid'] ?? 0, $a['value']]; });
     // ⚠⚠ DISCLOSE THE REMAINDER. This table is a subset by construction -- a
     // contract recorded under the family name alone names no product and so has
     // no row -- and a table that silently sums to less than the tile above it
@@ -373,7 +441,8 @@
     // Citrix Workspace, which the merge has not joined up), and calling those an
     // alternative to Citrix would be nonsense. What the data supports is "the
     // City also buys these for this job", which is true in every case.
-    $peers = $fam['peers'] ?? [];
+    // Ranked (and capped, in the api) by the one comparable number: App\Custom\FamilyRank.
+    $peers = \App\Custom\FamilyRank::rank($fam['peers'] ?? [], $famPaid);
     $peersTotal = (int) ($fam['peers_total'] ?? 0);
     $peersCapped = $peersTotal > count($peers);
     $peersValue = 0.0;
@@ -384,8 +453,10 @@
     $toc = [];
     $toc[] = ['section-maker', 'Who makes it'];
     if ($hasProductList) { $toc[] = ['section-products', 'Products']; }
+    $toc[] = ['section-spend', 'Spend per year'];
     if (count($cands) || count($peers)) { $toc[] = ['section-alternatives', 'Alternatives']; }
-    $toc[] = ['section-records', 'The City&rsquo;s records'];
+    if (count($fam['ai_coding'] ?? [])) { $toc[] = ['section-ai-coding', 'AI coding']; }
+    $toc[] = ['section-records', 'The City’s records'];
     $toc[] = ['section-contracts', 'Contracts'];
     $toc[] = ['section-buyers', 'Agencies and sellers'];
     if (count($notices)) { $toc[] = ['section-notices', 'City Record notices']; }
@@ -404,6 +475,7 @@
              and the full paragraph opens on hover or tap. The guard accepts either
              carrier and insists the tag's visible text keeps the caveat. --}}
         @include('sub.analysis-tag')
+        @include('sub.registered-amount-note')
 
         @if($isGeneric)
             <div class="lic-card is-brandwash mb-3">
@@ -503,7 +575,7 @@
                                         ? ', resold by another vendor' : '';
                                     $smEnd  = $smi < count($sameMaker) - 1 ? ';' : '.';
                                 @endphp
-                                <a href="{{ route('research.digital-reform.product-family', ['slug' => $sm['slug']]) }}">{{ $sm['family'] }}</a>
+                                <a @if ($famHref = \App\Custom\FamilyLink::href($sm['slug'])) href="{{ $famHref }}" @endif>{{ $sm['family'] }}</a>
                                 ({{ $fmtM($sm['value']) }}{{ $smNote }}){{ $smEnd }}
                             @endforeach
                             Counted separately everywhere on this site &mdash; nothing here adds them together.
@@ -544,7 +616,7 @@
                                 @if(!empty($maker['source_url']))
                                     <p style="margin: var(--db-space-1) 0 0;">
                                         Identified by hand from
-                                        <a href="{{ $maker['source_url'] }}" rel="noopener nofollow">a published source</a>@if(!empty($maker['as_of'])), checked {{ $maker['as_of'] }}@endif.
+                                        <a href="{{ $maker['source_url'] }}" rel="noopener nofollow">a published source</a>@if(!empty($maker['as_of'])), checked {{ \App\Custom\DateText::date($maker['as_of']) }}@endif.
                                         The contract facts on this page come from the City&rsquo;s own records; who
                                         owns the product does not, and is recorded separately for that reason.
                                     </p>
@@ -561,7 +633,7 @@
                 <div class="lic-card w-100 lic-sub">
                     <i class="bi bi-question-circle"></i>
                     <strong>Maker not yet identified.</strong>
-                    Who makes this product is researched by hand, largest families first, and this one has
+                    Who makes this product is researched by hand, largest publishers first, and this one has
                     not been done. The vendors below are who the City <em>pays</em>, which is often a
                     reseller rather than the company that makes the software.
                 </div>
@@ -573,8 +645,8 @@
             <div class="lic-card w-100">
                 <div class="lic-tag">What this software does</div>
                 <p style="margin: var(--db-space-05) 0 0; color: var(--db-text-muted); font-style: italic;">
-                    Not described. The descriptions New York City recorded on these contracts were too
-                    vague to summarise honestly, so nothing is claimed here rather than something invented.
+                    Not described. The contract titles, and the purposes our classifier read from
+                    them, were too vague to summarise honestly, so nothing is claimed here rather than something invented.
                 </p>
             </div>
             @endif
@@ -593,9 +665,10 @@
                         Curated: written by hand into a version-controlled file and never
                         regenerated. Still checkable against the recorded purposes below.
                     @else
-                        Summarised by AI <strong>from the descriptions New York City recorded on these
-                        contracts</strong> &mdash; listed below &mdash; not from outside knowledge of the
-                        product. Check it against them.
+                        Summarised by AI from the contract titles the City recorded and <strong>the
+                        purposes our classifier read from each contract</strong> &mdash; listed below,
+                        and themselves AI output &mdash; not from outside knowledge of the product.
+                        Check it against them.
                     @endif
                     </div>
                 </details>
@@ -633,21 +706,25 @@
              product's name, what it is, and what the City has spent on it are one
              glance. `db-stat-grid` stays the anchor the order guard and the
              headless verifier measure the analyst bands against. --}}
+        {{-- The one comparable number leads the summary cards, in their row (owner,
+             2026-09-30); the paid-by-route table is under the spend-per-year chart. --}}
         <div class="db-stat-grid mb-1">
+            @include('procurement.partials.city-spends', ['cs' => $sum['money'] ?? [], 'fmtM' => $fmtM, 'csWhat' => 'this product', 'csBare' => true])
             <div class="db-stat">
                 <div class="db-stat-label">Contracts</div>
                 <div class="db-stat-value">{{ number_format($sum['contracts'] ?? 0) }}</div>
             </div>
-            <div class="db-stat is-accent">
-                <div class="db-stat-label">Current value</div>
-                <div class="db-stat-value">{{ $fmtM($sum['value'] ?? 0) }}</div>
-            </div>
             <div class="db-stat">
                 <div class="db-stat-label">Expiring before 2030</div>
                 <div class="db-stat-value">{{ number_format($sum['expiring'] ?? 0) }}</div>
+                {{-- ⚠ NEVER "$X up for renewal" over expiring_value: that sum adds master-
+                     agreement CEILINGS to committed money. The api splits it through
+                     modules/contractkind (as the queue this links to does), and the tile
+                     states the two separately; the link is on the count. --}}
+                @php $expText = \App\Custom\AuthorizedLimit::phrase($fmtM, $sum); @endphp
                 <div class="db-stat-sub">
                     @if(($sum['expiring'] ?? 0) > 0)
-                        <a href="{{ $expLink }}">{{ $fmtM($sum['expiring_value'] ?? 0) }} up for renewal</a>
+                        {{ $expText }}@if($expLink) &middot; <a href="{{ $expLink }}">review them in the queue</a>@endif
                     @else
                         None in the review window
                     @endif
@@ -655,18 +732,28 @@
             </div>
             @if(!empty($sum['per_year']))
             <div class="db-stat">
-                <div class="db-stat-label">Cost per year</div>
+                {{-- ⚠ Ordinary contracts only: committed ÷ term. Master agreements have no
+                     committed money; what was paid through them in a year is in the panel above. --}}
+                {{-- In force TODAY only (owner check, 2026-09-30): the api used to add the
+                     yearly rates of contracts that ran in different years. --}}
+                <div class="db-stat-label">Contracts in force, per year</div>
                 <div class="db-stat-value">{{ $fmtM($sum['per_year']) }}</div>
                 <div class="db-stat-sub">
-                    Annualised over {{ $sum['per_year_basis'] }} of {{ $sum['contracts'] }}
-                    contracts with a usable term
+                    {{ number_format($sum['per_year_basis']) }} ordinary {{ $sum['per_year_basis'] === 1 ? 'contract' : 'contracts' }} in force today{!! \App\Custom\HelpIcon::info('What the ordinary contracts running today commit per year: each one\'s committed amount divided by its term, added up. Master agreements have no committed money and are left out; what was paid through them is in City spends.') !!}
                 </div>
             </div>
             @endif
             <div class="db-stat">
-                <div class="db-stat-label">Agencies</div>
-                <div class="db-stat-value">{{ number_format($sum['agencies'] ?? 0) }}</div>
-                <div class="db-stat-sub">{{ number_format($sellerTotal) }} sellers</div>
+                {{-- Buyers across both routes when payments are loaded: an agency that only
+                     orders under a master agreement holds no contract here, but it buys. --}}
+                {{-- ⚠ Named for what it counts (2026-10-20): the Products table's Agencies
+                     column counts agencies HOLDING contracts (17 for Microsoft); this counts
+                     every agency that bought it, both routes (46). One label read as both. --}}
+                <div class="db-stat-label">{{ is_array($agencyPaid) ? 'Agencies buying it' : 'Agencies holding contracts' }}</div>
+                <div class="db-stat-value">{{ number_format(is_array($agencyPaid) ? count($buyers) : ($sum['agencies'] ?? 0)) }}</div>
+                {{-- ⚠ Every agency that has bought it, all years; the FY count sits beside it
+                     so the card reads against City spends (owner check, 2026-09-30). --}}
+                <div class="db-stat-sub">@if(is_array($agencyPaid) && $csFy){{ number_format($buyersInFy) }} paid in FY{{ $csFy }} · @endif{{ number_format($sellerTotal) }} sellers{!! is_array($agencyPaid) ? \App\Custom\HelpIcon::info('Every agency that has bought it in any year: ' . number_format($sum['agencies'] ?? 0) . ' hold contracts here and the rest buy through master agreements.') : '' !!}</div>
             </div>
         </div>
 
@@ -684,16 +771,16 @@
                         @foreach($topAgencies as $ta)
                             <tr>
                                 <td>
-                                    <a href="{{ route('agency.procurement', ['name' => $ta['key']]) }}">{{ $ta['key'] }}</a>
+                                    <a href="{{ \App\Custom\DigitalServicesScope::agencyHref($ta['key'], route('agency.procurement', ['name' => $ta['key']])) }}">{{ $ta['key'] }}</a>
                                 </td>
-                                <td class="lic-num">{{ $fmtM($ta['value']) }}</td>
+                                <td class="lic-num">{{ $ta['fy'] !== null ? $fmtM($ta['fy']) . ' in FY' . $csFy : $fmtM($ta['value']) }}</td>
                             </tr>
                         @endforeach
                         </tbody>
                     </table>
                     <div class="lic-sub lic-gap">
-                        @if(count($agencies) > count($topAgencies))
-                            The {{ count($topAgencies) }} largest of {{ number_format(count($agencies)) }}.
+                        @if(count($buyers) > count($topAgencies))
+                            The {{ count($topAgencies) }} largest{{ is_array($agencyPaid) ? ' by what they paid in FY' . $csFy : '' }} of {{ number_format(count($buyers)) }}.
                         @endif
                         <a href="#section-buyers">All agencies and what each spends.</a>
                     </div>
@@ -713,7 +800,7 @@
                                         {{ $tv['key'] }}
                                     @endif
                                 </td>
-                                <td class="lic-num">{{ $fmtM($tv['value']) }}</td>
+                                <td class="lic-num">{{ $famPaid ? $fmtM(\App\Custom\FamilyRank::figure($tv, true)) . ' in FY' . $famFy : $fmtM($tv['value']) }}</td>
                             </tr>
                         @endforeach
                         </tbody>
@@ -735,7 +822,7 @@
                                 : '';
                         @endphp
                         @if($sellerTotal > count($topVendors))
-                            The {{ count($topVendors) }} largest of {{ number_format($sellerTotal) }}{{ $sellerNoticeClause }}.
+                            The {{ count($topVendors) }} largest{{ $famPaid ? ' by what they were paid in FY' . $famFy : '' }} of {{ number_format($sellerTotal) }}{{ $sellerNoticeClause }}.
                         @endif
                         <a href="#section-buyers">All sellers.</a>
                     </div>
@@ -746,49 +833,53 @@
 
 
         <div class="row">
-            {{-- Contents sidebar. ⚠ px-0 px-md-3 on the content column: a sidebar
-                 that is d-none on mobile still costs mobile width through the
-                 gutter, which cost 312px on the capital profile. --}}
-            <div class="col-md-2 d-none d-md-block">
-                <nav class="db-toc">
-                    <div class="db-toc-title">Contents</div>
-                    @foreach($toc as $t)<a href="#{{ $t[0] }}">{!! $t[1] !!}</a>@endforeach
-                </nav>
+            {{-- Contents sidebar (components/db/toc: a closed one-line disclosure below md).
+                 ⚠ px-0 px-md-3 on the content column: the gutter alone cost 312px
+                 of page height at 390 on the capital profile. --}}
+            <div class="col-md-2">
+                <x-db.toc :items="$toc" />
             </div>
             <div class="col-md-10 px-0 px-md-3">
 
 
 
-        {{-- ================= C. PRODUCTS IN THIS FAMILY ================= --}}
+        {{-- ================= C. PRODUCT LINES (owner, Group H) ================= --}}
         @if($hasProductList)
         <div class="lic-band" id="section-products">
-            <h2 class="lic-band-title"><i class="bi bi-box-seam"></i> Products in this family</h2>
+            <h2 class="lic-band-title"><i class="bi bi-box-seam"></i> Product lines</h2>
             <p class="lic-sub">
-                A family is a group of contracts bought under one vendor&rsquo;s name, so what the
-                City actually gets is spread across the individual products below.
+                A publisher is the company that makes the product, not the reseller that sells it,
+                so what the City actually gets from {{ $famName }} is spread across the product
+                lines below, each with the product names read off its contracts.
                 <strong>Each row says how we know it</strong> &mdash; the grades are not equally
-                strong, and a product the City names on a contract is a firmer thing than one an
-                outside scan observed running.
+                strong. A product our AI classifier identified from a contract&rsquo;s own description
+                is a firmer thing than one an outside scan observed running, but it is still the
+                classifier&rsquo;s reading, not a field the City filled in.
             </p>
             @if(count($prodRows))
             <div class="db-table-wrap mb-3">
                 <table class="db-table db-dt">
-                    <thead><tr><th>Product</th><th>How we know</th>
-                        <th class="lic-num">Contracts</th><th class="lic-num">Value</th></tr></thead>
+                    <thead><tr><th>Product line</th><th>How we know</th>
+                        <th class="lic-num">Contracts</th><th class="lic-num" title="{{ \App\Custom\AuthorizedLimit::PAID_COLUMN_NOTE }}">Paid</th><th class="lic-num">Committed</th></tr></thead>
                     <tbody>
                     @foreach($prodRows as $pRow)
                         <tr>
                             <td>
                                 <strong>{{ $pRow['name'] }}</strong>
+                                @if(count($pRow['spellings']))
+                                    <span class="lic-prod">{{ implode('; ', array_slice($pRow['spellings'], 0, 6)) }}</span>
+                                @endif
                                 @if(count($pRow['purposes']))
                                     <span class="lic-prod">{{ implode('; ', array_slice($pRow['purposes'], 0, 3)) }}</span>
                                 @endif
                             </td>
                             <td class="lic-sub">
-                                <span class="db-badge db-badge-success">named on a contract</span>
+                                <span class="db-badge db-badge-neutral" title="Our AI classifier read this product name from the contract's description; the City records no product field. Not reviewed by hand.">AI-identified from the contract</span>
                             </td>
                             <td class="lic-num">{{ number_format($pRow['contracts']) }}</td>
-                            <td class="lic-num" data-order="{{ (int) $pRow['value'] }}">{{ $fmtM($pRow['value']) }}</td>
+                            <td class="lic-num" data-order="{{ $pRow['paid'] ?? -1 }}">{{ $pRow['paid'] !== null ? $fmtM($pRow['paid']) : '…' }}</td>
+                            @php $pLim = \App\Custom\AuthorizedLimit::limitText($fmtM, $pRow['limit'], $pRow['masters']); $pAllMasters = $pRow['masters'] === $pRow['contracts']; @endphp
+                            <td class="lic-num" data-order="{{ (int) $pRow['value'] }}">{{ $pAllMasters ? '—' : $fmtM($pRow['value']) }}<div class="small text-muted">{{ $pLim ? ($pAllMasters ? $pLim : 'separately, ' . $pLim) : '' }}</div></td>
                         </tr>
                     @endforeach
                     </tbody>
@@ -797,17 +888,17 @@
             @if($prodUnnamed > 0)
                 <p class="lic-sub">
                     {{ number_format($prodNamed) }} of {{ number_format($sum['contracts'] ?? 0) }}
-                    contracts name a product above ({{ $fmtM($prodNamedValue) }}).
+                    contracts have a product identified above ({{ $fmtM($prodNamedValue) }}).
                     The other {{ number_format($prodUnnamed) }}
                     ({{ $fmtM($prodUnnamedValue) }}) {{ $prodUnnamed == 1 ? 'is' : 'are' }}
-                    recorded under the family name alone, so the City&rsquo;s own records do not
-                    say which product {{ $prodUnnamed == 1 ? 'it covers' : 'they cover' }}.
+                    identified only by the publisher&rsquo;s name: the classifier found no individual
+                    product in {{ $prodUnnamed == 1 ? 'its description' : 'their descriptions' }}.
                 </p>
             @endif
             @else
                 <p class="lic-sub">
-                    Every contract in this family is recorded under the family name alone, so the
-                    City&rsquo;s own records do not say which individual products it covers.
+                    Every contract from this publisher was identified only by its name: the
+                    classifier found no individual product in their descriptions.
                 </p>
             @endif
 
@@ -837,6 +928,31 @@
         </div>{{-- /section-products --}}
         @endif
 
+        {{-- ================= SPEND PER YEAR, then HOW IT IS BOUGHT (owner, 2026-09-30) =================
+             Both routes, by City fiscal year: payments on the product's own contracts
+             and on the orders placed under its master agreements, stacked. The series
+             is the api's (`spend_by_year`); the view derives nothing from it. --}}
+        <div class="lic-band" id="section-spend">
+            <h2 class="lic-band-title"><i class="bi bi-bar-chart"></i> Spend per year</h2>
+            @if(is_array($spendByYear) && count($spendByYear['years'] ?? []))
+                <div class="db-chart-card mb-3">
+                    <div class="db-chart-body" style="height: 260px;"><canvas id="famSpendChart" aria-label="What the City paid for {{ $famName }} in each fiscal year"></canvas></div>
+                    <p class="ds-chart-note">
+                        {{ $spendCaption }}{!! $spendUntraced > 0 ? \App\Custom\HelpIcon::warn(\App\Custom\AuthorizedLimit::FY_UNTRACED_NOTE) : '' !!}
+                        @if($spendPartial) FY{{ $spendPartial['fy'] }} is in progress and not drawn: {{ $fmtM($spendPartial['paid']) }} so far.@endif
+                        {!! $hasMasterOrders && !empty($spendByYear['since']) ? \App\Custom\HelpIcon::info('Orders under master agreements are traced from FY' . $spendByYear['since'] . ', the first year one was found; own-contract payments cover every year in Checkbook.') : '' !!}
+                    </p>
+                </div>
+            @elseif($spendByYear === null)
+                <p class="text-muted">Payments are still loading.</p>
+            @else
+                <p class="text-muted">No payments to this product are recorded in Checkbook.</p>
+            @endif
+            @include('procurement.partials.money-routes', ['mr' => $sum['money'] ?? [], 'fmtM' => $fmtM, 'mrContracts' => $sum['contracts'] ?? 0])
+            {{-- How old the master figures are (audit M9 follow-up, test_master_sources.py). --}}
+            <p class="ds-chart-note mb-0">{{ \App\Custom\MasterFigures::asOf($fam['as_of'] ?? []) }}</p>
+        </div>
+
         {{-- ================= D. WHAT ELSE DOES THIS JOB ================= --}}
         @if(count($cands) || count($peers))
         <div class="lic-band" id="section-alternatives">
@@ -857,7 +973,7 @@
                         proof that one could replace another, and a product here may be a
                         different part of the same vendor&rsquo;s range.
                         @if($peersCapped)
-                            Showing the {{ number_format(count($peers)) }} largest of
+                            Showing the {{ number_format(count($peers)) }} largest{{ $famPaid ? ' by what the City paid in FY' . $famFy : '' }} of
                             {{ number_format($peersTotal) }}.
                         @endif
                         @if($capability)
@@ -866,18 +982,19 @@
                     </p>
                 </div>
                 <table class="db-table db-dt">
-                    <thead><tr><th>Product</th><th class="lic-num">Value</th>
+                    <thead><tr><th>Product</th>@if($famPaid)<th class="lic-num">Paid FY{{ $famFy }}</th>@endif<th class="lic-num">Committed</th>
                         <th class="lic-num">Contracts</th><th class="lic-num">Agencies</th></tr></thead>
                     <tbody>
                     @foreach($peers as $pr)
                         <tr>
                             <td>
                                 @if(!empty($pr['slug']))
-                                    <a href="{{ route('research.digital-reform.product-family', ['slug' => $pr['slug']]) }}">{{ $pr['key'] }}</a>
+                                    <a @if ($famHref = \App\Custom\FamilyLink::href($pr['slug'])) href="{{ $famHref }}" @endif>{{ $pr['key'] }}</a>
                                 @else
                                     {{ $pr['key'] }}
                                 @endif
                             </td>
+                            @if($famPaid)<td class="lic-num" data-order="{{ (float) ($pr['paid_last_fy'] ?? 0) }}">{{ $fmtM($pr['paid_last_fy'] ?? 0) }}</td>@endif
                             <td class="lic-num" data-order="{{ (int) ($pr['value'] ?? 0) }}">{{ $fmtM($pr['value'] ?? 0) }}</td>
                             <td class="lic-num">{{ number_format($pr['contracts'] ?? 0) }}</td>
                             <td class="lic-num">{{ number_format($pr['agencies'] ?? 0) }}</td>
@@ -892,20 +1009,29 @@
         @if(count($cands))
             <div class="db-table-wrap mb-3">
                 <div class="px-3 pt-3">
-                    <h2 class="lic-h2">Possible open-source replacements</h2>
+                    <h2 class="lic-h2">Possible open-source replacements <x-db.provenance-mark tier="reviewed" /></h2>
                     <p class="lic-sub mb-0">
-                        From European public-sector open-source catalogues.
-                        <strong>Suggestions, not recommendations</strong> &mdash; nothing here has been
-                        checked against this agency's requirements, integrations or support needs.
+                        From European public-sector open-source catalogues. Each was reviewed by
+                        hand as a plausible match for this product.
+                        <strong>Suggestions, not recommendations</strong> &mdash; none has been
+                        checked against an agency's requirements, integrations or support needs.
                         @if(!empty($catMeta['generated_at']))
-                            Catalogue data as of {{ $catMeta['generated_at'] }}.
+                            Catalogue data as of {{ \App\Custom\DateText::date($catMeta['generated_at']) }}.
                         @endif
                     </p>
                 </div>
+                {{-- ⭐ AT ITS UNIT (owner ruling 5): a publisher with several product lines has
+                     each candidate filed on the ONE line it was judged against (Cisco's Splunk
+                     and Webex are different questions), so each line gets its own section; a
+                     publisher with one line has its candidates filed on the publisher. --}}
+                @foreach($candGroups as $cgLine => $cgRows)
+                @if($cgLine !== '')
+                    <h3 class="lic-h3 px-3 pt-3 mb-0" id="alternatives-{{ \Illuminate\Support\Str::slug($cgLine) }}">{{ $cgLine }} <span class="lic-sub">product line</span></h3>
+                @endif
                 <table class="db-table db-dt">
                     <thead><tr><th>Candidate</th><th>Confidence</th><th>Kind</th><th class="lic-num">Gov adopters</th><th>License</th></tr></thead>
                     <tbody>
-                    @foreach($cands as $cd)
+                    @foreach($cgRows as $cd)
                         @php
                             $isNone = ($cd['candidate_kind'] ?? '') === 'none-found' || empty($cd['candidate']);
                             $confBadge = ['strong' => 'db-badge-success', 'partial' => 'db-badge-warning',
@@ -941,10 +1067,14 @@
                     @endforeach
                     </tbody>
                 </table>
+                @endforeach
             </div>
         @endif
         </div>{{-- /section-alternatives --}}
         @endif
+
+        {{-- ================= D2. AI CODING (owner ruling 2) ================= --}}
+        @include('procurement.partials.ai-coding-assessment', ['assessments' => $fam['ai_coding'] ?? [], 'publisher' => $famName])
 
         {{-- ================= E. THE CITY'S RECORDS ================= --}}
         <div class="lic-band" id="section-records">
@@ -990,6 +1120,10 @@
                         {{ $endedCount == 1 ? 'has' : 'have' }} already ended
                         ({{ $fmtM($endedValue) }}), and still count toward the figures above.
                     @endif
+                    @if($pendCount > 0)
+                        {{ number_format($pendCount) }}
+                        {{ $pendCount == 1 ? 'is' : 'are' }} renewal pending: the registered term is over and an amendment awaiting registration runs past today.
+                    @endif
                     @if($noEndDate > 0)
                         {{ number_format($noEndDate) }}
                         {{ $noEndDate == 1 ? 'has' : 'have' }} no usable end date recorded.
@@ -1002,14 +1136,22 @@
                 <thead>
                     <tr>
                         <th>Contract</th><th>Product</th><th>Agency</th><th>Vendor</th>
-                        <th class="lic-num">Value</th><th>Ends</th><th>Route</th>
+                        <th class="lic-num" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">Committed</th><th>Ends</th><th>Route</th>
                     </tr>
                 </thead>
                 <tbody>
                 @foreach($rows as $r)
                     <tr>
                         <td>
+                            {{-- A master agreement PASSPort does not hold has no contract page here
+                                 (owner, 2026-09-30): the id, and where it came from. --}}
+                            @if(($r['source'] ?? 'passport') === 'checkbook')
+                                <a href="{{ \App\Custom\MasterAgreementPage::href($r['contract_id']) ?? '#' }}">{{ $r['contract_id'] }}</a> <span class="db-badge db-badge-neutral">Checkbook only</span>{!! \App\Custom\HelpIcon::info('Registered in Checkbook NYC but not in PASSPort, the City\'s procurement system this page otherwise reads: DOE buys outside PASSPort, and older citywide agreements predate it. Its purpose and amounts are Checkbook\'s; whether it is a technology licence is our classifier\'s verdict.') !!}
+                            @elseif(!empty($r['is_master']))
+                            <a href="{{ \App\Custom\MasterAgreementPage::href($r['contract_id']) }}">{{ $r['contract_id'] }}</a>
+                            @else
                             <a href="{{ route('procurement.contract', $r['contract_id']) }}">{{ $r['contract_id'] }}</a>
+                            @endif
                             @if(!empty($r['contract_title']))
                                 <span class="lic-prod">{{ $r['contract_title'] }}</span>
                             @endif
@@ -1022,7 +1164,7 @@
                         </td>
                         <td>
                             @if(!empty($r['agency']))
-                                <a href="{{ route('agency.procurement', ['name' => $r['agency']]) }}">{{ $r['agency'] }}</a>
+                                <a href="{{ \App\Custom\DigitalServicesScope::agencyHref($r['agency'], route('agency.procurement', ['name' => $r['agency']])) }}">{{ $r['agency'] }}</a>
                             @endif
                         </td>
                         <td>
@@ -1032,7 +1174,8 @@
                                 {{ $r['vendor_name'] ?? '' }}
                             @endif
                         </td>
-                        <td class="lic-num">{{ $fmtM($r['current_amount'] ?: $r['award_amount']) }}</td>
+                        {{-- A master agreement's row states its REGISTERED AMOUNT, labelled; it has no committed money. --}}
+                        <td class="lic-num" data-order="{{ (float) (($r['value'] ?? 0) ?: ($r['authorized_limit'] ?? 0)) }}">@if(!empty($r['is_master']))<span class="small text-muted" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">{{ $fmtM($r['authorized_limit'] ?? 0) }} registered amount{{ ($r['limit_source'] ?? '') === 'checkbook' ? ' (per Checkbook; PASSPort lists $0)' : '' }}</span>@else{{ $fmtM($r['current_amount'] ?: $r['award_amount']) }}@endif</td>
                         {{-- ⚠⚠ ONE COLUMN, NOT TWO. The folded calendar first added an
                              `Ends` column beside the existing `Term`, which said the
                              same thing twice and cost the table the width its agency
@@ -1043,13 +1186,13 @@
                              in it. ⚠ An em dash, never a year invented from a blank -- a
                              contract with no recorded end date is counted in the
                              sentence above the table. --}}
-                        <td data-order="{{ $r['end_date'] ?? '' }}">
+                        <td data-order="{{ \App\Custom\DateText::order($r['end_date'] ?? null) }}">
                             {{ !empty($r['end_year']) ? $r['end_year'] : '—' }}
                             @if($r['expiring'] ?? false)
                                 <span class="db-badge db-badge-warning">expiring</span>
                             @endif
                             @if(!empty($r['start_date']) || !empty($r['end_date']))
-                                <span class="lic-prod">{{ $r['start_date'] ?? '' }} to {{ $r['end_date'] ?? '' }}</span>
+                                <span class="lic-prod">{{ \App\Custom\DateText::date($r['start_date'] ?? null) ?? '' }} to {{ \App\Custom\DateText::date($r['end_date'] ?? null) ?? '' }}</span>
                             @endif
                         </td>
                         <td class="lic-sub">{{ $r['procurement_method'] ?? '' }}</td>
@@ -1066,18 +1209,22 @@
                     <div class="px-3 pt-3">
                         <h2 class="lic-h2"><i class="bi bi-building"></i> Agencies buying it</h2>
                     </div>
-                    <table class="db-table db-dt">
-                        <thead><tr><th>Agency</th><th class="lic-num">Contracts</th><th class="lic-num">Value</th></tr></thead>
+                    <div class="table-responsive"><table class="db-table db-dt">
+                        <thead><tr><th>Agency</th><th class="lic-num">Contracts</th><th class="lic-num" title="{{ $csFy ? \App\Custom\AuthorizedLimit::spendsNote((int) $csFy) : '' }}">{{ \App\Custom\AuthorizedLimit::spendsLabel($csFy) }}</th><th class="lic-num">Committed</th></tr></thead>
                         <tbody>
-                        @foreach($agencies as $a)
+                        @foreach($buyers as $a)
                             <tr>
-                                <td><a href="{{ route('agency.procurement', ['name' => $a['key']]) }}">{{ $a['key'] }}</a></td>
-                                <td class="lic-num">{{ number_format($a['contracts']) }}</td>
-                                <td class="lic-num">{{ $fmtM($a['value']) }}</td>
+                                <td><a href="{{ \App\Custom\DigitalServicesScope::agencyHref($a['key'], route('agency.procurement', ['name' => $a['key']]), $a['org_id'] ?? null) }}">{{ $a['key'] }}</a></td>
+                                <td class="lic-num">{{ $a['contracts'] > 0 ? number_format($a['contracts']) : '—' }}</td>
+                                {{-- Short on purpose: this table sits in a half-width column. --}}
+                                @php $aOrd = ($a['fy_orders'] ?? 0) > 0 ? $fmtM($a['fy_orders']) . ' through master agreements' : ''; @endphp
+                                <td class="lic-num" data-order="{{ $a['fy'] ?? -1 }}">{{ $a['fy'] !== null ? $fmtM($a['fy']) : '…' }}<div class="small text-muted">{{ $aOrd }}</div></td>
+                                @php $aLim = \App\Custom\AuthorizedLimit::limitText($fmtM, $a['authorized_limit'] ?? 0, $a['masters'] ?? 0); @endphp
+                                <td class="lic-num">{{ $fmtM($a['value']) }}@if($aLim)<div class="small text-muted">+ {{ $aLim }}</div>@endif</td>
                             </tr>
                         @endforeach
                         </tbody>
-                    </table>
+                    </table></div>
                 </div>
             </div>
             <div class="col-lg-6">
@@ -1099,7 +1246,7 @@
                         </p>
                     </div>
                     <table class="db-table db-dt">
-                        <thead><tr><th>Vendor</th><th class="lic-num">Contracts</th><th class="lic-num">Value</th></tr></thead>
+                        <thead><tr><th>Vendor</th><th class="lic-num">Contracts</th>@if($famPaid)<th class="lic-num">Paid FY{{ $famFy }}</th>@endif<th class="lic-num">Committed</th></tr></thead>
                         <tbody>
                         @foreach($vendors as $v)
                             <tr>
@@ -1112,7 +1259,9 @@
                                     @endif
                                 </td>
                                 <td class="lic-num">{{ number_format($v['contracts']) }}</td>
-                                <td class="lic-num">{{ $fmtM($v['value']) }}</td>
+                                @if($famPaid)<td class="lic-num" data-order="{{ (float) ($v['paid_last_fy'] ?? 0) }}">{{ $fmtM($v['paid_last_fy'] ?? 0) }}</td>@endif
+                                @php $vLim = \App\Custom\AuthorizedLimit::limitText($fmtM, $v['authorized_limit'] ?? 0, $v['masters'] ?? 0); @endphp
+                                <td class="lic-num">{{ $fmtM($v['value']) }}@if($vLim)<div class="small text-muted">+ {{ $vLim }}</div>@endif</td>
                             </tr>
                         @endforeach
                         </tbody>
@@ -1201,7 +1350,7 @@
                                 —
                             @endif
                         </td>
-                        <td>{{ $n['date'] }}</td>
+                        <td data-order="{{ \App\Custom\DateText::order($n['date']) }}">{{ \App\Custom\DateText::date($n['date']) }}</td>
                     </tr>
                 @endforeach
                 </tbody>
@@ -1239,7 +1388,7 @@
                 <div class="lic-sub lic-rule">
                     <strong>Published list price:</strong>
                     ${{ $rateCard['list_price_usd'] }} {{ $rateCard['unit'] }}
-                    (<a href="{{ $rateCard['source_url'] }}" rel="noopener nofollow">source</a>, as of {{ $rateCard['as_of'] }}).
+                    (<a href="{{ $rateCard['source_url'] }}" rel="noopener nofollow">source</a>, as of {{ \App\Custom\DateText::date($rateCard['as_of']) }}).
                     <br>
                     <i class="bi bi-exclamation-triangle"></i>
                     Shown beside the spend, deliberately <strong>not divided into it</strong>: no seat
@@ -1261,7 +1410,7 @@
                     @foreach($pipeVehicles as $pv)
                         <div class="lic-gap">
                             {{ $pv['contract_title'] }} &mdash;
-                            <strong>{{ $fmtM($pv['value']) }}</strong> ceiling,
+                            <strong>{{ $fmtM($pv['value']) }}</strong> registered amount,
                             {{ $pv['vendor_name'] }}, {{ $pv['agency'] }} ({{ $pv['status'] }}).
                         </div>
                     @endforeach
@@ -1269,7 +1418,7 @@
                         <i class="bi bi-exclamation-triangle"></i>
                         Matched because the agreement's title names this product. It carries no contract
                         number yet, so it was never classified and is absent from every figure on this
-                        page &mdash; and a ceiling is a spending limit, not a purchase.
+                        page &mdash; and a registered amount is the amount registered for the agreement (for a requirements contract, an estimate of need, not a cap), not a purchase.
                         <a href="{{ $licRoute }}#pipeline">More on pipeline agreements.</a>
                     </div>
                 </div>
@@ -1301,11 +1450,15 @@
                      open-source substitute existed. --}}
                 <div class="lic-sub lic-rule">
                     <strong><i class="bi bi-diagram-2"></i>
-                    This family is not all one kind of purchase.</strong>
+                    This publisher's products are not all one kind of purchase.</strong>
                     Each part carries its own question:
                     <table class="db-table db-dt lic-gap">
                         <thead>
-                            <tr><th>Part of this family</th><th class="lic-num">Value</th>
+                            {{-- The api weighs each part by PAID across both routes when payments
+                                 are loaded (else by the raw amount): by committed money a
+                                 master-agreement licence counted as $0 (#465). --}}
+                            @php $cmBasis = (($sum['money']['paid'] ?? null) !== null) ? 'Paid' : 'Amount'; @endphp
+                            <tr><th>Part of this publisher</th><th class="lic-num">{{ $cmBasis }}</th>
                                 <th class="lic-num">Share</th><th>The question to ask</th></tr>
                         </thead>
                         <tbody>
@@ -1375,7 +1528,7 @@
                     <i class="bi bi-exclamation-triangle"></i>
                     <strong>The classifier rated this product inconsistently across its own
                     contracts.</strong> That is a reason to distrust the rating for this product
-                    specifically, not just in general &mdash; 64 of 435 families show the same
+                    specifically, not just in general &mdash; 64 of 435 product lines show the same
                     disagreement.
                 </p>
             @endif
@@ -1410,7 +1563,9 @@
 
         @if(count($purposes))
         <div class="mb-3">
-            <div class="lic-tag">What the contracts themselves say it is for</div>
+            {{-- ⚠ AI output (license_purpose), never the City's words: this heading once
+                 read "What the contracts themselves say it is for". --}}
+            <div class="lic-tag">What our AI classifier read each contract as buying it for</div>
             <ul class="lic-sub" style="margin: var(--db-space-05) 0 0; padding-left: 1.1rem; columns: 2;">
                 @foreach($purposes as $p)
                     <li>{{ $p }}</li>
@@ -1438,4 +1593,40 @@
 
 
 </div>
+@endsection
+
+@section('scripts')
+@include('sub.chartjs')
+<script>
+{{-- The spend-per-year chart: the api's series, stacked by route; nothing is re-derived. --}}
+document.addEventListener('DOMContentLoaded', function () {
+    var el = document.getElementById('famSpendChart');
+    var sby = @json($spendYears);
+    if (!el || !sby.length || typeof Chart === 'undefined') { return; }
+    if (window.DBChart) { DBChart.apply(Chart); }
+    var money = function (v) { return window.DBChart ? DBChart.money(v) : v; };
+    var withOrders = sby.some(function (y) { return y.orders > 0; });
+    var sets = [{ label: 'Own contracts', data: sby.map(function (y) { return y.own; }),
+                  backgroundColor: (window.DBChart ? DBChart.navy : '#162e51'), borderRadius: 2 }];
+    if (withOrders) {
+        sets.push({ label: 'Orders under master agreements', data: sby.map(function (y) { return y.orders; }),
+                    backgroundColor: (window.DBChart ? DBChart.palette[1] : '#2491ff'), borderRadius: 2 });
+    }
+    new Chart(el, {
+        type: 'bar',
+        data: { labels: sby.map(function (y) { return y.label; }), datasets: sets },
+        options: {
+            responsive: true, maintainAspectRatio: false,
+            scales: { x: { stacked: true }, y: { stacked: true, ticks: { callback: money } } },
+            plugins: {
+                legend: { display: withOrders, position: 'bottom' },
+                tooltip: { callbacks: {
+                    label: function (c) { return c.dataset.label + ': ' + money(c.parsed.y); },
+                    footer: function (items) { var y = sby[items[0].dataIndex]; return 'Total: ' + money(y.paid); }
+                } }
+            }
+        }
+    });
+});
+</script>
 @endsection

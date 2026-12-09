@@ -21,6 +21,15 @@ return [
     'driver' => env('SESSION_DRIVER', 'file'),
 
     /*
+    | Laravel 13's unserialization hardening, opted into 2026-09-25: the session
+    | payload is JSON, never PHP-serialized, so a session file cannot revive an
+    | object. ⚠ Safe because nothing puts an object in the session (flashes are
+    | strings and arrays; no withErrors/ViewErrorBag) — test_l13_unserialization.py.
+    | Sessions written before the switch read as empty once (one 419 at most).
+    */
+    'serialization' => 'json',
+
+    /*
     |--------------------------------------------------------------------------
     | Session Lifetime
     |--------------------------------------------------------------------------
@@ -31,7 +40,10 @@ return [
     |
     */
 
-    'lifetime' => env('SESSION_LIFETIME', 120),
+    // 30 days (owner, 2026-11-09): as long as the sign-in at accounts.databook.nyc, so
+    // neither ends before the other. ⚠ prod's .env set SESSION_LIFETIME=120; it must be
+    // 43200 or removed.
+    'lifetime' => env('SESSION_LIFETIME', 43200),
 
     'expire_on_close' => false,
 

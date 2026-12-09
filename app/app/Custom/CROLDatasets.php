@@ -10,9 +10,9 @@ class CROLDatasets
 			'CROLsection' => 'Public Hearings and Meetings',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					//'function (r) { return `<a href="/organization/${r["wegov-org-id"]}/notices/publichearings">${r["wegov-org-name"]}</a>` }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/public-hearings">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/public-hearings">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"ShortTitle"', 
 					'function (r) { return usToDashDate(r["EventDate"]) }',
 					'function (r) { 
@@ -25,7 +25,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 				],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -45,9 +45,9 @@ class CROLDatasets
 			'CROLsection' => 'Public Hearings and Meetings',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					//'function (r) { return `<a href="/organization/${r["wegov-org-id"]}/notices/publichearings">${r["wegov-org-name"]}</a>` }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/public-hearings">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/public-hearings">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"ShortTitle"', 
 					'function (r) { return usToDashDate(r["EventDate"]) }',
 					'function (r) { 
@@ -60,7 +60,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 				],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -80,8 +80,8 @@ class CROLDatasets
 			'CROLsection' => 'Contract Award Hearings',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/contract-awards">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/contract-awards">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"ShortTitle"',
 					'function (r) { return usToDashDate(r["EventDate"]) }',
 				    'function (r) { 
@@ -94,7 +94,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 				],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -119,9 +119,9 @@ class CROLDatasets
 			'CROLsection' => 'Special Materials',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					'function (r) { return usToDashDate(r["StartDate"]) }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/special-materials">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/special-materials">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"ShortTitle"',
 					'function (r) { 
 						var rr = [r["EventStreetAddress1"], r["EventStreetAddress2"], r["EventCity"], r["EventStateCode"], r["EventZipCode"]];
@@ -133,7 +133,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true],
@@ -151,8 +151,8 @@ class CROLDatasets
 			'CROLsection' => 'Agency Rules',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/agency-rules">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/agency-rules">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"ShortTitle"', 
 					'function (r) { return usToDashDate(r["EventDate"]) }',
 					'function (r) { 
@@ -165,7 +165,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -185,9 +185,9 @@ class CROLDatasets
 			'CROLsection' => 'Property Disposition',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					'function (r) { return usToDashDate(r["StartDate"]) }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/property-disposition">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/property-disposition">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"ShortTitle"', 
 					'function (r) { return usToDashDate(r["EventDate"]) }',
 					'function (r) { 
@@ -200,7 +200,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true, true],
@@ -220,9 +220,9 @@ class CROLDatasets
 			'CROLsection' => 'Court Notices',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					'function (r) { return usToDashDate(r["StartDate"]) }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/court-notices">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/court-notices">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"ShortTitle"', 
 					'function (r) { return usToDashDate(r["EventDate"]) }',
 					'function (r) { 
@@ -235,7 +235,7 @@ class CROLDatasets
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -256,11 +256,11 @@ class CROLDatasets
 			'CROLsection' => 'Procurement',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Type Of Notice Description', 'Category Description', 'Short Title', 'Selection Method Description'],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					'function (r) { return usToDashDate(r["StartDate"]) }',
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/procurement">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/procurement">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"CategoryDescription"',
-					'function (r) { var t = r["ShortTitle"] || ""; if (r["resolved_ctr_id"]) return `${t} <a href="/procurement/contract/${r["resolved_ctr_id"]}" class="db-badge db-badge-navy" style="text-decoration:none;margin-left:4px;">View contract</a>`; if (r["resolved_epin"]) return `${t} <a href="/procurement/solicitation/${r["resolved_epin"]}" class="db-badge db-badge-navy" style="text-decoration:none;margin-left:4px;">View solicitation</a>`; return t; }',
+					'function (r) { var t = r["ShortTitle"] || ""; if (r["resolved_ctr_id"]) return `${escHtml(t)} <a href="/procurement/contract/${escHtml(r["resolved_ctr_id"])}" class="db-badge db-badge-navy" style="text-decoration:none;margin-left:4px;">View contract</a>`; if (r["resolved_epin"]) return `${escHtml(t)} <a href="/procurement/solicitation/${escHtml(r["resolved_epin"])}" class="db-badge db-badge-navy" style="text-decoration:none;margin-left:4px;">View solicitation</a>`; return escHtml(t); }',
 					'"SelectionMethodDescription"'
 			],
 			'visible' => [true, true, true, true, true, true, true],
@@ -295,15 +295,15 @@ class CROLDatasets
 			'hdrs' => ['Effective Date', 'Agency Name', 'Provisional Status', 'Title Code', 'Reason For Change', 'Salary', 'Employee Name'],
 			'flds' => [
 					'function (r) { return usToDashDate(r["AdditionalDescription1"].split(";")[0].replace("Effective Date: ", "")); }', 
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/change-of-personnel">${r["wegov-org-name"]}</a>` }',
-					'function (r) { return r["AdditionalDescription1"].split(";")[1].replace("Provisional Status: ", ""); }', 
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/change-of-personnel">${escHtml(r["wegov-org-name"])}</a>` }',
+					'function (r) { return escHtml(r["AdditionalDescription1"].split(";")[1].replace("Provisional Status: ", "")); }', 
 					'function (r) { 
 						var code = r["AdditionalDescription1"].split(";")[2].replace("Title Code: ", "").trim();
-						return `<a href="/t/${code}-profile">${code}</a>`;
+						return `<a href="/t/${escHtml(code)}-profile">${escHtml(code)}</a>`;
 					}', 
-					'function (r) { return r["AdditionalDescription1"].split(";")[3].replace("Reason For Change: ", ""); }', 
+					'function (r) { return escHtml(r["AdditionalDescription1"].split(";")[3].replace("Reason For Change: ", "")); }', 
 					'function (r) { return toFin(r["AdditionalDescription1"].split(";")[4].replace("Salary: ", "")); }', 
-					'function (r) { return r["AdditionalDescription1"].split(";")[5].replace("Employee Name: ", ""); }', 
+					'function (r) { return escHtml(r["AdditionalDescription1"].split(";")[5].replace("Employee Name: ", "")); }', 
 				], 
 			'visible' => [true, true, true, true, true, true, true],
 			'filters' => [3 => null],
@@ -319,10 +319,10 @@ class CROLDatasets
 			'hdrs' => ['Request ID', 'Event Date', 'Section Name', 'Type Of Notice Description', 'Agency Name', 'Short Title', ],
 			'visible' => [true, true, true, true, true, true, true],
 			'flds' => [
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					'function (r) { return usToDashDate(r["EventDate"]); }', 
 					'"SectionName"', '"TypeOfNoticeDescription"', 
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/events">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/events">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"ShortTitle"',
 				],
 			'filters' => [2 => null, 3 => null, 4 => null],
@@ -346,9 +346,9 @@ class CROLDatasets
 			'hdrs' => ['Start Date', 'Request ID', 'Type Of Notice Description', 'Category Description', 'Agency Name', 'Short Title', 'Section Name', ],
 			'visible' => [true, true, true, true, true, true, true],
 			'flds' => ['function (r) { return usToDashDate(r["StartDate"]); }', 
-					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank">${r["RequestID"]}</a>` }',
+					'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank">${escHtml(r["RequestID"])}</a>` }',
 					'"TypeOfNoticeDescription"', '"CategoryDescription"', 
-					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/notices">${r["wegov-org-name"]}</a>` }',
+					'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/notices">${escHtml(r["wegov-org-name"])}</a>` }',
 					'"ShortTitle"', '"SectionName"'
 				],
 			'filters' => [2 => null, 3 => null, 5 => null, 6 => null],
@@ -378,7 +378,8 @@ class CROLDatasets
 				'Vendor Address' => 'VendorAddress',
 				'Document Links' => 'DocumentLinks',
 			],
-			'description' => 'New York City’s <a href="https://en.wikipedia.org/wiki/Government_gazette" target="_blank">official journal</a> is called “The City Record.” It’s published in print, and online as a <a href="https://www1.nyc.gov/site/dcas/about/city-record.page" target="_blank">PDF</a>, as a <a href="https://a856-cityrecord.nyc.gov/" target="_blank">website</a> and as <a href="https://data.cityofnewyork.us/City-Government/City-Record-Online/dg92-zbpx/data" target="_blank">open data</a>. We’ve used the open data version, which is updated daily, to integrate The City Record’s contents into the WeGov data system. We also created RSS news and ICS event feeds from the data, and created new ways to search and browse this information. Please <a href="https://wegov.nyc/contact/" target="_blank">let us know</a> if you have ideas for how we can improve this resource.',
+			// One sentence: the page header holds a short description (<x-db.page-head>, owner 2026-10-30).
+			'description' => 'Every notice in <a href="https://a856-cityrecord.nyc.gov/" target="_blank">The City Record</a>, the City\'s official journal, from its <a href="https://data.cityofnewyork.us/City-Government/City-Record-Online/dg92-zbpx/data" target="_blank">open data</a>, updated daily.',
 			'script' => 'datatable.order([1, "desc"]).draw();',
 		],
 	];

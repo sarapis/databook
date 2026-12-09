@@ -2,26 +2,29 @@
 
 
 @section('head')
-	<meta name="description" content="The roles, positions and pay of NYC's civil servants" />
-	<meta rel="canonical" href="{!! route('titles') !!}" />
-    <!-- Plotly.js -->
-    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+	<meta name="description" content="Every New York City civil service title: how many people hold it, its pay, open jobs, exams and eligible lists." />
     <style>
         /* Titles index — db-* design system. Page-specific glue only;
            stats/cards/table/badges use shared component classes. */
-        .titles-popular-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--db-space-2); }
+        /* Fixed column counts that divide the cards evenly: 8 titles in rows of 4, 6 tools in rows of 3
+           (owner, 2026-11-17: auto-fill left 5 + 3 and 5 + 1 at 1440px). */
+        .titles-popular-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--db-space-2); }
         .titles-pop-card-title { font-size: var(--db-text-md); font-weight: var(--db-weight-bold); line-height: var(--db-leading-snug); margin: 0 0 2px; }
         .titles-pop-card-title a { color: var(--db-primary); }
         .titles-pop-code { font-family: var(--db-font-mono); font-size: var(--db-text-xs); color: var(--db-text-muted); }
         .titles-pop-salary { font-weight: var(--db-weight-bold); color: var(--db-primary); font-variant-numeric: tabular-nums; margin-top: var(--db-space-15); }
         .titles-pop-positions { font-size: var(--db-text-sm); color: var(--db-text-muted); }
-        .chart-container {
-            background: var(--db-bg);
-            border: 1px solid var(--db-border);
-            padding: var(--db-space-2);
-            border-radius: var(--db-radius);
-            margin-bottom: var(--db-space-3);
-        }
+        /* The tools band (an agency user's structure, 2026-11-14): each card opens a page that exists. */
+        .titles-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--db-space-2); margin-bottom: var(--db-space-4); }
+        @media (max-width: 991.98px) { .titles-popular-grid, .titles-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        @media (max-width: 575.98px) { .titles-popular-grid, .titles-tools { grid-template-columns: minmax(0, 1fr); } }
+        /* The intro continues the description above it, at its size: it read larger than the line before it. */
+        #titles-intro { font-size: var(--db-text-sm); line-height: 1.45; margin-top: var(--db-space-1); margin-bottom: var(--db-space-3); }
+        .titles-tool { display: flex; gap: var(--db-space-15); align-items: flex-start; text-decoration: none; color: inherit; height: 100%; }
+        .titles-tool .bi { font-size: 1.35rem; color: var(--db-primary); line-height: 1; margin-top: 2px; }
+        .titles-tool strong { display: block; color: var(--db-primary); font-size: var(--db-text-md); line-height: var(--db-leading-snug); }
+        .titles-tool span { display: block; font-size: var(--db-text-sm); color: var(--db-text-muted); margin-top: 2px; }
+        .titles-tool:hover strong, .titles-tool:focus-visible strong { text-decoration: underline; }
     </style>
 @endsection
 
@@ -32,208 +35,66 @@
 
 @section('content')
 
-	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/dataTables.buttons.min.js"></script>
-	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/buttons.colVis.min.js"></script>
-	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
-	<script>
-		var table = null
-        var data = @json($data);
-
-		function copyShareLink() {
-			const url = $('#details-permalink').text()
-			const params = new URLSearchParams({
-			  search: $('input[type="search"]').val()
-			});
-			$('#details-permalink').text(`${url}?${params.toString()}`)
-			copyLink()
-			$('#details-permalink').text(url)
-		}
-		
-		function loadShareLink() {
-			const params = {!! $_GET ? json_encode($_GET) : '""' !!}
-			if (params && params['q']) {
-                table.search(params['q']).draw();
-			}
-		}
-
-		$(document).ready(function() {
-            // Plotly Charts
-            if (data.charts) {
-                // Chart 1: Timeline
-                if (data.charts.timeline) {
-                    Plotly.newPlot('timelineChart', [{
-                        x: data.charts.timeline.years,
-                        y: data.charts.timeline.counts,
-                        type: 'bar'
-                    }], {
-                        title: 'Titles by Effective Date Year',
-                        xaxis: {title: 'Year'},
-                        yaxis: {title: 'Number of Titles'},
-                        margin: {t: 40, r: 20, l: 60, b: 40}
-                    }, {responsive: true});
-                }
-
-                // Chart 2: Buckets
-                if (data.charts.buckets) {
-                    Plotly.newPlot('bucketChart', [{
-                        x: data.charts.buckets.labels,
-                        y: data.charts.buckets.values,
-                        type: 'bar'
-                    }], {
-                        title: 'Distribution of Positions per Title',
-                        xaxis: {
-                            title: 'Position Count Bucket',
-                            type: 'category',
-                            categoryorder: 'array',
-                            categoryarray: data.charts.buckets.labels
-                        },
-                        yaxis: {title: 'Number of Titles'},
-                        margin: {t: 40, r: 20, l: 60, b: 40}
-                    }, {responsive: true});
-                }
-            }
-
-            // Chart 3: Top Titles (Horizontal)
-            if (data.top_lists && data.top_lists.total) {
-                var topTitles = data.top_lists.total.slice().reverse(); 
-                Plotly.newPlot('topTitlesChart', [{
-                    x: topTitles.map(i => i['Total Positions using this Title']),
-                    y: topTitles.map(i => i['Title Description']), 
-                    type: 'bar',
-                    orientation: 'h'
-                }], {
-                    title: 'Top 10 Titles by Total Positions',
-                    xaxis: {title: 'Total Positions'},
-                    yaxis: {
-                        automargin: true,
-                        title: ''
-                    },
-                    margin: {t: 40, r: 20, l: 200, b: 40} 
-                }, {responsive: true});
-            }
-
-            // Chart 4: Agency No Description Pie
-            var agencyData = data.charts.agency_no_desc;
-            if (agencyData && agencyData.length > 0) {
-                // limit to top 15 and group 'others'
-                var topAgency = agencyData.slice(0, 15);
-                var others = agencyData.slice(15);
-                
-                var labels = topAgency.map(i => i['Agency Name']);
-                var values = topAgency.map(i => i['Scheduled Positions']);
-                
-                if (others.length > 0) {
-                    var otherSum = others.reduce((acc, curr) => acc + curr['Scheduled Positions'], 0);
-                    labels.push('All Others (' + others.length + ' Agencies)');
-                    values.push(otherSum);
-                }
-
-                Plotly.newPlot('agencyPieChart', [{
-                    labels: labels,
-                    values: values,
-                    type: 'pie',
-                    textinfo: 'label+percent',
-                    insidetextorientation: 'radial'
-                }], {
-                    title: 'Scheduled Positions with Titles Missing Descriptions by Agency',
-                    margin: {t: 50, r: 20, l: 20, b: 20}
-                }, {responsive: true});
-            }
-
-            // Oldest Titles Table
-            $('#oldestTitlesTable').DataTable({
-                "order": [[ 2, "asc" ]], // Sort by Effective Date (index 2) ASC
-                "pageLength": 10, // Default to 10 entries
-                "language": {
-                    "search": "Search Titles:"
-                }
-            });
-
-            // No Desc Table
-             $('#noDescTable').DataTable({
-                "order": [[ 2, "desc" ]],
-                "pageLength": 10,
-                "language": {
-                    "search": "Search Titles:"
-                }
-            });
-
-			table = $('#titles-table').DataTable( {
-				pageLength: 10,
-				deferRender: true,
-				order: [[2, 'desc']], // Sort by Scheduled Positions (index 2)
-				dom: "<'db-table-toolbar'<'db-table-count'i><'db-spacer'>f>" + "rt" + "<'db-table-footer'lp>",
-				language: { search: '', searchPlaceholder: 'Search titles…' },
-				columnDefs: [{ className: 'db-num', targets: [2, 3, 5, 6] }],
-				data: data && data.lists ? data.lists.master_list : [],
-				columns: [
-					{data: function (r) { return `<a href="/t/${r["Title Code"]}">${r["Title Code"]}</a>` }},
-					{data: 'Title Description'},
-					{
-                        data: 'Scheduled Positions',
-                        render: $.fn.dataTable.render.number(',', '.', 0)
-                    },
-					{
-                        data: 'Agencies',
-                        render: $.fn.dataTable.render.number(',', '.', 0)
-                    },
-					{data: 'Full Description'},
-					{
-                        data: 'Minimum Salary',
-                        render: $.fn.dataTable.render.number(',', '.', 0, '$')
-                    },
-					{
-                        data: 'Maximum Salary',
-                        render: $.fn.dataTable.render.number(',', '.', 0, '$')
-                    }
-                ],
-				@if ($defSearch)
-					search: {
-						'search': '{{ $defSearch }}'
-					},
-				@endif	
-			});
-		});
-	</script>
-{{-- Navy hero band (family-wide "Briefing" treatment) --}}
-<div class="db-hero">
-	<div class="inner_container">
-		<div class="container db-hero-inner">
-			<div class="db-hero-copy">
-				<div class="db-eyebrow" style="color:var(--db-accent);">Jobs &amp; Exams</div>
-				<h1>Civil Service Titles</h1>
-				<p>NYC's government workforce is composed of people who hold "civil service titles" — the official descriptions of the work city employees perform. Each title links individuals to job positions, salary ranges, org charts and related exams.</p>
-			</div>
-		</div>
-	</div>
-</div>
-
 <div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-4); padding-bottom: var(--db-space-5);">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
+
+		{{-- The introduction in an agency user's words (2026-11-14). Their "80% / 20%" split is a
+		     measured figure and no source for it is on file (the nearest stand-in, titles ever
+		     examined, is not jurisdictional class), so the text says "most" until one is. --}}
+		<x-db.page-head title="Titles" tab="Civil service titles"
+			description="Every City job has a civil service title. The title determines the starting salary, the salary range, the promotional pathways, and how an applicant gets into the role." />
+		<p class="db-page-lead" id="titles-intro">
+			Most City jobs are in titles where an applicant must first qualify for the title’s list: through a multiple-choice exam, an examination of their education and experience, or a physical test. The City usually does not offer these exams often.
+			The remaining jobs do not require an exam or a list, but applicants must still compete for the position.
+		</p>
+
+    {{-- The job finder (docs/AI-HELPERS-PLAN.md §6.4, owner decision 6): describe the work, get title cards. --}}
+    <div class="db-card" style="margin-bottom: var(--db-space-3);"><div class="db-card-body">
+        <x-db.ai-helper key="job-finder" heading="Find titles by the work: describe what you’d like to do" />
+    </div></div>
+
+    {{-- Tools (an agency user's suggested structure for this page, 2026-11-14): one card per
+         question a reader brings, each opening the page that answers it. Explorer first. --}}
+    @php
+        $tools = [
+            ['bi-search', 'Explore data on every civil service title', 'Filter titles by agency, pay, exams, lists and openings.', route('titles') . '#explorer'],
+            ['bi-calendar-check', 'Check how often the City offers exams', 'Exam windows in five years, title by title.', route('civil-service.exams')],
+            ['bi-hourglass-split', 'Check time from exam to list', 'How long from an application closing to an eligible list.', url('/sites/civil-service-reform/time-to-hire')],
+            ['bi-diagram-3', 'Explore the volume of City titles', 'How many titles are used, dormant, or hold most of the workforce.', route('civil-service.titles')],
+            ['bi-cash-coin', 'Learn about low-paying titles', 'Titles whose staff are paid least, and where they work.', route('civil-service.low-pay')],
+            ['bi-layout-three-columns', 'Compare civil service titles', 'Two to four titles side by side.', route('titlesCompare')],
+        ];
+    @endphp
+    <nav class="titles-tools" aria-label="Title tools" id="title-tools">
+        @foreach ($tools as [$icon, $name, $what, $href])
+            <div class="db-card is-hoverable"><div class="db-card-body">
+                <a class="titles-tool" href="{{ $href }}"><i class="bi {{ $icon }}" aria-hidden="true"></i>
+                    <div><strong>{{ $name }}</strong><span>{{ $what }}</span></div></a>
+            </div></div>
+        @endforeach
+    </nav>
 
     @if($data)
-    {{-- Summary stats --}}
+    {{-- Summary stats: the explorer's default scope, titles in the City's list (Titles::main). --}}
+    @php $st = $scopeTotals ?? null; @endphp
     <div class="db-stat-grid" style="margin-bottom: var(--db-space-4);">
         <div class="db-stat is-accent">
-            <div class="db-stat-label">Unique Title Codes</div>
+            <div class="db-stat-label">Titles the City lists</div>
             <div class="db-stat-value">{!! number_format($data['metrics']['total_rows']) !!}</div>
-            <div class="db-stat-sub">classified</div>
+            <div class="db-stat-sub">in NYC Civil Service Titles</div>
+        </div>
+        @if ($st)
+        <div class="db-stat">
+            <div class="db-stat-label">Titles in use</div>
+            <div class="db-stat-value">{{ number_format($st['titles']) }}</div>
+            <div class="db-stat-sub">with budgeted positions or people on the Civil List</div>
         </div>
         <div class="db-stat">
-            <div class="db-stat-label">Titles with Positions</div>
-            <div class="db-stat-value">{!! number_format($data['metrics']['cnt_titles_pos']) !!}</div>
-            <div class="db-stat-sub">&gt;0 scheduled</div>
+            <div class="db-stat-label">Budgeted positions</div>
+            <div class="db-stat-value">{{ number_format($st['positions']) }}</div>
+            <div class="db-stat-sub">in listed titles, {{ \App\Custom\DateText::date($st['ps_publication']) }} Position Schedule</div>
         </div>
-        <div class="db-stat">
-            <div class="db-stat-label">Scheduled Positions</div>
-            <div class="db-stat-value">{!! number_format($data['metrics']['total_positions']) !!}</div>
-            <div class="db-stat-sub">citywide</div>
-        </div>
-        <div class="db-stat">
-            <div class="db-stat-label">Individual Positions</div>
-            <div class="db-stat-value">{!! number_format($data['metrics']['individual_positions']) !!}</div>
-            <div class="db-stat-sub">filled</div>
-        </div>
+        @endif
     </div>
 
     {{-- Popular titles --}}
@@ -242,14 +103,14 @@
         <h2 style="margin: 0 0 var(--db-space-2);">Popular titles</h2>
         <div class="titles-popular-grid">
             @foreach($data['top_lists']['agencies'] as $row)
-            <div class="db-card is-hoverable">
+            <div class="db-card is-hoverable" data-db-item="title:{{ $row['Title Code'] }}">
                 <div class="db-card-body">
-                    <h3 class="titles-pop-card-title" title="{!! $row['Title Description'] !!}">
-                        <a href="{!! route('title', ['id' => $row['Title Code']]) !!}">{!! $row['Title Description'] !!}</a>
+                    <h3 class="titles-pop-card-title" title="{{ $row['Title Description'] }}">
+                        <a href="{{ route('title', ['id' => $row['Title Code']]) }}">{{ $row['Title Description'] }}</a>
                     </h3>
-                    <div class="titles-pop-code">{!! $row['Title Code'] !!}</div>
+                    <div class="titles-pop-code">{{ $row['Title Code'] }}</div>
                     <div class="titles-pop-salary">${{ number_format($row['Minimum Salary']) }}–${{ number_format($row['Maximum Salary']) }}</div>
-                    <div class="titles-pop-positions">{!! number_format($row['Total Positions using this Title']) !!} positions</div>
+                    <div class="titles-pop-positions">{{ number_format($row['Total Positions using this Title']) }} positions</div>
                 </div>
             </div>
             @endforeach
@@ -257,167 +118,78 @@
     </div>
     @endif
 
-	{{-- Directory --}}
-    <div>
-        <div class="db-eyebrow">Directory</div>
-        <h2 style="margin: 0 0 var(--db-space-2);">All titles</h2>
-        <div class="db-table-wrap">
-            <div class="table-responsive">
-                <table id="titles-table" class="db-table db-table-striped display table-hover" style="width:100%">
-                    <thead>
-                        <tr>
-							<th>Title Code</th>
-							<th>Title Description</th>
-							<th>Scheduled Positions</th>
-							<th>Agencies</th>
-							<th>Full Description</th>
-							<th>Minimum Salary</th>
-							<th>Maximum Salary</th>
-                        </tr>
-                    </thead>
-                </table>
-            </div>
+	{{-- The explorer: titles filtered by how the City uses them (docs/TITLE-EXPLORER-PLAN.md
+	     §8; /get/titles/analysis, modules/titleanalysis). Filters live in the URL, so a
+	     filtered list can be shared. --}}
+	@php $fv = fn ($k) => $filters[$k] ?? ''; @endphp
+	<section id="explorer">
+		<div class="db-eyebrow">Explorer</div>
+		<h2 style="margin: 0 0 var(--db-space-2);">Data on every City civil service title</h2>
+		<form method="get" action="{{ route('titles') }}#explorer" class="row g-2 align-items-end mb-3" id="te-form">
+			@include('partials.title-staff-select', ['fv' => $fv, 'id' => 'te-staff'])
+			<div class="col-12 col-md-4"><label class="form-label small mb-1" for="te-q">Title or code</label>
+				<input class="form-control form-control-sm" id="te-q" name="q" value="{{ $fv('q') }}" maxlength="80" placeholder="e.g. analyst, 10251"></div>
+			<div class="col-12 col-md-4"><label class="form-label small mb-1" for="te-agency">Used by agency</label>
+				<select class="form-select form-select-sm" id="te-agency" name="agency">
+					<option value="">Any agency</option>
+					@foreach ($agencyOptions as $o)
+						<option value="{{ $o['org_id'] }}" @if ((string) $fv('agency') === (string) $o['org_id']) selected @endif>{{ $o['agency'] }}</option>
+					@endforeach
+				</select></div>
+			<div class="col-12 col-md-4"><label class="form-label small mb-1" for="te-duties">Duties or qualifications mention</label>
+				<input class="form-control form-control-sm" id="te-duties" name="duties" value="{{ $fv('duties') }}" maxlength="80" placeholder="e.g. budget, inspections, data"></div>
+			<div class="col-12 col-md-4"><label class="form-label small mb-1" for="te-union">Union</label>
+				<input class="form-control form-control-sm" id="te-union" name="union" value="{{ $fv('union') }}" maxlength="80" placeholder="e.g. DC37"></div>
+			{{-- Four even rows (owner, 2026-11-17: the filters wrapped raggedly): what and where, then
+			     the size thresholds, then the four pay bounds, then the ticks on a row of their own. --}}
+			<div class="col-6 col-md-2"><label class="form-label small mb-1" for="te-mina">At least N agencies</label>
+				<input class="form-control form-control-sm" id="te-mina" name="min_agencies" type="number" min="0" value="{{ $fv('min_agencies') }}"></div>
+			<div class="col-6 col-md-2"><label class="form-label small mb-1" for="te-minp">At least N counted</label>
+				<input class="form-control form-control-sm" id="te-minp" name="min_people" type="number" min="0" value="{{ $fv('min_people') }}"></div>
+			<div class="col-6 col-md-3"><label class="form-label small mb-1" for="te-minpay">Budgeted pay from $</label>
+				<input class="form-control form-control-sm" id="te-minpay" name="min_pay" type="number" min="0" step="1000" value="{{ $fv('min_pay') }}"></div>
+			<div class="col-6 col-md-3"><label class="form-label small mb-1" for="te-maxpay">Budgeted pay under $</label>
+				<input class="form-control form-control-sm" id="te-maxpay" name="max_pay" type="number" min="0" step="1000" value="{{ $fv('max_pay') }}"></div>
+			<div class="col-6 col-md-3"><label class="form-label small mb-1" for="te-minsal">Mean salary from $</label>
+				<input class="form-control form-control-sm" id="te-minsal" name="min_salary" type="number" min="0" step="1000" value="{{ $fv('min_salary') }}"
+					title="The mean annual rate of the title's salaried staff on the Civil List (part-time annual staff included), not budgeted"></div>
+			<div class="col-6 col-md-3"><label class="form-label small mb-1" for="te-maxsal">Mean salary under $</label>
+				<input class="form-control form-control-sm" id="te-maxsal" name="max_salary" type="number" min="0" step="1000" value="{{ $fv('max_salary') }}"></div>
+			<div class="col-12 d-flex flex-wrap gap-3 small te-ticks">
+				<label><input type="checkbox" name="not_at_agency" value="1" @if ($fv('not_at_agency')) checked @endif> not used by that agency</label>
+				<label><input type="checkbox" name="single_agency" value="1" @if ($fv('single_agency')) checked @endif> used by one agency only</label>
+				<label><input type="checkbox" name="has_postings" value="1" @if ($fv('has_postings')) checked @endif> open postings</label>
+				<label><input type="checkbox" name="has_list" value="1" @if ($fv('has_list')) checked @endif> active list</label>
+				<label><input type="checkbox" name="no_exam_5y" value="1" @if ($fv('no_exam_5y')) checked @endif> no exam in 5 years</label>
+				<label title="Any list, exam window, ended list or certification on record"><input type="checkbox" name="examined" value="1" @if ($fv('examined')) checked @endif> ever examined</label>
+				{{-- On by default (the agency users, 2026-10-27): an unticked box sends nothing, so send listed=0 first. --}}
+				<input type="hidden" name="listed" value="0">
+				<label><input type="checkbox" name="listed" value="1" @if ($fv('listed') !== '0') checked @endif> only titles in the City’s titles list</label>
+			</div>
+			<input type="hidden" name="sort" value="{{ $fv('sort') ?: 'people' }}">
+			@foreach (\App\Custom\ProjectReturn::query() as $k => $v)<input type="hidden" name="{{ $k }}" value="{{ $v }}">@endforeach
+			<div class="col-12 d-flex gap-2">
+				<button type="submit" class="db-btn db-btn-primary db-btn-sm">Show titles</button>
+				<a class="db-btn db-btn-ghost db-btn-sm" href="{{ route('titles', \App\Custom\ProjectReturn::query()) }}#explorer">Clear</a>
+			</div>
+		</form>
+		@include('partials.title-explorer-results', ['result' => $result, 'filters' => $filters,
+			'routeName' => 'titles', 'csvUrl' => $csvUrl, 'limit' => 50])
+	</section>
+
+    {{-- The analysis that sat here (title age, positions per title, which titles have a
+         specification) moved to the Civil Service Reform project site (owner, 2026-10-13):
+         this page shows the City's titles; what Databook concluded from them is the project's. --}}
+    <div class="db-alert db-alert-info mt-4">
+        <i class="bi bi-bar-chart"></i>
+        <div class="db-alert-body">
+            How the City uses these titles, which have a published specification, and which titles pay least, is analysed by the
+            <a href="{{ route('civil-service.titles') }}">Civil Service Reform project</a>
+            (<a href="{{ route('civil-service.low-pay') }}">Low-paying titles</a>).
+            This list comes from <a href="https://data.cityofnewyork.us/City-Government/NYC-Civil-Service-Titles/nzjr-3966" target="_blank" rel="nofollow">NYC Civil Service Titles</a>;
+            scheduled positions from the City's <a href="https://data.cityofnewyork.us/d/f4wx-5ve6" target="_blank" rel="nofollow">position schedule</a>.
         </div>
     </div>
-    @if($data)
-    <div class="mt-5">
-        <div class="db-eyebrow">Analysis</div>
-        <h2 style="margin: 0 0 var(--db-space-2);">Title analysis</h2>
-
-        <div class="row mb-5">
-            <div class="col-md-6">
-                <div class="chart-container">
-                    <div id="bucketChart"></div>
-                </div>
-            </div>
-            <div class="col-md-6">
-                <div class="chart-container">
-                    <div id="topTitlesChart"></div>
-                </div>
-            </div>
-        </div>
-
-        <div class="db-stat-grid" style="margin-bottom: var(--db-space-4);">
-            <div class="db-stat">
-                <div class="db-stat-label">Age of Oldest Title</div>
-                <div class="db-stat-value">{!! number_format($data['metrics']['oldest_title_age'], 1) !!} yrs</div>
-                <div class="db-stat-sub">{!! $data['metrics']['oldest_title_name'] !!}</div>
-            </div>
-            <div class="db-stat">
-                <div class="db-stat-label">Average Title Age</div>
-                <div class="db-stat-value">{!! number_format($data['metrics']['avg_age'], 1) !!} yrs</div>
-            </div>
-            <div class="db-stat">
-                <div class="db-stat-label">Median Title Age</div>
-                <div class="db-stat-value">{!! number_format($data['metrics']['median_age'], 1) !!} yrs</div>
-            </div>
-        </div>
-
-        <div class="row">
-            <div class="col-12">
-                <div class="chart-container">
-                    <div id="timelineChart"></div>
-                </div>
-            </div>
-        </div>
-
-        <div class="db-eyebrow" style="margin-top: var(--db-space-3);">Coverage</div>
-        <h3 style="margin: 0 0 var(--db-space-2);">Titles &amp; descriptions</h3>
-        <div class="db-stat-grid" style="margin-bottom: var(--db-space-4);">
-            <div class="db-stat">
-                <div class="db-stat-label">Titles with Scheduled Positions</div>
-                <div class="db-stat-value">{!! number_format($data['metrics']['pct_titles_pos'], 1) !!}%</div>
-                <div class="db-stat-sub">{!! number_format($data['metrics']['cnt_titles_pos']) !!} titles</div>
-            </div>
-            <div class="db-stat">
-                <div class="db-stat-label">Titles with Full Descriptions</div>
-                <div class="db-stat-value">{!! number_format($data['metrics']['cnt_full_desc']) !!}</div>
-                <div class="db-stat-sub">{!! number_format($data['metrics']['pct_full_desc'], 1) !!}%</div>
-            </div>
-            <div class="db-stat">
-                <div class="db-stat-label">Positions w/ Described Titles</div>
-                <div class="db-stat-value">{!! number_format($data['metrics']['cnt_positions_full_desc']) !!}</div>
-                <div class="db-stat-sub">{!! number_format($data['metrics']['pct_positions_full_desc'], 1) !!}%</div>
-            </div>
-        </div>
-
-        <div class="row mb-5">
-            <!-- Left Column: Titles Missing Descriptions -->
-            <div class="col-md-6">
-                 <h4>Titles Missing Descriptions</h4>
-
-                 <div class="db-table-wrap">
-                    <div class="table-responsive">
-                    <table id="noDescTable" class="db-table db-table-striped display table-hover" style="width:100%">
-                        <thead>
-                            <tr>
-                                <th>Code</th>
-                                <th>Title Description</th>
-                                <th class="db-num">Pos.</th> <!-- Shortened header -->
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach($data['lists']['no_desc'] as $row)
-                            <tr>
-                                <td><a href="{!! route('title', ['id' => $row['Title Code']]) !!}">{!! $row['Title Code'] !!}</a></td>
-                                <td>{!! $row['Title Description'] !!}</td>
-                                <td class="db-num" data-order="{!! $row['Total Positions using this Title'] !!}">{!! number_format($row['Total Positions using this Title']) !!}</td>
-                            </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Right Column: Oldest Titles -->
-            <div class="col-md-6">
-                <h4>Oldest Titles</h4>
-
-                <div class="db-table-wrap">
-                    <div class="table-responsive">
-                    <table id="oldestTitlesTable" class="db-table db-table-striped display table-hover" style="width:100%">
-                        <thead>
-                            <tr>
-                                <th>Code</th>
-                                <th>Title Description</th>
-                                <th>Effective Date</th>
-                                <th class="db-num">Pos.</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach($data['top_lists']['oldest'] as $row)
-                            <tr>
-                                <td><a href="{!! route('title', ['id' => $row['Title Code']]) !!}">{!! $row['Title Code'] !!}</a></td>
-                                <td>{!! $row['Title Description'] !!}</td>
-                                <td data-order="{!! date('Ymd', strtotime($row['Effective Date'])) !!}">{!! $row['Effective Date'] !!}</td>
-                                <td class="db-num" data-order="{!! $row['Total Positions using this Title'] !!}">{!! number_format($row['Total Positions using this Title']) !!}</td>
-                            </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Agency Pie Chart -->
-        <div class="row mb-5">
-            <div class="col-12">
-                <div class="chart-container">
-                    <div id="agencyPieChart" style="height: 600px;"></div>
-                </div>
-            </div>
-        </div>
-
-        <div class="db-alert db-alert-info mt-4">
-            <div class="db-alert-body">
-                <i class="bi bi-info-circle"></i> This data comes from <a href="https://data.cityofnewyork.us/City-Government/NYC-Civil-Service-Titles/nzjr-3966" target="_blank" rel="nofollow">NYC Civil Service Titles</a>. <span style="color: var(--db-text-muted);"><i>Last updated {{ date('m/d/Y', strtotime('-1 day')) }}</i></span>
-            </div>
-        </div>
-        </div>
-    </div>
-    @endif
 	</div><!-- container -->
 </div><!-- inner_container -->
 @endsection

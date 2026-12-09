@@ -2,8 +2,7 @@
 
 
 @section('head')
-	<meta name="description" content="Data-powered profiles of every NYC government agency." />
-	<meta rel="canonical" href="{!! route('orgs') !!}" />
+	<meta name="description" content="Every New York City agency, board, commission and office, with a profile of each from the City's open data." />
 	<style>
 		/* Organizations index — db-* design system. Page-specific glue only. */
 		#orgsCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--db-space-2); }
@@ -33,21 +32,10 @@
 	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/buttons.colVis.min.js"></script>
 	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
 
-{{-- Navy hero band --}}
-<div class="db-hero">
-	<div class="inner_container">
-		<div class="container db-hero-inner">
-			<div class="db-hero-copy">
-				<div class="db-eyebrow" style="color:var(--db-accent);">Organizations</div>
-				<h1>All Organizations</h1>
-				<p>Every organization documented in our research into NYC government — agencies, authorities, vendors, and civic groups. Or view the <a href="/organizations/chart" style="color:var(--db-accent);">org chart</a>.</p>
-			</div>
-		</div>
-	</div>
-</div>
-
 <div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-4); padding-bottom: var(--db-space-5);">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
+
+		<x-db.page-head title="All Organizations">Every organization in our research into NYC government: agencies, authorities, vendors and civic groups. Or view the <a href="/organizations/chart">org chart</a>.</x-db.page-head>
 
 		{{-- Filter bar --}}
 		<div class="db-filter-bar mb-3">
@@ -55,14 +43,8 @@
 				<i class="bi bi-search"></i>
 				<input type="search" id="orgsSearch" placeholder="Search organizations…" aria-label="Search organizations">
 			</div>
-			<div class="db-field">
-				<label for="filter-type-wrap">Type</label>
-				<span id="filter-type-wrap"></span>
-			</div>
-			<div class="db-field">
-				<label for="filter-tags-wrap">Tag</label>
-				<span id="filter-tags-wrap"></span>
-			</div>
+			{{-- DBTable.columnFilters puts each labelled field here once the table loads. --}}
+			<div id="filter-type-wrap"></div>
 			<a href="{{ route('orgsAll') }}" class="db-btn db-btn-ghost db-btn-sm">Reset</a>
 		</div>
 
@@ -86,7 +68,6 @@
 						<tr>
 							<th>Name</th>
 							<th>Type</th>
-							<th>Tags</th>
 							<th>Description</th>
 							<th class="db-num">Datasets</th>
 						</tr>
@@ -97,7 +78,7 @@
 
 		<div class="db-alert db-alert-info mt-4">
 			<div class="db-alert-body">
-				<i class="bi bi-info-circle"></i> These organizations were documented as part of our research into New York City government — agencies plus organizations that contract with the city, engage in its political processes, or seemed relevant. If you notice inaccuracies, please <a href="https://wegovnyc.notion.site/Contact-Us-54b075fa86ec47ebae48dae1595afc2c" rel="nofollow">let us know</a>.
+				<i class="bi bi-info-circle"></i> These organizations were documented as part of our research into New York City government — agencies plus organizations that contract with the city, engage in its political processes, or seemed relevant. If you notice inaccuracies, please <a href="{{ \App\Custom\SiteLinks::CONTACT_URL }}" rel="nofollow">let us know</a>.
 			</div>
 		</div>
 
@@ -123,19 +104,12 @@
 			return 'bi-building';
 		}
 
-		function tagFlt(e, tag) {
-			$('#filter-tags').val(tag)
-			$('#filter-tags').trigger('change')
-			e.preventDefault()
-		}
-
 		function copyShareLink()
 		{
 			const url = $('#details-permalink').text()
 			const params = new URLSearchParams({
 			  search: $('input[type="search"]').val(),
-			  type: $('#filter-4').val(),
-			  tag: $('#filter-tags').val()
+			  type: $('#filter-4').val()
 			});
 			$('#details-permalink').text(`${url}?${params.toString()}`)
 			copyLink()
@@ -144,7 +118,7 @@
 
 		function loadShareLink()
 		{
-			const params = {!! $_GET ? json_encode($_GET) : '""' !!}
+			const params = {{ Js::from($_GET ?: '') }}
 			if (params) {
 				if (params['q']) {
 					table({
@@ -156,10 +130,6 @@
 				if (params['type']) {
 					$('#filter-4').val(params['type'])
 					$('#filter-4').trigger('change')
-				}
-				if (params['tag']) {
-					$('#filter-tags').val(params['tag'])
-					$('#filter-tags').trigger('change')
 				}
 			}
 		}
@@ -183,7 +153,7 @@
 							'<div class="org-card-head">' +
 								'<div class="org-card-icon">' + logo + '</div>' +
 								'<div>' +
-									'<h3 class="org-card-name">' + (r['name'] || 'Unknown') + '</h3>' +
+									'<h3 class="org-card-name">' + (r['shown_name'] || r['name'] || 'Unknown') + '</h3>' +
 									'<div class="org-card-code">#' + r['id'] + '</div>' +
 								'</div>' +
 							'</div>' +
@@ -204,37 +174,31 @@
 			table = $('#orgsTableAll').DataTable( {
 				pageLength: 20,
 				deferRender: true,
-				order: [[4, 'desc']],
+				order: [[3, 'desc']],
 				dom: '<"toolbar"<"row">>frtip',
 				ajax: function (url, cb) {
-					fapireq("{!! $url !!}", cb);
+					fapireq(@json($url), cb);
 			    },
 
 				columns: [
                     {data: function (r) {
-						return '<a href="/organization/' + r['id'] + '">' + r['name'] + '</a>'
+						return '<a href="/organization/' + r['id'] + '">' + (r['shown_name'] || r['name']) + '</a>'
 					}},
                     {data: function (r) {
-						// Since the OTI registry adoption, `type` also carries OTI's
-						// vocabulary (Mayoral Office, Division, ...). An unmapped
-						// type used to yield `background-color: undefined`, so the
-						// badge rendered with no background — hence the fallback.
-						const cc = {'City Agency': '#9abe0c', 'City Fund': '#18a558', 'Community Board': '#74bdcb', 'Economic Development Organization': '#a881c2', 'Elected Office': '#3e7864', 'State Agency': '#b1d4e0'}
-						return '<span class="badge" style="background-color:' + (cc[r['type']] || '#6c757d') + '">'+ (r['type'] || 'Organization') + '</span>'
+						// Design-system badge (owner, 2026-10-30): the type navy. It was a hand-picked hex
+						// colour per value, off the palette, and an unmapped value (OTI's vocabulary since
+						// the registry adoption) rendered with no background.
+						return '<span class="db-badge db-badge-navy">' + (r['type'] || 'Organization') + '</span>'
 					}},
+                    // No Tags column: the subject tags are legacy values nobody reviewed, hidden
+                    // until they are (owner, 2026-11-14; the api drops them, orgprivate.UNREVIEWED_COLUMNS).
                     {data: function (r) {
-						if (!r['tags'])
-							return '';
-						const cc = {'Administration': '#9abe0c', 'Business': '#18a558', 'Civic Services': '#74bdcb', 'Culture & Recreation': '#a881c2', 'Education': '#be7957', 'Environment': '#d2ac6d', 'Finance': '#77aa98', 'Health': '#d3b5e5', 'Housing & Development': '#b1d4e0', 'Policy': '#f3bd1c', 'Public Safety': '#f5912f', 'Social Services': '#ecf87f', 'Technology': '#39a6a5', 'Transportation': '#ffa384', 'Uncategorized': '#aaa'}
-						var rr = ''
-						JSON.parse(r['tags'].replaceAll('""', '"')).forEach(function (tag) {
-							rr += '<span class="badge" style="background-color:' + cc[tag] + '">'+ tag + '</span>'
-						})
-                        return rr
-                    }},
-                    {data: function (r) {
-                        return r['description'].substr(0,100)+
-                        (r['description'].length > 100 ? '...' : '')
+                        // ⚠ An org with no description is served null. Unguarded, this threw on
+                        // every draw (measured on prod 2026-10-22, 1,239 rows), so initComplete
+                        // never ran: no Type filter, and the count stayed "…". The cards
+                        // above already guard the same field.
+                        var d = r['description'] || '';
+                        return d.substr(0,100) + (d.length > 100 ? '...' : '')
                     }},
                     {data: function (r) {
                         return r['datasets_count'] || 0;
@@ -242,82 +206,25 @@
                 ],
 				@if ($defSearch)
 					search: {
-						'search': '{{ $defSearch }}'
+						'search': @json((string) $defSearch)
 				    },
 				@endif
 
 				initComplete: function () {
-					this.api().columns([1]).every(function () {						// Type
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">All types</option></select>')
-							.appendTo($('#filter-type-wrap'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							while ((t = rg.exec(d)) !== null) {
-								tt.push(t[1])
-							}
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+d+'</option>' )
-						});
-
-						setTimeout(function(){
-							select.val('{!! $defType !!}')
-							select.trigger('change')
-						}, 700);
-					});
-
-
-					this.api().columns([2]).every(function () {						// tags
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-tags"><option value="">All tags</option></select>')
-							.appendTo($('#filter-tags-wrap'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							while ((t = rg.exec(d)) !== null) {
-								tt.push(t[1])
-							}
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+d+'</option>' )
-						});
-						@if ($defTag)
-						  setTimeout(function(){
-							select.val('{!! $defTag !!}')
-							select.trigger('change')
-						  }, 1000);
-						@endif
-					});
+					// A cell holds one link per type: each link's text is its own option.
+					var linkTexts = function (d) { return [...String(d).matchAll(/>([^<]+)</g)].map(function (m) { return m[1]; }); };
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js), into
+					// the page's filter bar.
+					var orgType = DBTable.columnFilters(this.api(), {columns: [1], into: '#filter-type-wrap', labels: {1: 'Type'}, all: 'All types', extract: {1: linkTexts}})[1];
+					setTimeout(function(){
+						orgType.val(@json((string) $defType))
+						orgType.trigger('change')
+					}, 700);
 
 
 
 					// share button
-					$('<span class="share_icon_container" data-bs-toggle="popover" data-content="Link copied to clipboard" placement="left" trigger="manual" style="top: 0;font-size: 22px;"><textarea id="details-permalink" class="details">{!! preg_replace('~\?.*~', '', route("orgs")) !!}</textarea><span id="details-addr"></span><a title="Share direct link" onclick="copyShareLink();"><i class="bi bi-share"></i></a></span>').appendTo($('div.toolbar'));
+					$('<span class="share_icon_container" data-bs-toggle="popover" data-content="Link copied to clipboard" placement="left" trigger="manual" style="top: 0;font-size: 22px;"><textarea id="details-permalink" class="details">{{ preg_replace('~\?.*~', '', route("orgs")) }}</textarea><span id="details-addr"></span><a title="Share direct link" onclick="copyShareLink();"><i class="bi bi-share"></i></a></span>').appendTo($('div.toolbar'));
 
 					loadShareLink()
 				}

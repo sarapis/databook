@@ -49,7 +49,7 @@ SNAPSHOT = os.path.join(ROOT, 'app/resources/design-tokens/wegovnyc-core.snapsho
 # Analysis third-level bar. Same reasoning as above -- Databook is the source tier
 # and may add first -- and it is a LAYOUT token, so it sits beside --db-header-h /
 # --db-submenu-h rather than in the palette. Raised knowingly.
-DATABOOK_ONLY = 34
+DATABOOK_ONLY = 42   # +4 --db-reviewed, +4 --db-volunteer families, 2026-09-28 (owner decisions)
 
 
 def _decls(path):
@@ -137,7 +137,8 @@ def test_databook_does_not_import_the_package():
     """⚠ Step 4 is a CHECK, not adoption. Consumption is a separate decision (the
     package is still moving — v0.6.0 to v0.7.0 inside a week), and this guard exists so
     the parity check cannot quietly become a build dependency."""
-    for rel in ('app/resources/views/layout.blade.php', 'app/public/css/databook-tokens.css'):
+    for rel in ('app/resources/views/layout.blade.php', 'app/resources/views/sub/head.blade.php',
+                'app/public/css/databook-tokens.css'):
         body = open(os.path.join(ROOT, rel), encoding='utf-8').read()
         # ⚠⚠ COMMENTS STRIPPED FIRST, because an IMPORT is code and a mention is
         # prose. This fired on a `/* … */` note in `databook-tokens.css`

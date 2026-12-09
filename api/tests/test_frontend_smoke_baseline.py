@@ -14,6 +14,7 @@ duplicate the smoke or encode this machine's data — see the baseline's own
 header for why it is a diff rather than a list of expected values.
 """
 import io
+import shutil
 import os
 import subprocess
 
@@ -71,7 +72,44 @@ def test_a_renamed_path_keeps_a_row_for_its_redirect():
     those redirects is the only thing keeping existing links alive. Dropping the
     row would let a future change turn one into a 404 unnoticed."""
     rows = dict((u, s) for s, u in _baseline_urls())
-    for old in ('/research/digital-reform/expiring',
-                '/research/digital-reform/licenses',
-                '/research/digital-reform/master-agreements'):
+    # The section moved to /sites/digital-services (2026-10-11); its renames moved with it.
+    for old in ('/sites/digital-services/expiring',
+                '/sites/digital-services/licenses'):
         assert rows.get(old) == '302', f'{old} is no longer recorded as a redirect'
+    # Agreements was renamed back to Master agreements (owner, 2026-10-12): the
+    # 2026-09-16 path is the old one now, a permanent redirect.
+    # Civil Service Reform's Specifications and Low pay moved under Titles (2026-10-23).
+    for old in ('/sites/civil-service-reform/descriptions', '/sites/civil-service-reform/low-pay'):
+        assert rows.get(old) == '301', f'{old} is no longer recorded as a redirect'
+    assert rows.get('/sites/digital-services/agreements') == '301', \
+        '/sites/digital-services/agreements is no longer recorded as a redirect'
+    assert rows.get('/sites/digital-services/master-agreements') == '200'
+    # The chat moved from /ask to /chat (owner, 2026-11-24): the old root stays probed as a 301.
+    assert rows.get('/ask') == '301', '/ask is no longer recorded as a redirect'
+    # ...and the move itself is a rename: the old section root stays probed as a 301.
+    assert rows.get('/research/digital-reform') == '301', \
+        '/research/digital-reform is no longer recorded as a redirect'
+
+
+def test_the_smoke_checks_every_200_pages_inline_scripts_parse():
+    """⚠ A page whose inline script does not parse still answers 200: /projects/categories
+    shipped with a leftover `});` (2026-10-23) and its filters, table and charts never ran.
+    The smoke compiles every inline script on every 200 page (scripts/inline-js-check.mjs)."""
+    smoke = io.open(SCRIPT, encoding='utf-8').read()
+    assert 'node "$ROOT/scripts/inline-js-check.mjs" "$BODIES"/*.html || exit 1' in smoke
+    assert 'command -v node' in smoke and 'exit 3' in smoke, 'it must fail closed without node'
+    check = os.path.join(ROOT, 'scripts/inline-js-check.mjs')
+    if not shutil.which('node'):
+        pytest.skip('node is not installed here; the smoke itself fails closed without it')
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        good, bad = os.path.join(d, 'good.html'), os.path.join(d, 'bad.html')
+        page = ('<html><script src="x.js"></script><script type="application/ld+json">{"a":</script>'
+                '<script>var t = $("#t").DataTable({initComplete: function () { go(); }});</script></html>')
+        io.open(good, 'w', encoding='utf-8').write(page)
+        # the categories page's defect: a leftover tail closing a block twice
+        io.open(bad, 'w', encoding='utf-8').write(page.replace('go(); }});', 'go(); }}); });'))
+        ok = subprocess.run(['node', check, good], capture_output=True, text=True)
+        assert ok.returncode == 0 and 'inline scripts OK: 1 scripts on 1 pages' in ok.stdout, ok.stdout + ok.stderr
+        no = subprocess.run(['node', check, good, bad], capture_output=True, text=True)
+        assert no.returncode == 1 and 'bad.html: inline script 1: SyntaxError' in no.stderr, no.stderr

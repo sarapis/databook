@@ -129,14 +129,66 @@ MEASURE_KEYS = [m["key"] for m in MEASURES]
 # ⚠⚠ THE NOTE THAT MUST APPEAR WHEREVER MORE THAN ONE MEASURE IS SHOWN.
 # Without it a reader subtracts two of these and reports a shortfall that is an
 # artefact of the columns, not a fact about the project.
-NOT_A_FUNNEL_NOTE = (
+_NOTE_HEAD = (
     "These are six separate measures, not stages of one pot, and they do not "
     "sum or nest. They cover different windows — committed funding is what was "
     "committed within the current plan period, while spent is cumulative over "
     "the project's whole life — and each is published for a different set of "
-    "projects, shown beside it. Citywide, adopted funding is more than twice "
-    "planned commitments and committed is a third of spent. Subtracting one "
-    "from another does not give an amount outstanding."
+    "projects, shown beside it. "
+)
+_NOTE_CITYWIDE = (
+    "Citywide, adopted funding is more than twice "
+    "planned commitments and committed is a third of spent. "
+)
+_NOTE_TAIL = "Subtracting one from another does not give an amount outstanding."
+NOT_A_FUNNEL_NOTE = _NOTE_HEAD + _NOTE_CITYWIDE + _NOTE_TAIL
+
+
+def _ratio_words(a, b):
+    """'1.6 times' / '34% of' — a over b in words, or None when either is unusable."""
+    try:
+        a, b = float(a), float(b)
+    except (TypeError, ValueError):
+        return None
+    if a <= 0 or b <= 0:
+        return None
+    r = a / b
+    return f"{r:.1f} times" if r >= 1 else f"{r * 100:.0f}% of"
+
+
+def scoped_note(values):
+    """The not-a-funnel note for a SLICE (an agency, a district), its comparison
+    sentence computed from the slice's own measures.
+
+    ⚠⚠ The citywide note's "adopted funding is more than twice planned commitments"
+    is a CITYWIDE measurement. Served under an agency or a district it read as that
+    slice's (Parks: 1.6 times; MCP audit 2026-12-02). Here the sentence is derived
+    from the values shown, and dropped when they cannot support it — never the
+    citywide one in a slice's voice. `test_capital_scoped_note.py`.
+    """
+    values = values or {}
+    parts = []
+    ap = _ratio_words(values.get("adopt_usd"), values.get("planned_usd"))
+    if ap:
+        parts.append(f"adopted funding is {ap} planned commitments")
+    cs = _ratio_words(values.get("committed_usd"), values.get("spent_usd"))
+    if cs:
+        parts.append(f"committed is {cs} spent")
+    mid = ("Here, " + " and ".join(parts) + ". ") if parts else ""
+    return _NOTE_HEAD + mid + _NOTE_TAIL
+
+# ⚠ THE PANEL VARIANT. The org capital tab and the district capital panel show
+# only TWO of the six measures, Planned commitments and Spent, each with its
+# project count beneath it. scoped_note's "six separate measures … shown beside
+# it" and its adopted/committed ratios describe figures those panels do not
+# show, so they print this instead: the same argument, about the two measures
+# on screen. `test_capital_scoped_note.py`.
+PANEL_NOTE = (
+    "Planned commitments and spent are separate measures, not stages of one pot. "
+    "They cover different windows — planned commitments are what the current plan "
+    "schedules to commit, while spent is cumulative over each project's whole life — "
+    "and each is published for a different set of projects, counted beneath it. "
+    "Subtracting one from the other does not give an amount outstanding."
 )
 
 # ⚠ THE SINGLE-PROJECT VARIANT. On one project there are no populations to show,
@@ -187,11 +239,19 @@ def payload(values=None, populations=None, scope="program"):
     ⚠ `scope` selects the note, and the two are not interchangeable: the
     programme/scope note cites populations shown beside each measure, which a
     single project does not have. Anything other than "project" gets the
-    citywide note.
+    citywide note, except "slice": any `capital_program_stats` scope but the
+    programme (an agency, a district, a budget line). A slice's note is
+    `scoped_note(values)`, its comparison computed from its OWN measures, never
+    the citywide sentence in the slice's voice — `test_capital_scoped_note.py`.
     """
     values = values or {}
     populations = populations or {}
-    note = NOT_A_FUNNEL_NOTE_PROJECT if scope == "project" else NOT_A_FUNNEL_NOTE
+    if scope == "project":
+        note = NOT_A_FUNNEL_NOTE_PROJECT
+    elif scope == "slice":
+        note = scoped_note(values)
+    else:
+        note = NOT_A_FUNNEL_NOTE
     return {
         "measures": [
             {
@@ -205,6 +265,8 @@ def payload(values=None, populations=None, scope="program"):
             for m in MEASURES
         ],
         "note": note,
+        # The two-measure note for the slice panels (PANEL_NOTE); absent elsewhere.
+        **({"panel_note": PANEL_NOTE} if scope == "slice" else {}),
         "publisher_caveat": PUBLISHER_CAVEAT,
         "publisher_caveat_source": PUBLISHER_CAVEAT_SOURCE,
         "basis": BASIS,

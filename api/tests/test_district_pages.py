@@ -54,11 +54,13 @@ def _prop_block(text, name):
 
 
 def _routed_types():
-    """District types the /d/ routes actually accept, read from the constraint."""
+    """District types the ORIGINAL /d/ routes (Districts::main) accept: DistrictName::legacyPattern(),
+    i.e. DistrictName::LEGACY. The other 12 types are DistrictPage's (2026-11-12), with no DistDatasets menu."""
     web = _read(WEB)
-    found = set()
-    for m in re.finditer(r"->where\('type',\s*'\^\(([a-z|]+)\)\$'\)", web):
-        found.update(m.group(1).split('|'))
+    assert "'type' => \\App\\Custom\\DistrictName::legacyPattern()" in web, 'the routes read the one list'
+    dn = _read(os.path.join(os.path.dirname(WEB), '..', 'app', 'Custom', 'DistrictName.php'))
+    m = re.search(r"const LEGACY = \[([^\]]*)\]", dn)
+    found = set(re.findall(r"'([a-z]+)'", m.group(1))) if m else set()
     assert len(found) >= 4, (
         'parsed %r from the district route constraints in routes/web.php — the '
         'scanner is wrong' % sorted(found))
@@ -253,3 +255,26 @@ def test_no_district_url_hardcodes_the_landing_section():
                 "%s hardcodes 'section' => %r. `projects` does not exist for sd, "
                 "so a literal here 404s a whole district type." % (
                     os.path.basename(path), lit.group(1)))
+
+
+def test_every_org_path_the_app_calls_is_an_api_route():
+    """The districts page asked for /get/orgs/byccd/{n} while the api serves
+    /get/orgs/bycc/{cc}: a 404 that hid every council member link and dropped
+    the org from each council district page's schema, unnoticed until the
+    address search started reaching it (2026-11-09). Every /get/orgs/<segment>/
+    the app names must be a route the api declares."""
+    main = io.open(os.path.join(ROOT, 'api', 'main.py'), encoding='utf-8').read()
+    served = set(re.findall(r"@app\.get\('/get/orgs/([A-Za-z_-]+)/", main))
+    assert {'bycd', 'bycc', 'profile'} <= served, served
+    used = {}
+    for sub in ('app', 'resources'):
+        for d, _, files in os.walk(os.path.join(ROOT, 'app', sub)):
+            for f in files:
+                if not f.endswith('.php'):
+                    continue
+                p = os.path.join(d, f)
+                for seg in re.findall(r"/get/orgs/([A-Za-z_-]+)/", io.open(p, encoding='utf-8').read()):
+                    used.setdefault(seg, os.path.relpath(p, ROOT))
+    assert {'bycd', 'bycc'} <= set(used), used
+    missing = {s: p for s, p in used.items() if s not in served}
+    assert not missing, f'the app calls org paths the api does not serve: {missing}'

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Custom\LastGood;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -58,11 +59,11 @@ class PayloadService
      */
     public function getLatestArticles($limit = 3, $category = 'Databook')
     {
-        $cacheKey = "payload_articles_{$this->siteKey}_{$limit}";
-
-        return Cache::remember($cacheKey, 3600, function () use ($limit) {
-            return $this->fetchList($limit);
-        });
+        // On the HOME page, so it must never hold the page up (2026-10-04): a
+        // 1.5s limit, and the last good list when the CMS is slow or down. It
+        // used to wait up to 10s, and cached a failure (an empty list) for an hour.
+        return LastGood::fetch("payload:latest:{$this->siteKey}:{$limit}", 3600,
+            fn () => $this->fetchList($limit, 1.5), fn ($list) => is_array($list) && $list);
     }
 
     /**
@@ -74,11 +75,10 @@ class PayloadService
      */
     public function getAllArticles($category = 'Databook', $limit = 100)
     {
-        $cacheKey = "payload_all_articles_{$this->siteKey}_{$limit}";
-
-        return Cache::remember($cacheKey, 3600, function () use ($limit) {
-            return $this->fetchList($limit);
-        });
+        // The blog index: the last good list when the CMS is slow or down,
+        // rather than an hour of "no articles".
+        return LastGood::fetch("payload:all:{$this->siteKey}:{$limit}", 3600,
+            fn () => $this->fetchList($limit, 3), fn ($list) => is_array($list) && $list);
     }
 
     /**
@@ -119,7 +119,7 @@ class PayloadService
      * @param int $limit
      * @return array
      */
-    protected function fetchList($limit)
+    protected function fetchList($limit, $timeout = 10)
     {
         $query = http_build_query([
             'where' => ['sites.key' => ['equals' => $this->siteKey]],
@@ -128,7 +128,7 @@ class PayloadService
             'limit' => $limit,
         ]);
 
-        $json = $this->get("/api/posts?{$query}", 10);
+        $json = $this->get("/api/posts?{$query}", $timeout);
         if (!$json || empty($json['docs'])) {
             return [];
         }
@@ -154,7 +154,12 @@ class PayloadService
             $ch = curl_init();
             curl_setopt($ch, CURLOPT_URL, $this->baseUrl . $path);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+            // Milliseconds (a 1.5s limit is used), and a connect limit: there
+            // was none, so an unreachable CMS could hold a page far past $timeout.
+            $ms = (int) round($timeout * 1000);
+            curl_setopt($ch, CURLOPT_NOSIGNAL, 1);
+            curl_setopt($ch, CURLOPT_TIMEOUT_MS, $ms);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, min(3000, $ms));
             curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json']);
 
             $response = curl_exec($ch);

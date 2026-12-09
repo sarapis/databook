@@ -1,0 +1,54 @@
+# Three price indexes by City fiscal year (July-June), the budget explorer's inflation
+# options (T10). WRITTEN BY api/refresh_price_indexes.py from FRED: do not edit by hand.
+series,fiscal_year,value,source,label
+nyc_cpi,2010,239.199,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2011,243.7642,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2012,250.5298,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2013,254.9114,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2014,258.8638,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2015,260.1174,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2016,261.6193,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2017,266.2337,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2018,270.9658,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2019,275.7693,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2020,280.6452,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2021,286.4376,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2022,300.8956,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2023,316.8109,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2024,327.6762,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2025,340.4688,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+nyc_cpi,2026,352.9561,FRED CUURA101SA0,"CPI-U, New York-Newark-Jersey City (BLS)"
+us_cpi,2010,216.7351,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2011,221.0872,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2012,227.5648,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2013,231.3523,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2014,234.9659,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2015,236.6766,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2016,238.2734,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2017,242.6562,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2018,248.1262,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2019,253.2683,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2020,257.23,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2021,263.1507,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2022,282.0252,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2023,299.685,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2024,309.5701,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2025,317.731,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+us_cpi,2026,327.6677,FRED CPIAUCNS,"CPI-U, U.S. city average (BLS)"
+sl_deflator,2010,86.356,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2011,89.1165,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2012,91.4982,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2013,94.079,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2014,96.8897,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2015,97.7963,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2016,97.3518,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2017,98.574,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2018,102.0412,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2019,105.0155,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2020,106.938,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2021,111.684,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2022,121.4945,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2023,127.175,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2024,129.7378,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2025,132.0008,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)
+sl_deflator,2026,136.416,FRED A829RD3Q086SBEA,State and local government price deflator (BEA)

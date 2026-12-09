@@ -1,115 +1,107 @@
 # DatabookNYC MCP Server
 
-Connect to NYC government data using the Model Context Protocol (MCP). Query organizations, capital projects, contracts, vendors, civil service titles, and City Record notices.
+Connect any MCP client to New York City government data through Databook:
+`https://api.databook.nyc/mcp`. Public. **53 tools**:
+- **52 read-only data tools**: organizations, people, salaries and jobs, contracts, vendors
+  and solicitations, capital projects, budgets, legislation, schools, facilities, City
+  Record notices, and the Digital Services technology analysis.
+- **`file_answer`**: files your tool's answer with its sources (below).
 
-## Quick Start
+The page of record, with every tool listed, is **https://databook.nyc/mcp**. This file is
+the short version for the repository.
 
-### Claude Desktop (Remote)
+## Connect
 
-Add to your Claude Desktop config:
+**Claude Code**
 
-**macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`  
-**Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "databook-nyc": {
-      "url": "https://api.databook.nyc/mcp"
-    }
-  }
-}
+```bash
+claude mcp add --transport http databook-nyc https://api.databook.nyc/mcp
 ```
 
-Restart Claude Desktop after saving. You'll now have access to 21 tools for querying NYC government data.
+The open-source catalogue that Databook's chat also uses is a separate public server:
 
-> [!NOTE]
-> The remote endpoint uses OAuth 2.1 discovery at `https://api.databook.nyc/.well-known/oauth-protected-resource`
+```bash
+claude mcp add --transport http govoss https://mcp.govoss.cat
+```
 
----
+**Claude Desktop / claude.ai**: add a custom connector with the URL
+`https://api.databook.nyc/mcp` and leave the OAuth fields empty. Or, in
+`claude_desktop_config.json`:
 
+```json
+{ "mcpServers": { "databook-nyc": { "url": "https://api.databook.nyc/mcp" } } }
+```
 
-## Available Tools (21 total)
+Any other MCP client (Cursor, VS Code, the OpenAI / Gemini agent SDKs) takes the same URL.
 
-### Organizations
-| Tool | Description |
-|------|-------------|
-| `search_organizations` | Search agencies, boards, offices by name |
-| `get_organization_profile` | Get detailed org profile with headcount and spending |
-| `get_organization_notices` | Get recent City Record notices for an org |
-| `get_organization_stats` | Get aggregate organization statistics |
+## Limits and keys (2026-10-06)
 
-### Capital Projects
-| Tool | Description |
-|------|-------------|
-| `search_capital_projects` | Search capital projects by name or ID |
-| `get_project_details` | Get full project details and timeline |
-| `get_agency_projects` | Get projects for a specific agency |
+- **No key is needed.** Fair use is **60 requests a minute per address** (nginx `mcp_anon`).
+  An agent's question is a few requests. Faster bursts get HTTP 429.
+- **A personal key** raises that to **300 a minute, per key** (nginx `mcp_key`). Signed-in
+  Databook users create one, and can revoke it, at https://databook.nyc/my/ai-tools. Send it
+  as `Authorization: Bearer dbk_...`:
 
-### Contracts & Procurement
-| Tool | Description |
-|------|-------------|
-| `search_contracts` | Search contracts with filters |
-| `get_contract_details` | Get full contract information |
-| `get_contract_stats` | Get aggregate contract statistics |
-| `search_solicitations` | Search RFPs and bids |
-| `get_solicitation_details` | Get solicitation details |
-| `get_open_solicitations` | Get currently open opportunities |
+  ```bash
+  claude mcp add --transport http databook-nyc https://api.databook.nyc/mcp --header "Authorization: Bearer dbk_..."
+  ```
 
-### Vendors
-| Tool | Description |
-|------|-------------|
-| `search_vendors` | Search registered NYC vendors |
-| `get_vendor_profile` | Get vendor details with contract history |
+  - The MCP server checks every key. An unknown or revoked one is refused (401), never
+    served as anonymous.
+  - Keys are stored only as hashes (`api/routers/mcp_keys.py`).
+  - A claude.ai or Claude Desktop connector cannot send a key; it uses the open limit.
+- The server's OAuth endpoints are a stub that claude.ai's connector handshake needs. They
+  authenticate nothing; a token they issue is anonymous.
 
-### Civil Service Titles
-| Tool | Description |
-|------|-------------|
-| `search_civil_titles` | Search job titles by name or code |
-| `get_title_positions` | Get employees holding a specific title |
+## Answer the way Ask Databook does
 
-### City Record (CROL)
-| Tool | Description |
-|------|-------------|
-| `search_notices` | Search City Record notices |
-| `get_notice_stats` | Get notice statistics (last 30 days) |
-| `get_recent_events` | Get upcoming public events and hearings |
+The server offers an MCP prompt, **`ask_databook`**, with the rules Databook's chat follows:
+- its scope;
+- the lookup budget;
+- never compute a figure;
+- committed money and authorized limits apart;
+- running or ended stated;
+- link the record.
 
-### General
-| Tool | Description |
-|------|-------------|
-| `get_database_overview` | Get summary of all available data |
+In Claude Code: `/mcp__databook-nyc__ask_databook`. The rules are `agent/scope.py`'s, verbatim
+where they apply (`api/tests/test_mcp_access.py` pins them).
 
----
+## Filing an answer: `file_answer` (2026-10-07)
 
-## Example Prompts
+When your tool has answered, it can call `file_answer(question, answer, model)`. The
+`ask_databook` prompt asks it to. Databook then does what it does for its own chat:
+- **Checks every figure** (money, counts, percentages, dates, contract ids) against what
+  Databook's tools returned **in that MCP session**. This is `agent/grounding.py`, the
+  chat's own check; the MCP image carries a byte-identical copy at
+  `api/modules/grounding.py`, pinned by `test_mcp_answers_api.py`. A sentence carrying a
+  figure none returned is removed, and the tool is told which.
+- **Keeps the City files** behind the tools used (`routers/answers.py`).
+- **Returns a link**, `https://databook.nyc/answers/{id}`, private to the key's owner
+  until they publish it.
 
-Once connected, try asking Claude:
+Rules:
+- **A personal key is required**: the record belongs to a person.
+- **100 a day per person**, New York's day (`MCP_DAILY_ANSWERS`).
+- **The evidence is the server's own record** of the session's tool results, never
+  the client's account of them. It is kept in memory for six hours, keyed on the
+  request's `mcp-session-id` (`remember_result`).
+- **Figures from other servers cannot be checked**, so a sentence carrying one is removed.
+- **The record is what the tool filed**, which may differ from what it showed the user.
 
-- "How many capital projects does the Department of Parks and Recreation have?"
-- "Search for IT contracts with the Department of Education"
-- "Find civil service titles related to engineer"
-- "What solicitations are currently open?"
-- "Get the profile for the Health Department"
-- "Show me recent City Record notices about public hearings"
+The MCP server posts to the api's `POST /provenance/mcp-answers` with `MCP_RECORD_KEY`
+(set the same value for `api` and `mcp`; unset = filing is unavailable).
 
----
+What your own tool does **not** get, and Ask Databook on databook.nyc does:
+- the check on every answer *before* the reader sees it (yours is checked only when filed);
+- saved conversations;
+- the tables panel and charts.
 
-## Data Sources
+The Digital Services tools still return their rows as data
+(`structuredContent.artifacts`) for a client that shows them.
 
-| Dataset | Description |
-|---------|-------------|
-| Organizations | 600+ NYC agencies, boards, offices from WeGov registry |
-| Capital Projects | 8,000+ projects from NYC Capital Projects Tracker |
-| Contracts | NYC procurement contracts from Checkbook NYC |
-| Vendors | Registered vendors from PASSPort |
-| Civil Titles | NYC civil service job titles and positions |
-| City Record | CROL notices, events, and announcements |
+## Self-hosting
 
----
-
-## Support
-
-- Website: [databook.nyc](https://databook.nyc)
-- API Docs: [api.databook.nyc/docs](https://api.databook.nyc/docs)
-- Chat Assistant: Available on databook.nyc (squirrel icon)
+`api/mcp_server.py` (the tools) and `api/serve_mcp.py` (the HTTP wrapper), image
+`api/Dockerfile.mcp`, run as the `mcp` service in `docker-compose.yml`. It reads Postgres as
+the read-only `databook_mcp` role, and the Digital Services tools read the api's
+`/oce/...` endpoints (`DATABOOK_API_BASE`).

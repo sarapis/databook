@@ -3,7 +3,14 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! route('titles') !!}" />
+	<style>
+		/* One left edge for the tab (owner, 2026-11-17): the legacy .organization_data padding (15px)
+		   and #data_container's column gutter set the dataset text 3px and its table 12px in from the
+		   lead and the panels above them, and the text stopped 50px short of the right. */
+		.inner_container .organization_data { padding-left: calc(var(--bs-gutter-x, 1.5rem) * .5); padding-right: calc(var(--bs-gutter-x, 1.5rem) * .5); }
+		.inner_container .organization_data p { width: auto; }
+		.inner_container .map_right > #data_container { padding-left: 0; padding-right: 0; }
+	</style>
 @endsection
 
 
@@ -22,7 +29,7 @@
 		function details(d) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
 			  @foreach ((array)$details['details'] as $h=>$f)
-				(d["{{ $f }}"] ? '<tr><td>{{ $h }}:</td><td>'+d["{{ $f }}"]+'</td></tr>' : '') +
+				(d["{{ $f }}"] ? '<tr><td>{{ $h }}:</td><td>'+escHtml(d["{{ $f }}"])+'</td></tr>' : '') +
 			  @endforeach
 			'</table>';
 		}
@@ -55,12 +62,17 @@
 		$(document).ready(function() {
 			datatable = $('#myTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $url !!}", cb);
+					fapireq({{ Js::from($url) }}, function (payload) {
+						cb(payload);
+						@if ($paged ?? false)
+							tabPageNote(payload);
+						@endif
+					});
 			    },
 					
 				/*	
 				ajax: {
-					url: '{!! $url !!}',
+					url: {{ Js::from($url) }},
 					dataSrc: 'rows'
 				},
 				*/
@@ -99,44 +111,18 @@
 
 				@if ($details['filters'])
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						var flt = DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
 						});
+						if (Object.keys(flt).length) { $('div.toolbar').insertAfter('#myTable_filter'); }
 
 						@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -177,6 +163,19 @@
 	</script>
 	<div class="inner_container">
 		<div class="container mb-5" style="padding-top: var(--db-space-3);">
+			{{-- The newest fact this tab holds, from the rollup, before the full table; with
+			     nothing to show it says so (App\Custom\TitleTabLead). --}}
+			@php $tabLead = \App\Custom\TitleTabLead::of($section, $profile ?? null); @endphp
+			@if ($tabLead)
+				<p class="db-tab-lead">{{ $tabLead }}</p>
+			@endif
+			@if ($section == 'employees')
+				@include('sub.title-employees')
+			@elseif ($section == 'positions')
+				@include('sub.title-positions')
+			@elseif ($section == 'candidates')
+				@include('sub.title-candidates')
+			@endif
 			<div class="row justify-content-center">
 				<div class="col-md-12 organization_data">
 					@if (trim($details['description'] ?? ($dataset['Descripton'] ?? '')))
@@ -307,6 +306,15 @@
 							</table>
 						</div>
 					</div>
+					@if ($paged ?? false)
+						<div id="section-page-note" class="db-alert db-alert-info mt-3" style="display:none">
+							<div class="db-alert-body">
+								<i class="bi bi-info-circle"></i> <span class="page-note-text"></span>
+								<a class="page-note-newer ms-2" style="display:none"><i class="bi bi-chevron-left"></i> Previous</a>
+								<a class="page-note-older ms-2" style="display:none">Next <i class="bi bi-chevron-right"></i></a>
+							</div>
+						</div>
+					@endif
 				</div>
 			</div>
 		</div>

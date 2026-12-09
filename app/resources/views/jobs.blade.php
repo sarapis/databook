@@ -28,21 +28,21 @@
 
 @section('content')
 
-{{-- Navy hero band (family-wide "Briefing" treatment) --}}
-<div class="db-hero">
-	<div class="inner_container">
-		<div class="container db-hero-inner">
-			<div class="db-hero-copy">
-				<div class="db-eyebrow" style="color:var(--db-accent);">Jobs &amp; Exams</div>
-				<h1>NYC Jobs</h1>
-				<p>Browse <strong id="hero-count" style="color:#fff;">&mdash;</strong> current openings on the City's central careers portal &mdash; filter by agency, salary, category, and exam status.</p>
-			</div>
-		</div>
-	</div>
-</div>
-
 <div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
+
+		<x-db.page-head title="Jobs" tab="NYC government jobs">
+			<strong id="hero-count">{!! $jobsNow ? number_format($jobsNow['total']) : '&mdash;' !!}</strong> current openings on the City's central careers portal. Filter by agency, salary, category and exam status.
+		</x-db.page-head>
+
+		{{-- City employees: where your civil service title leads (docs/TITLE-EXPLORER-PLAN.md §8 item 5). --}}
+		<form method="get" action="{{ route('jobsFromTitle') }}" class="db-card mb-3" id="from-my-title">
+			<div class="db-card-body d-flex flex-wrap gap-2 align-items-end">
+				<div><label class="form-label small mb-1" for="fmt-q"><strong>Already work for the City?</strong> See where your civil service title leads</label>
+					<input class="form-control form-control-sm" id="fmt-q" name="q" maxlength="80" placeholder="Your title or its code, e.g. Clerical Associate or 10251" style="min-width: 22rem"></div>
+				<button type="submit" class="db-btn db-btn-primary db-btn-sm">Show my paths</button>
+			</div>
+		</form>
 
 		{{-- Mobile filters toggle --}}
 		<button class="db-btn db-btn-outline db-btn-sm db-facets-toggle" id="facets-toggle" style="margin-bottom: var(--db-space-2);">
@@ -153,14 +153,18 @@
 					<div class="db-alert-body">
 						<i class="bi bi-info-circle"></i> <strong>Scope:</strong> this is the City's
 						<strong>central careers portal</strong> only. Employers that run their own hiring
-						systems do not appear here &mdash; including the Department of Education, CUNY,
-						the Board of Elections, the City Council, the District Attorneys and the Borough
-						Presidents. So this is <strong>not a count of every City vacancy</strong>, and an
+						systems do not post here &mdash; including the Department of Education, CUNY,
+						the Board of Elections and the City Council &mdash; and some other offices post only
+						some of their jobs here. So this is <strong>not a count of every City vacancy</strong>, and an
 						agency showing no openings may simply hire elsewhere.
 					</div>
 				</div>
+					{{-- Follow this search (docs/FOLLOWING-EXPANSION-PLAN.md §3a J3): the words, agency, minimum
+					     salary and full/part time set below, filled in when the panel opens. --}}
+					<div class="w-100 mb-2"><x-db.follow kind="job_search" :params="['q' => '', 'org' => '', 'min_salary' => '', 'ft' => '']" source="jobs" class="d-flex flex-wrap gap-2" /></div>
 					<div class="db-results-count">
-						Showing <strong id="shown-count">—</strong> of <strong id="total-count">—</strong> jobs
+						Showing <strong id="shown-count">{{ $jobsNow ? number_format(count($jobsNow['rows'])) : '—' }}</strong> of <strong id="total-count">{{ $jobsNow ? number_format($jobsNow['total']) : '—' }}</strong> open job postings
+						<div id="count-note" style="font-size:var(--db-text-2xs); color:var(--db-text-muted);"></div>
 					</div>
 					<div class="db-active-filters" id="active-filters"></div>
 					<div class="db-spacer"></div>
@@ -175,11 +179,39 @@
 					</select>
 				</div>
 
-				<div id="jobs-loading" style="text-align:center; padding: var(--db-space-5) var(--db-space-2); color: var(--db-text-muted);">
+				<div id="jobs-loading" style="text-align:center; padding: var(--db-space-5) var(--db-space-2); color: var(--db-text-muted);@if ($jobsNow) display:none;@endif">
 					<div class="db-spinner db-spinner-lg" style="margin:0 auto var(--db-space-1);"></div>
 					<div>Loading job postings…</div>
 				</div>
 
+				{{-- Every open posting as plain HTML (App\Custom\JobsNow), newest first, for readers and crawlers
+				     that run no script; processJobs() removes it when it draws the cards below. --}}
+				@if ($jobsNow)
+				<div class="db-panel" id="jobs-static">
+					@foreach ($jobsNow['rows'] as $r)
+						@php
+							[$jnAgency, $jnAgencyUrl] = \App\Custom\JobsNow::agency($r);
+							$jnTitle = \App\Custom\JobsNow::titleUrl($r);
+							$jnSal = \App\Custom\JobsNow::salary($r);
+							$jnDetails = \App\Custom\JobsNow::detailsUrl($r);
+							$jnPosted = preg_match('~^(\d{1,2})/(\d{1,2})/(\d{4})~', (string) ($r['Posting Date'] ?? ''), $jnM)
+								? \App\Custom\DateText::date($jnM[0]) : null;
+						@endphp
+						<div class="db-list-item">
+							<div class="db-list-item-main">
+								<div class="db-list-item-title">{{ ($r['Business Title'] ?? '') ?: ($r['Civil Service Title'] ?? 'Untitled') }}</div>
+								<div class="db-list-item-meta">
+									@if ($jnAgencyUrl)<a href="{{ $jnAgencyUrl }}">{{ $jnAgency }}</a>@else{{ $jnAgency }}@endif
+									@if (!empty($r['Civil Service Title'])) · Civil service title: @if ($jnTitle)<a href="{{ $jnTitle }}">{{ $r['Civil Service Title'] }}</a>@else{{ $r['Civil Service Title'] }}@endif @endif
+									@if ($jnSal) · {{ $jnSal }}@endif
+								</div>
+							</div>
+							<div class="db-list-item-aside">@if ($jnPosted)Posted {{ $jnPosted }}@endif</div>
+							@if ($jnDetails)<div class="exam-actions"><a class="db-btn db-btn-outline db-btn-sm" href="{{ $jnDetails }}" target="_blank" rel="noopener">Details</a></div>@endif
+						</div>
+					@endforeach
+				</div>
+				@endif
 				<div class="db-jobs-grid" id="job-cards" style="display:none"></div>
 
 				<div class="db-empty" id="no-results" style="display:none">
@@ -192,10 +224,14 @@
 	</div>
 </div>
 
+<script src="{{ asset('js/db-job-postings.js') }}?v={{ filemtime(public_path('js/db-job-postings.js')) }}"></script>
 <script>
 $(document).ready(function() {
 	var ALL_JOBS = [];
 	var EXAMS_MAP = {}; // title_code => exam info
+	var AGENCY_IDS = {}; // agency name shown => its org id (a followed search names the agency by id)
+	// Save a posting (§3a J4): signed in only (null signed out); the reader's saved Job IDs.
+	var SAVED = @json($savedPostings ?? null), SAVE_URL = @json(route('jobs.save')), CSRF = @json(csrf_token());
 
 	// ===== Normalize job row (handles both Databook API and Socrata column names) =====
 	function norm(j) {
@@ -227,11 +263,8 @@ $(document).ready(function() {
 		return (str||'').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 	}
 
-	// NOE PDF: https://a856-exams.nyc.gov/OASysWeb/noe/{year}{examNumber}000.pdf
-	function noeUrl(exam) {
-		var year = exam.start ? exam.start.substring(0, 4) : new Date().getFullYear().toString();
-		return 'https://a856-exams.nyc.gov/OASysWeb/noe/' + year + exam.number + '000.pdf';
-	}
+	// The api's link (modules/examschedule.noe_url: the fiscal year of the open date).
+	function noeUrl(exam) { return (exam && exam.noe) || 'https://www.nyc.gov/site/dcas/employment/take-an-exam.page'; }
 	var DCAS_UPDATES_URL = 'https://www.nyc.gov/site/dcas/about/citywide-administrative-services-newsletter-sign-up.page';
 
 	function fmtSalary(from, to, freq) {
@@ -277,6 +310,7 @@ $(document).ready(function() {
 		var agencies = {}, categories = {}, classifications = {};
 		jobs.forEach(function(j) {
 			if (j.agency) agencies[j.agency] = (agencies[j.agency]||0) + 1;
+			if (j.agency && j.agencyId) AGENCY_IDS[j.agency] = j.agencyId;
 			if (j.category) categories[j.category] = (categories[j.category]||0) + 1;
 			if (j.classification) classifications[j.classification] = (classifications[j.classification]||0) + 1;
 		});
@@ -315,7 +349,7 @@ $(document).ready(function() {
 			j.csTitle.toLowerCase().indexOf(f.search) < 0 &&
 			j.agency.toLowerCase().indexOf(f.search) < 0) return false;
 		if (f.career && j.careerLevel !== f.career) return false;
-		if (f.posting && j.postingType !== f.posting) return false;
+		if (f.posting && j.postingTypes.indexOf(f.posting) < 0) return false;
 		if (f.salfreq && j.salaryFreq !== f.salfreq) return false;
 		if (f.fullpart && j.fullPart !== f.fullpart) return false;
 		if (f.salaryMin > 0) {
@@ -360,7 +394,7 @@ $(document).ready(function() {
 			var activeEx = j._activeExam;
 			var upcomingEx = j._upcomingExam;
 			var exam = j._exam;
-			var typeBadgeCls = j.postingType.toLowerCase().indexOf('internal') >= 0 ? 'db-badge-neutral' : 'db-badge-navy';
+			var typeBadgeCls = (j.postingTypes.length === 1 && j.postingTypes[0].toLowerCase().indexOf('internal') >= 0) ? 'db-badge-neutral' : 'db-badge-navy';
 
 			html += '<div class="db-card is-hoverable"><div class="db-card-body">';
 
@@ -392,6 +426,12 @@ $(document).ready(function() {
 			html += '<div class="jc-date"><i class="bi bi-calendar-event"></i> Posted ' + relDate(j.postingDate) + (parseInt(j.positions) > 1 ? ' \u00b7 ' + j.positions + ' pos.' : '') + '</div>';
 			html += '<div class="jc-links">';
 			html += '<a class="db-btn db-btn-primary db-btn-sm" href="https://cityjobs.nyc.gov/jobs?q=' + j.jobId + '" target="_blank"><i class="bi bi-box-arrow-up-right"></i> Details</a>';
+			if (SAVED !== null) {
+				var isSaved = SAVED.indexOf(String(j.jobId)) >= 0;
+				html += '<button type="button" class="db-btn db-btn-ghost db-btn-sm js-save-posting" data-job="' + j.jobId + '" aria-pressed="' + isSaved + '"'
+					+ ' title="Saved postings are listed under Work, and Databook emails you three days before one is listed to close.">'
+					+ '<i class="bi ' + (isSaved ? 'bi-bookmark-check-fill' : 'bi-bookmark') + '" aria-hidden="true"></i> ' + (isSaved ? 'Saved' : 'Save') + '</button>';
+			}
 			if (titleUrl) html += '<a class="db-btn db-btn-ghost db-btn-sm" href="' + titleUrl + '">Title</a>';
 			if (activeEx) {
 				html += '<a class="db-btn db-btn-outline db-btn-sm" href="' + noeUrl(activeEx) + '" target="_blank">Notice</a>';
@@ -473,6 +513,48 @@ $(document).ready(function() {
 		$('#sal-display').text(v > 0 ? '$' + v.toLocaleString() + '+' : 'Any');
 	});
 	$('#f-salary').on('change', applyFilters);
+	// The follow panel carries what the follow can hold: words, agency (by org id), minimum salary and
+	// full or part time (J3). It says so, so a reader with other filters set knows what is followed.
+		// Save / Saved: one click, signed in (J4). The api keeps the saves; this page only toggles them.
+	$(document).on('click', '.js-save-posting', function () {
+		var b = this, id = String(b.dataset.job), on = b.getAttribute('aria-pressed') !== 'true';
+		b.disabled = true;
+		fetch(SAVE_URL, {method: 'POST', credentials: 'same-origin',
+			headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF},
+			body: JSON.stringify({job_id: id, saved: on ? '1' : '0'})})
+			.then(function (r) { return r.json().then(function (d) { return [r.ok, d]; }); })
+			.then(function (res) {
+				b.disabled = false;
+				if (!res[0]) { b.title = res[1].error || 'Not saved. Try again.'; return; }
+				var now = !!res[1].saved;
+				if (now && SAVED.indexOf(id) < 0) SAVED.push(id);
+				if (!now) SAVED = SAVED.filter(function (x) { return x !== id; });
+				b.setAttribute('aria-pressed', now);
+				b.innerHTML = '<i class="bi ' + (now ? 'bi-bookmark-check-fill' : 'bi-bookmark') + '" aria-hidden="true"></i> ' + (now ? 'Saved' : 'Save');
+				if (window.gtag) gtag('event', now ? 'posting_save' : 'posting_unsave', {follow_kind: 'saved_posting'});
+			})
+			.catch(function () { b.disabled = false; b.title = 'Not saved. Try again.'; });
+	});
+$(document).on('show.bs.modal', '#followModal', function () {
+		var f = getFilters(), form = document.getElementById('followForm');
+		if (!form || form.querySelector('[name=kind]').value !== 'job_search') return;
+		form.querySelector('[name=q]').value = $('#f-search').val().trim();
+		form.querySelector('[name=org]').value = f.agency ? (AGENCY_IDS[f.agency] || '') : '';
+		form.querySelector('[name=min_salary]').value = f.salaryMin || '';
+		form.querySelector('[name=ft]').value = f.fullpart || '';
+		var bits = [];
+		if ($('#f-search').val().trim()) bits.push('"' + $('#f-search').val().trim() + '"');
+		if (f.agency) bits.push(f.agency);
+		if (f.salaryMin) bits.push('$' + f.salaryMin.toLocaleString() + '+');
+		if (f.fullpart) bits.push(f.fullpart === 'F' ? 'full time' : 'part time');
+		var other = f.career || f.posting || f.salfreq || f.category || f.classification || f.posted || f.hasExam;
+		var note = document.getElementById('jobFollowNote');
+		if (!note) { note = document.createElement('p'); note.id = 'jobFollowNote'; note.className = 'small';
+			form.querySelector('.modal-body fieldset').before(note); }
+		note.textContent = bits.length
+			? 'You will follow: ' + bits.join(' · ') + '.' + (other ? ' The other filters you set are not part of the follow.' : '')
+			: 'Set some words, an agency, a minimum salary or full or part time first: those are what a job search follows.';
+	});
 
 	// Sort
 	$('#sort-by').on('change', applyFilters);
@@ -495,7 +577,9 @@ $(document).ready(function() {
 
 	// ===== Load exams for cross-reference (match by civil service title name) =====
 	function loadExams() {
-		$.getJSON('https://data.cityofnewyork.us/resource/4ptz-hmtc.json?$limit=5000', function(exams) {
+		// Databook's copy of DCAS's exam schedule, one row per application window (test_exam_schedule.py).
+		$.getJSON({{ Js::from($examsUrl) }}, function(resp) {
+			var exams = (resp && resp.rows) || [];
 			var now = new Date().toISOString().substring(0, 10);
 			var dominated = ['canceled', 'postponed'];
 			exams.forEach(function(e) {
@@ -507,6 +591,7 @@ $(document).ready(function() {
 				var entry = {
 					title: e.exam_title || '',
 					number: e.exam_number || '',
+					noe: e.noe_url || null,
 					type: e.open_competitive_promotion || '',
 					start: (e.application_period_start || '').substring(0, 10),
 					end: (e.application_period_end_date || '').substring(0, 10)
@@ -552,7 +637,7 @@ $(document).ready(function() {
 	}
 
 	// ===== Load jobs from Databook API =====
-	fapireq('{!! $jobsUrl !!}', function(resp) {
+	fapireq({{ Js::from($jobsUrl) }}, function(resp) {
 		var jobs = resp.data || [];
 		if (jobs.length > 0) {
 			processJobs(jobs);
@@ -561,11 +646,18 @@ $(document).ready(function() {
 		}
 	});
 
+	// ===== One card per POSTING, not per listing (js/db-job-postings.js, shared with the Dashboard) =====
+	var foldPostings = DBJobPostings.fold, parsePostUntil = DBJobPostings.parsePostUntil;
+
 	function processJobs(rawJobs) {
-		ALL_JOBS = rawJobs.map(norm);
+		var folded = foldPostings(rawJobs.map(norm));
+		ALL_JOBS = folded.open;
 		$('#jobs-loading').hide();
+		$('#jobs-static').remove();   // the server's plain list (App\Custom\JobsNow): the cards replace it
 		$('#total-count').text(ALL_JOBS.length.toLocaleString());
 		$('#hero-count').text(ALL_JOBS.length.toLocaleString());
+		$('#count-note').text('Each posting counted once (most are listed both internally and externally)' +
+			(folded.closed ? '; ' + folded.closed.toLocaleString() + ' past their Post Until date not shown.' : '.'));
 		populateDropdowns(ALL_JOBS);
 		applyFilters();
 		loadExams();

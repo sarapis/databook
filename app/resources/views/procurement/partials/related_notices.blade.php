@@ -19,7 +19,7 @@
                         <td><a href="{{ $n['url'] }}" target="_blank" rel="nofollow" class="fw-semibold">{{ $n['title'] ?: 'Notice' }} <i class="bi bi-box-arrow-up-right" style="font-size:11px;"></i></a></td>
                         <td>@if($n['type'])<span class="db-badge db-badge-navy">{{ $n['type'] }}</span>@endif</td>
                         <td class="text-muted">{{ $n['agency'] }}</td>
-                        <td>{{ $n['date'] }}</td>
+                        <td>{{ \App\Custom\DateText::date($n['date']) }}</td>
                     </tr>
                     @endforeach
                 </tbody>

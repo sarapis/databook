@@ -1,0 +1,1096 @@
+# Who MAKES each product line: one product family per PUBLISHER (owner ruling, Group H,
+# 2026-10-20). `line` is the former family name (license_family.product_line), matched on
+# familyslug.fold_key; `publisher` becomes the family a reader sees, and every line under
+# one publisher is one row on the Products page with its lines listed on the family page.
+#
+# basis:
+#   maker      - license_family_maker.csv names the maker (hand-researched, sourced);
+#   vendor     - a contract vendor IS the publisher; vendor_id is its PASSPort supplier id,
+#                which also resolves NEW lines that only that supplier sells;
+#   classified - named from the product by an AI classification (2026-10-20), sold through
+#                a reseller. Reviewable: correct a row here, never in the database;
+#   review     - NOT GUESSED: no identifiable publisher, a bundle of two makers, a generic
+#                name that is not a product. The line stays its own publisher and is listed
+#                in classification_review_candidate (kind='publisher') for the Workspace queue.
+#
+# ⚠ A publisher is the company that MAKES the product, never the reseller that sells it
+#   (modules/publishers.RESELLERS; test_publishers.py refuses a reseller here).
+# ⚠ Current corporate owner, one spelling: Micro Focus -> OpenText, LinkedIn -> Microsoft,
+#   Splunk -> Cisco, Red Hat -> IBM, Tableau/Slack/Informatica -> Salesforce, NWEA -> HMH.
+line,publisher,basis,vendor_id,why
+3P Learning,3P Learning,vendor,1838570,vendor 3P LEARNING is the maker
+CASII Assessment Tool,AACAP,vendor,1948630,vendor AACAP publishes CASII
+AASHTOWare,AASHTO,vendor,1641631,vendor AASHTO publishes AASHTOWare
+HotDocs,AbacusNext,vendor,1689947,HotDocs owned by AbacusNext (Abacus Data Systems)
+Absolute Control,Absolute Software,classified,,Absolute Control is Absolute Software's
+Absolute DDS,Absolute Software,classified,,Absolute DDS is Absolute Software product
+Absolute Resilience,Absolute Software,classified,,Absolute Resilience is Absolute Software's
+NetMotion,Absolute Software,classified,,NetMotion acquired by Absolute Software 2022
+Absorb LMS,Absorb Software,vendor,,vendor ABSORB SOFTWARE is the maker
+Acadience Learning,Acadience Learning,vendor,,vendor ACADIENCE LEARNING is the maker
+Accela,Accela,classified,,Accela product sold via reseller
+AccuFund,AccuFund,classified,,"AccuFund product, sold via consultant"
+Accuris Engineering Standards,Accuris,vendor,2017869,vendor ALLIUM US HOLDING is Accuris parent
+Accuris Engineering Workbench,Accuris,vendor,2017869,vendor ALLIUM US HOLDING is Accuris parent
+Q-Flow,ACF Technologies,vendor,1709355,vendor ACF TECHNOLOGIES makes Q-Flow
+Acronis Cyber Protect,Acronis,classified,,Acronis product sold via K Systems
+CFI Solution,Actionable Intelligence Technologies,vendor,1777174,vendor ACTIONABLE INTELLIGENCE TECHNOLOGIES is the maker
+CFIS Deluxe WebAccess,Actionable Intelligence Technologies,vendor,1777174,vendor ACTIONABLE INTELLIGENCE TECHNOLOGIES makes CFIS
+Actionable Science Virtual Assistant,Actionable Science,vendor,1949691,vendor Actionable Science is the maker
+Resolve A.I.,Actionable Science,vendor,1949691,vendor Actionable Science makes Resolve A.I.
+Acuvate Chatbot,Acuvate,classified,,Acuvate product sold via SHI
+Adder KVM,Adder,classified,,Adder Technology makes KVM products
+Adlib,Adlib Software,classified,,Adlib product sold via Compulink
+Workfront,Adobe,classified,,Workfront acquired by Adobe 2020
+AdvanceOnline Solutions,AdvanceOnline Solutions,vendor,,vendor ADVANCEONLINE SOLUTIONS is the maker
+Agile Mind,Agile Mind,vendor,1647342,vendor Agile Mind is the maker
+AgileAssets,AgileAssets,vendor,1713972,vendor AgileAssets is the maker
+Agilent Software,Agilent,classified,,"Agilent software, sold via Neta Scientific"
+Aimsun,Aimsun,vendor,1649923,vendor Aimsun is the maker
+Akamai,Akamai,classified,,"Akamai product, sold via K Systems"
+Alchemer,Alchemer,vendor,1796429,vendor Alchemer is the maker
+SurveyGizmo,Alchemer,classified,,SurveyGizmo renamed Alchemer
+AlertMedia,AlertMedia,vendor,1657061,vendor AlertMedia is the maker
+All In Learning,All In Learning,vendor,1836617,vendor ALL IN LEARNING is the maker
+ALM Law.com,ALM,vendor,1793028,vendor ALM Global publishes Law.com
+ALM VerdictSearch,ALM,vendor,1793028,vendor ALM Global publishes VerdictSearch
+New York Law Journal,ALM,vendor,1793028,NYLJ published by ALM; vendor ALM
+Verdict Search,ALM,vendor,1793028,"VerdictSearch is ALM's, vendor ALM"
+RapidMiner,Altair,classified,,RapidMiner acquired by Altair 2022
+Amazon Web Services,Amazon Web Services,vendor,1647869,vendor AMAZON WEB SERVICES is the maker
+AMCS,AMCS,vendor,1635388,vendor AMCS Group is the maker
+American Legal Publishing,American Legal Publishing,vendor,1655698,vendor AMERICAN LEGAL PUBLISHING is the publisher
+Skytel,American Messaging,vendor,1738794,vendor American Messaging owns Skytel
+APT,American Public Television,vendor,1660363,vendor EETN is American Public Television
+APT Member Exchange,American Public Television,vendor,1660363,vendor EETN (American Public Television) runs it
+APT Program,American Public Television,vendor,1660363,Eastern Educational Television Network is APT's legal name
+Amplify,Amplify,vendor,1624294,vendor Amplify Education is the maker
+Anaconda,Anaconda,classified,,Anaconda product sold via reseller
+Anthropic Claude,Anthropic,classified,,"Claude is Anthropic's, sold via World Wide Technology"
+Apex Learning,Apex Learning,vendor,,vendor APEX LEARNING is the maker
+APHSA Subscription,APHSA,vendor,1678052,vendor APHSA is the provider
+APM Music,APM Music,vendor,1799227,vendor Associated Production Music is the publisher
+Appian,Appian,classified,,Appian product sold via reseller
+VINE,Appriss,vendor,1963994,VINE is Appriss's victim notification service
+AppTek,AppTek,vendor,2036519,vendor AppTek is the maker
+AppViewX,AppViewX,classified,,"AppViewX product, sold via reseller"
+Aquarius,Aquatic Informatics,vendor,1871417,Aquarius made by vendor Aquatic Informatics
+LegalStratus,Arbola,vendor,1800887,LegalStratus is Arbola product; vendor ARBOLA
+ArcServe UDP,Arcserve,classified,,Arcserve product sold via resellers
+Enterprise Vault,Arctera,classified,,Enterprise Vault moved from Veritas to Arctera 2024
+Ardoq,Ardoq,classified,,Ardoq product sold via reseller
+ARGUS US,Argus Media,vendor,1856141,vendor Argus Media is the publisher
+Argus US Products,Argus Media,vendor,1856141,vendor Argus Media is the publisher
+SpectraGuard,Arista Networks,classified,,"SpectraGuard via AirTight/Mojo, now Arista"
+ARMIS Elite,Armis,classified,,"Armis product, sold via reseller"
+Art of Education University Software,Art of Education University,vendor,1905735,vendor ART OF EDUCATION UNIVERSITY is the maker
+Articulate,Articulate,classified,,"Articulate product, sold via reseller"
+Articulate 360,Articulate,classified,,"Articulate 360 product, sold via reseller"
+Articulate Storyline 360,Articulate,classified,,Storyline 360 is Articulate product
+Asana,Asana,classified,,Asana product sold via Carahsoft
+Ascendix Search,Ascendix,vendor,1953534,vendor ASCENDIX TECHNOLOGIES is the maker
+AskCody,AskCody,vendor,1884872,vendor ASKCODY is the maker
+Aspose .NET,Aspose,classified,,"Aspose product, sold via SHI"
+Aspose.Total,Aspose,classified,,Aspose.Total sold via SHI
+Aspose.Total for .NET,Aspose,classified,,"Aspose product, sold via SHI"
+AiM Enterprise,AssetWorks,vendor,1851044,AiM is an AssetWorks (Trapeze Group) product
+AssetWorks,AssetWorks,maker,1649691,curated maker AssetWorks LLC
+AssetWorks AiM,AssetWorks,vendor,1851044,AssetWorks AiM is a Trapeze Group product
+ASTM Compass,ASTM,vendor,1686340,vendor ASTM is the publisher
+Atlassian,Atlassian,classified,,"Atlassian product, sold via resellers"
+Atlassian (Jira/Confluence),Atlassian,classified,,"Jira/Confluence are Atlassian's, sold via Compulink"
+Atlassian Jira,Atlassian,classified,,Jira is Atlassian product; sold via SHI
+Confluence and Jira,Atlassian,classified,,Confluence and Jira are Atlassian products
+JIRA,Atlassian,classified,,Jira is Atlassian product
+Atomic Learning,Atomic Learning,vendor,,vendor ATOMIC LEARNING is the maker
+Attainment Software,Attainment Company,vendor,,vendor ATTAINMENT COMPANY is the maker
+AutoCAD,Autodesk,classified,,"AutoCAD is Autodesk's product, sold via resellers"
+Autodesk,Autodesk,classified,,Autodesk product sold via SHI
+Autodesk AutoCAD,Autodesk,classified,,AutoCAD is Autodesk product; sold via resellers
+Innovyze Infoworks,Autodesk,vendor,1793444,Innovyze acquired by Autodesk 2021
+AUTOMON,Automon,vendor,1647417,vendor AUTOMON is the maker
+AvePoint Cloud Governance,AvePoint,classified,,AvePoint product sold via resellers
+AvePoint DocAve,AvePoint,classified,,AvePoint product sold via resellers
+DocAve,AvePoint,classified,,DocAve is AvePoint's product
+AVEVA,AVEVA,vendor,1866999,vendor AVEVA SOFTWARE is the maker
+Wonderware,AVEVA,classified,,Wonderware is AVEVA brand; vendor is a distributor
+Wonderware System Platform,AVEVA,classified,,Wonderware is AVEVA brand; sold via integrator
+Axon,Axon,maker,1647619,curated maker Axon Enterprise
+Axway,Axway,classified,,"Axway product, sold via reseller"
+Nutritionist Pro,Axxya Systems,vendor,,vendor AXXYA SYSTEMS makes Nutritionist Pro
+BCC Mail Manager,BCC Software,classified,,Mail Manager is BCC Software's product
+Beable,Beable,vendor,1954170,vendor Beable Education is the maker
+ezBrief,Benchly,vendor,2026396,vendor Benchly makes ezBrief
+Benchmark Education Software,Benchmark Education,vendor,1646886,vendor BENCHMARK EDUCATION is the maker
+Bentley Structural WorkSuite,Bentley Systems,classified,,Bentley product sold via resellers
+BERLA,Berla,vendor,1864848,vendor BERLA is the maker
+BeyondTrust,BeyondTrust,classified,,"BeyondTrust product, sold via Compulink"
+BeyondTrust Bomgar,BeyondTrust,classified,,"BeyondTrust product, sold via Compulink"
+BeyondTrust Password Safe,BeyondTrust,classified,,"BeyondTrust product, sold via reseller"
+BOMGAR Beyond Trust,BeyondTrust,classified,,Bomgar merged into BeyondTrust 2018
+Binti,Binti,vendor,1929515,vendor BINTI is the maker
+Biscom,Biscom,classified,,"Biscom product, sold via resellers"
+Bitly,Bitly,classified,,"Bitly product, sold via SHI"
+Black Rock Forest Consortium Educational Tool,Black Rock Forest,vendor,1714272,vendor Black Rock Forest Consortium is the maker
+Black Rock Forest educational tool,Black Rock Forest,vendor,1714272,vendor Black Rock Forest Consortium is the maker
+Bluebeam,Bluebeam,classified,,"Bluebeam (Nemetschek) product, sold via resellers"
+Bluebeam Revu,Bluebeam,classified,,"Bluebeam Revu (Nemetschek), sold via resellers"
+Men and Mice,BlueCat,classified,,Men and Mice acquired by BlueCat 2023
+Men and Mice / BlueCat,BlueCat,classified,,Men and Mice acquired by BlueCat 2023
+BMC Control-M,BMC Software,classified,,Control-M is BMC product; sold via reseller
+BMC Software,BMC Software,classified,,BMC product sold via Column Technologies
+Track-It!,BMC Software,classified,,Track-It! is a BMC product
+ExamBuilder,Bolder Design,vendor,1718295,vendor Bolder Design makes ExamBuilder
+EveryAction,Bonterra,classified,,EveryAction now part of Bonterra
+EveryAction VPB Connect,Bonterra,classified,,EveryAction merged into Bonterra
+BoodleAI,Boodle,vendor,1947845,vendor Boodle makes BoodleAI
+Box,Box,classified,,"Box product, sold via resellers"
+Brainfuse,Brainfuse,vendor,1832072,vendor Brainfuse is the provider
+BrainPOP,BrainPOP,vendor,1651036,vendor BRAINPOP is the maker
+Blue Coat,Broadcom,classified,,Blue Coat to Symantec to Broadcom
+Broadcom (CA),Broadcom,maker,,curated maker Broadcom Inc.
+Broadcom CABUNDLE,Broadcom,classified,,"Broadcom (CA) bundle, sold via reseller"
+CA Automic Operations Manager,Broadcom,classified,,CA Automic now Broadcom
+CA Privileged Identity Manager,Broadcom,classified,,CA Technologies acquired by Broadcom 2018
+Carbon Black,Broadcom,classified,,"Carbon Black via VMware, now Broadcom"
+DX NetOps,Broadcom,classified,,DX NetOps is Broadcom (CA) product
+Symantec/Bluecoat,Broadcom,classified,,Symantec and Blue Coat now Broadcom
+UC4 Automation Engine,Broadcom,classified,,UC4/Automic owned by Broadcom
+VMWare Carbon Black,Broadcom,classified,,"Carbon Black via VMware, now Broadcom"
+Brooklyn Botanic Garden Training Program,Brooklyn Botanic Garden,vendor,1641840,vendor BROOKLYN BOTANIC GARDEN is the provider
+BrowserStack,BrowserStack,classified,,"BrowserStack product, sold via Compulink"
+DisasterLAN (DLAN),Buffalo Computer Graphics,vendor,1654647,vendor Buffalo Computer Graphics makes DisasterLAN
+DLAN,Buffalo Computer Graphics,vendor,1654647,DLAN made by vendor Buffalo Computer Graphics
+Burlington English,Burlington English,vendor,1944485,vendor Burlington English is the maker
+Mental Measurement Yearbook,Buros Center for Testing,classified,,"Buros publishes the Yearbook, distributed via EBSCO"
+C3 AI Residential Property Appraisal Application,C3 AI,vendor,2004899,vendor C3 AI is the maker
+Calabrio,Calabrio,classified,,Calabrio product sold via Kambrian
+Commerce Solutions Software,CAM Commerce Solutions,vendor,1789424,vendor CAM COMMERCE SOLUTIONS is the maker
+Canary Systems,Canary Systems,vendor,1863960,vendor Canary Systems is the maker
+Capstone Digital Educational Software,Capstone,vendor,1888637,Capstone is a Coughlan Companies brand
+Care4,Care4,vendor,1946077,vendor CARE4 SOFTWARE is the maker
+Carnegie Learning,Carnegie Learning,vendor,1643185,vendor Carnegie Learning is the maker
+Scientific Learning software,Carnegie Learning,vendor,,Scientific Learning acquired by Carnegie Learning 2020
+CARTO,CARTO,classified,,CARTO product sold via resellers
+Caseload Explorer,Catalis,vendor,1981822,"Catalis owns Automon, maker of Caseload Explorer"
+CBORD,CBORD,vendor,1638382,vendor CBORD Group is the maker
+Cellebrite,Cellebrite,classified,,Cellebrite product sold via resellers
+Cellebrite Premium,Cellebrite,classified,,Cellebrite product sold via Ready Data
+Cengage Learning Software,Cengage,vendor,1642929,vendor Cengage Learning is the publisher
+Gale Group Educational Software,Cengage,vendor,1642929,Gale is a Cengage business
+Change Machine,Change Machine,vendor,1654248,vendor CHANGE MACHINE is the maker
+Check Point,Check Point,classified,,"Check Point product, sold via SHI and AccessIT"
+Checkpoint 9100/9700,Check Point,classified,,Quantum 9100/9700 are Check Point appliances
+Checkpoint Software,Check Point,classified,,Check Point product sold via reseller
+Checkr,Checkr,vendor,2059665,vendor Checkr is the maker
+Chicago Soft Mainframe Software,Chicago-Soft,vendor,1624143,vendor Chicago-Soft is the maker
+Chocolatey,Chocolatey,classified,,Chocolatey Software product sold via resellers
+Cisco,Cisco,classified,,Cisco product sold via Presidio
+Cisco DNA Advantage,Cisco,classified,,"Cisco product, sold via reseller"
+Cisco ISE,Cisco,classified,,Cisco ISE sold via reseller
+Cisco Meraki,Cisco,classified,,Meraki is Cisco product; sold via resellers
+Meraki,Cisco,classified,,"Meraki is Cisco's product, sold via reseller"
+Splunk,Cisco,classified,,Splunk product sold via resellers; owned by Cisco
+Splunk Enterprise,Cisco,classified,,"Splunk product, sold via SHI; owned by Cisco"
+ThousandEyes,Cisco,classified,,ThousandEyes acquired by Cisco 2020
+Webex,Cisco,classified,,"Webex is Cisco's product, sold via reseller"
+Citrix,Citrix,maker,1763643,curated maker Cloud Software Group (Citrix)
+Citrix ADC,Citrix,classified,,"Citrix ADC, Cloud Software Group brand"
+Citrix Virtual Apps and Desktops,Citrix,classified,,Citrix product sold via resellers
+Citrix Workspace,Citrix,classified,,"Citrix product, sold via reseller"
+CityBase,CityBase,vendor,1892320,vendor CityBase is the maker
+Civic Data Software,Civic Data Solutions,vendor,1914338,vendor CIVIC DATA SOLUTIONS is the maker
+ArchiveSocial,CivicPlus,classified,,ArchiveSocial acquired by CivicPlus
+Civis Analytics,Civis Analytics,vendor,1858793,vendor Civis Analytics is the maker
+ClickDimensions,ClickDimensions,classified,,ClickDimensions product sold via resellers
+CloudBees,CloudBees,classified,,CloudBees product sold via SHI
+CloudBees CI,CloudBees,classified,,CloudBees product sold via resellers
+Codesters,Codesters,vendor,1655034,vendor Codesters is the maker
+CoherentRx,CoherentRx,vendor,1940402,vendor CoherentRx is the maker
+NetBackup,Cohesity,classified,,Veritas NetBackup merged into Cohesity 2024
+Symantec Veritas NetBackup,Cohesity,classified,,Veritas NetBackup merged into Cohesity 2024
+Community.com,Community,classified,,Community.com texting platform sold via resellers
+Community Software Solutions,Community Software Solutions,vendor,1625435,vendor Community Software Solutions is the maker
+DOP CONNECT,Community Software Solutions,vendor,1625435,vendor Community Software Solutions is the maker
+Commvault,Commvault,classified,,"Commvault product, sold via resellers"
+HPE Commvault,Commvault,classified,,Commvault software resold through HPE
+Metallic,Commvault,classified,,Metallic is Commvault's SaaS backup
+CompStak,CompStak,vendor,1896551,vendor CompStak is the maker
+Conduent Public Health Solutions,Conduent,vendor,1648200,vendor CONDUENT is the maker
+Conduent StrataWare,Conduent,vendor,1628999,vendor CONDUENT is the maker
+Conga,Conga,classified,,"Conga product, sold via Compulink"
+ConvergeOne Call Center Solution,ConvergeOne,maker,1872405,curated maker C1
+Copado,Copado,classified,,"Copado product, sold via Prutech"
+Cornerstone,Cornerstone,classified,,"Cornerstone OnDemand product, sold via resellers"
+Cornerstone Learning Suite,Cornerstone,vendor,1654729,vendor CORNERSTONE ONDEMAND is the maker
+Pathlore,Cornerstone,vendor,1654729,Pathlore to SumTotal to Cornerstone; vendor CORNERSTONE
+CoStar,CoStar,vendor,1709636,vendor COSTAR is the maker
+CoStar Suite,CoStar,vendor,1709636,vendor COSTAR is the maker
+CoreLogic,Cotality,vendor,1809241,"vendor CoreLogic, rebranded Cotality 2025"
+CoreLogic RealQuest,Cotality,vendor,1809241,"RealQuest is CoreLogic's, now Cotality"
+RealQuest,Cotality,vendor,1809241,"RealQuest is CoreLogic's, now Cotality"
+CourtAlert,CourtAlert,vendor,,vendor COURTALERT.COM is the maker
+CourtSmart,CourtSmart,vendor,1711154,vendor COURTSMART DIGITAL SYSTEMS is the maker
+Coveo,Coveo,classified,,"Coveo product, sold via Spruce Technology"
+Covert Track,CovertTrack,vendor,1881464,vendor COVERTTRACK GROUP is the maker
+Crick Software,Crick Software,vendor,1734532,vendor Crick Software is the maker
+Crow Canyon,Crow Canyon,vendor,2038947,vendor Crow Canyon Systems is the maker
+Curriculum Associates,Curriculum Associates,vendor,1650502,vendor CURRICULUM ASSOCIATES is the maker
+CyberArk Idaptive,CyberArk,classified,,"Idaptive is CyberArk's, sold via Compulink"
+Idaptive,CyberArk,classified,,Idaptive acquired by CyberArk 2020
+Idaptive / CyberArk,CyberArk,classified,,Idaptive acquired by CyberArk 2018
+CyberLock,CyberLock,classified,,"CyberLock product, sold via reseller"
+Cyclomedia,Cyclomedia,maker,1656606,curated maker Cyclomedia Technology
+D2L Brightspace,D2L,vendor,1649223,vendor D2L makes Brightspace
+DataCamp,DataCamp,vendor,,vendor DATACAMP is the maker
+Ironkey Enterprise Management Service,DataLocker,classified,,IronKey EMS acquired by DataLocker
+Dataminr,Dataminr,vendor,1655455,vendor Dataminr is the maker
+Dataminr First Alert,Dataminr,classified,,"Dataminr product, sold via reseller"
+PhotoManager,DataWorks Plus,vendor,1628190,vendor DataWorks Plus makes PhotoManager
+Datawrapper Enterprise,Datawrapper,classified,,"Datawrapper product, sold via Abrahams Consulting"
+DBeaver,DBeaver,classified,,DBeaver product sold via reseller
+Deccan International GIS,Deccan International,vendor,1647723,vendor DECCAN INTERNATIONAL is the maker
+Decision Technology,Decision Technology,vendor,1626929,vendor DECISION TECHNOLOGY is the maker
+Decisions,Decisions,vendor,2082884,vendor Decisions LLC is the maker
+DELL Extended Warranty,Dell Technologies,classified,,Dell warranty sold via reseller
+EMC Data Storage,Dell Technologies,classified,,"EMC storage is Dell, sold via Presidio"
+VxRail,Dell Technologies,classified,,VxRail is Dell Technologies product
+DeltaMath,DeltaMath,vendor,1933542,vendor DeltaMath is the maker
+Denodo,Denodo,classified,,Denodo product sold via K Systems
+Dice,Dice,vendor,1706001,vendor DICE is the provider
+DIRAD,DIRAD Technologies,classified,,"DIRAD Technologies product, sold via Dell"
+Discovery Education,Discovery Education,vendor,1647229,vendor Discovery Education is the maker
+DreamBox Learning,Discovery Education,vendor,1805485,DreamBox Learning acquired by Discovery Education 2023
+Docebo,Docebo,classified,,Docebo LMS sold via resellers
+DocuSign,DocuSign,classified,,"DocuSign product, sold via resellers"
+Dojo Software,Dojo Technologies,vendor,1937262,vendor Dojo Technologies matches the product
+Domino Data Lab,Domino Data Lab,classified,,"Domino Data Lab product, sold via Itegix"
+Don Johnston,Don Johnston,vendor,1639090,vendor Don Johnston is the maker
+OMNM/Cruz,Dorado Software,classified,,OMNM/Cruz is Dorado Software's product
+Drakewell,Drakewell,vendor,2028053,vendor Drakewell is the maker
+DrFirst,DrFirst,vendor,1869803,vendor DrFirst is the maker
+Dun & Bradstreet,Dun & Bradstreet,vendor,1625795,vendor Dun & Bradstreet is the maker
+Dynamsoft Barcode Reader,Dynamsoft,classified,,"Dynamsoft product, sold via resellers"
+Dynatrace,Dynatrace,classified,,Dynatrace product sold via resellers
+EAB Global,EAB,vendor,1885456,vendor EAB GLOBAL is the maker
+Eastern Educational Television Network,Eastern Educational Television Network,vendor,1660363,vendor EETN is the provider
+EBSCO,EBSCO,vendor,1683101,vendor EBSCO is the provider
+EBSCO Environment Complete,EBSCO,vendor,2000611,vendor EBSCO INFORMATION SERVICES is the provider
+EBSCO Library Subscription,EBSCO,vendor,1683101,vendor EBSCO is the publisher
+Eccovia HMIS,Eccovia,vendor,1960744,vendor ECCOVIA is the maker
+Eco-Visio,Eco-Counter,vendor,1871321,vendor ECO-COUNTER makes Eco-Visio
+eComply,eComply Solutions,vendor,1881813,vendor ECOMPLY SOLUTIONS is the maker
+eComply Solutions,eComply Solutions,vendor,1881813,vendor ECOMPLY SOLUTIONS is the maker
+EDB Postgres,EDB,classified,,EDB Postgres product sold via reseller
+EDB Postgres Enterprise,EDB,classified,,EDB Postgres is EnterpriseDB's product
+Postgres Enterprise DB,EDB,classified,,EDB Postgres product sold via reseller
+Edmentum,Edmentum,vendor,2011009,vendor EDMENTUM is the maker
+Orton-Gillingham,Edwards Orton-Gillingham,vendor,1945333,vendor provides its Orton-Gillingham program
+EFI Market Direct Storefront,EFI,vendor,1884522,vendor ELECTRONICS FOR IMAGING is the maker
+Ekahau,Ekahau,classified,,Ekahau product sold via reseller
+Elasticsearch,Elastic,classified,,"Elasticsearch is Elastic's product, sold via resellers"
+Spend AI,ElectrifAi,vendor,1905796,vendor ElectrifAi makes Spend AI
+Elsevier,Elsevier,vendor,1669450,vendor ELSEVIER is the publisher
+Elsevier Journals,Elsevier,vendor,1669450,vendor ELSEVIER is the publisher
+Ovation,Emerson,vendor,1620798,vendor Emerson makes Ovation
+Emphasys,Emphasys,vendor,1625877,vendor EMPHASYS COMPUTER SOLUTIONS is the maker
+Emphasys Elite,Emphasys,vendor,1625877,vendor Emphasys makes Elite
+Emphasys Mortgage Services,Emphasys,classified,,Emphasys makes mortgage servicing software
+Emphasys Mortgage Servicing Software,Emphasys,vendor,1625877,vendor Emphasys is the maker
+Qumu,Enghouse,classified,,Qumu acquired by Enghouse 2023
+Enterprise Training Solutions,Enterprise Training Solutions,vendor,1625899,vendor ENTERPRISE TRAINING SOLUTIONS is the provider
+Archibus,Eptura,classified,,Archibus merged into Eptura 2022
+Appriss JusticeXchange,Equifax,classified,,Appriss Insights acquired by Equifax 2021
+CradlePoint,Ericsson,classified,,Cradlepoint acquired by Ericsson 2020
+Cradlepoint NCM,Ericsson,classified,,Cradlepoint acquired by Ericsson 2020
+CradlePoint NetCloud,Ericsson,classified,,Cradlepoint acquired by Ericsson 2020
+NetCloud,Ericsson,classified,,NetCloud is Cradlepoint (Ericsson) product
+NetCloud Manager,Ericsson,classified,,"NetCloud is Cradlepoint's, owned by Ericsson"
+eSchool Solutions,eSchool Solutions,vendor,1655199,vendor eSchool Solutions is the maker
+ArcGIS Online,Esri,vendor,1633370,vendor ESRI is the maker
+ESRI,Esri,vendor,1633370,vendor Esri is the maker
+Esri ArcGIS,Esri,vendor,1633370,vendor ESRI is the maker
+Esusu,Esusu,vendor,1992860,vendor ESUSU is the maker
+ETR Associates Software,ETR,vendor,1644540,vendor ETR ASSOCIATES is the publisher
+E-Team,Everbridge,vendor,1641848,NC4 (E-Team) acquired by Everbridge 2019
+Everbridge,Everbridge,vendor,1656287,vendor EVERBRIDGE is the maker
+BTBC Digital Clinic Software,Evero,vendor,1641450,vendor EVERO is the software maker
+BTBC DigitalClinic,Evero,vendor,1641450,vendor Evero makes the clinical software
+SafeMeasures,Evident Change,vendor,1656131,SafeMeasures is Evident Change (NCCD) product
+LogRhythm,Exabeam,classified,,LogRhythm merged into Exabeam 2024
+Examgen,Examgen,vendor,1647056,vendor EXAMGEN is the maker
+Executive Information Systems,Executive Information Systems,vendor,1647487,vendor EXECUTIVE INFORMATION SYSTEMS is the maker
+Exemplars,Exemplars,vendor,1646009,vendor EXEMPLARS is the maker
+Explore Learning,ExploreLearning,vendor,1872222,vendor ExploreLearning is the maker
+Aerohive,Extreme Networks,classified,,Aerohive acquired by Extreme Networks 2019
+F5,F5,classified,,"F5 product, sold via Compulink"
+F5 BIG-IP,F5,classified,,"BIG-IP is F5's product, sold via reseller"
+NGINX Plus,F5,classified,,NGINX acquired by F5 2019
+Deep Freeze,Faronics,classified,,Deep Freeze is Faronics product
+Fast Enterprises,Fast Enterprises,vendor,1651950,vendor FAST ENTERPRISES is the maker
+Feedly,Feedly,vendor,1993764,vendor FEEDLY is the maker
+FICO Blaze,FICO,classified,,"Blaze Advisor is FICO's product, sold via reseller"
+Figma,Figma,classified,,"Figma product, sold via resellers"
+FileVine,Filevine,classified,,Filevine product sold via Visionaryz
+Blackboard Connect,Finalsite,classified,,Blackboard K-12 notifications sold to Finalsite 2022
+FireMon,FireMon,classified,,FireMon product sold via reseller
+Fishtank Learning,Fishtank Learning,vendor,1953948,vendor Fishtank Learning is the maker
+Flashpoint,Flashpoint,classified,,"Flashpoint intelligence product, sold via Insight"
+Follett School Solution,Follett,vendor,,vendor FOLLETT SCHOOL SOLUTIONS is the maker
+Follett Software,Follett,vendor,,vendor FOLLETT SCHOOL SOLUTIONS is the maker
+Foothold Technology,Foothold Technology,vendor,1649033,vendor Foothold Technology is the maker
+Forall Systems,Forall Systems,vendor,,vendor Forall Systems is the maker
+Forcepoint,Forcepoint,classified,,"Forcepoint product, sold via SHI"
+Forescout,Forescout,classified,,"Forescout product, sold via resellers"
+Forrester Research,Forrester,vendor,1707771,vendor Forrester Research is the provider
+Fortinet,Fortinet,classified,,Fortinet product sold via resellers
+Fortinet FortiGate,Fortinet,classified,,"FortiGate is Fortinet's, sold via Compulink"
+Clearswift,Fortra,classified,,Clearswift owned by Fortra (HelpSystems)
+Clearswift SECURE Email Gateway,Fortra,classified,,Clearswift owned by Fortra (HelpSystems)
+GoAnywhere Gateway,Fortra,classified,,GoAnywhere is Fortra product
+GoAnywhere MFT,Fortra,classified,,GoAnywhere MFT is Fortra product
+Franklin Covey Educational Software,Franklin Covey,vendor,1683216,vendor Franklin Covey is the maker
+Fraxion,Fraxion,vendor,1929995,vendor Fraxion is the maker
+Freshservice,Freshworks,classified,,Freshservice is Freshworks' product
+Frontline Education,Frontline Education,vendor,1656408,vendor FRONTLINE TECHNOLOGIES is the maker
+Frontline Technologies,Frontline Education,vendor,1656408,vendor Frontline Technologies is the maker
+Teachscape,Frontline Education,classified,,Teachscape acquired by Frontline Education 2017
+Fujifilm Healthcare,Fujifilm,vendor,1631053,vendor FUJIFILM HEALTHCARE is the maker
+Fujifilm SYNAPSE,Fujifilm,vendor,1631053,vendor FUJIFILM HEALTHCARE is the maker
+Fullmind,Fullmind,vendor,1888059,Fullmind is iTutor.com rebrand; vendor ITUTOR
+Galaxy Digital,Galaxy Digital,vendor,1938834,vendor GALAXY DIGITAL is the maker
+Gartner,Gartner,maker,1629347,curated maker Gartner
+Gartner Research,Gartner,vendor,1629347,vendor GARTNER is the maker
+Genetec,Genetec,classified,,"Genetec product, sold via resellers"
+Genetec Advantage,Genetec,classified,,"Genetec product, sold via Routerati"
+AT&T Vehicle Tracking,Geotab,maker,1942351,curated maker Geotab; AT&T resells
+Geotab,Geotab,maker,1942351,curated maker Geotab Inc.
+GO1,Go1,classified,,"Go1 content library, sold via Absorb"
+AngularJS,Google,classified,,AngularJS is Google open-source framework
+Google API,Google,classified,,"Google APIs, sold via Itegix"
+Google G-Suite,Google,classified,,"G Suite is Google's product, sold via Daston"
+Google Maps,Google,classified,,Google Maps is Google product; sold via SHI
+Google Maps API,Google,classified,,Google Maps API sold via SHI
+Google Workspace Enterprise Plus,Google,classified,,Google Workspace sold via resellers
+Gordian Complete Plus,Gordian,vendor,1638462,vendor Gordian Group is the maker
+RS Means Data,Gordian,vendor,1638462,"RSMeans is Gordian's, vendor Gordian"
+RSMeans,Gordian,vendor,1658721,vendor RS Means Company is Gordian's
+GoToMeeting,GoTo,vendor,1830744,vendor GOTO TECHNOLOGIES (LogMeIn) is the maker
+GoToMyPC,GoTo,classified,,GoToMyPC is GoTo's product
+Join.me,GoTo,vendor,1830744,vendor GoTo Technologies makes join.me
+Goverlan,Goverlan,classified,,Goverlan product sold via iTegix
+GovOS,GovOS,classified,,"GovOS product, sold via Kambrian"
+Seamless GovOS,GovOS,classified,,"SeamlessDocs is now GovOS, sold via resellers"
+Granicus GovDelivery,Granicus,classified,,GovDelivery is Granicus's product
+NetTerrain,Graphical Networks,classified,,netTerrain made by Graphical Networks
+Gravitee,Gravitee,classified,,Gravitee product sold via reseller
+Great Minds,Great Minds,vendor,1924957,vendor GREAT MINDS is the maker
+eXFORMA / MobiTask,Groveware,vendor,1872424,eXFORMA/MobiTask made by vendor Groveware
+Groveware Enterprise Technologies,Groveware,vendor,1872424,vendor Groveware is the maker
+Hameray Publishing educational software,Hameray Publishing,vendor,1651972,vendor HAMERAY PUBLISHING is the maker
+AppScan,HCL,classified,,AppScan sold by IBM to HCL 2019
+HCL AppScan,HCL,classified,,AppScan is HCLSoftware product
+Aruba AirWave,Hewlett Packard Enterprise,classified,,Aruba is HPE; sold via integrator
+Aruba ClearPass,Hewlett Packard Enterprise,classified,,Aruba is HPE; sold via Saturn
+Hexagon,Hexagon,classified,,Hexagon product sold via 21Tech
+HxGN EAM,Hexagon,classified,,HxGN EAM is Hexagon product
+HighGear,HighGear,vendor,1988385,vendor SWIFT SOFTWARE is HighGear maker
+Highscope Software,HighScope,vendor,,vendor HighScope Foundation is the maker
+Pentaho,Hitachi Vantara,classified,,Pentaho owned by Hitachi Vantara
+Hive Class,Hive Class,vendor,1977665,vendor Hive Class is the maker
+HMH,HMH,vendor,1651876,vendor Houghton Mifflin Harcourt is the maker
+NWEA,HMH,classified,,NWEA acquired by HMH 2023
+Periodic Assessments,HMH,vendor,1651876,"HMH Periodic Assessments, vendor HMH"
+Lenel,Honeywell,classified,,LenelS2 acquired by Honeywell 2024
+Hootsuite,Hootsuite,classified,,"Hootsuite product, sold via resellers"
+Hootsuite Amplify,Hootsuite,classified,,Hootsuite Amplify sold via Compulink
+HP DesignJet Warranty,HP,classified,,DesignJet is HP product
+Polycom,HP,classified,,Poly acquired by HP 2022
+HubSpot,HubSpot,classified,,HubSpot product sold via Coreonyx
+HubSpot Marketing Hub,HubSpot,classified,,HubSpot product sold via Coreonyx
+HYCU,HYCU,classified,,"HYCU product, sold via reseller"
+Alfresco,Hyland,classified,,Alfresco acquired by Hyland 2020
+OnBase,Hyland,classified,,"OnBase is Hyland's product, sold via reseller"
+IANS,IANS,vendor,1643840,vendor IANS is the publisher
+IANS Research,IANS,vendor,1643840,vendor IANS is the publisher
+IAPP Training,IAPP,vendor,1903184,vendor IAPP is the provider
+IBM,IBM,vendor,1769213,vendor IBM listed among sellers
+IBM Cognos,IBM,vendor,1630468,Cognos is IBM; vendor IBM
+IBM FileNet,IBM,classified,,FileNet is IBM product; sold via RCI
+IBM Guardium,IBM,classified,,"Guardium is IBM, sold via resellers"
+IBM Maximo,IBM,classified,,"Maximo is IBM's product, sold via resellers"
+IBM SPSS,IBM,classified,,"SPSS is IBM's product, sold via resellers"
+Red Hat,IBM,classified,,"Red Hat (IBM subsidiary) product, sold via resellers; owned by IBM"
+Turbonomic,IBM,classified,,Turbonomic acquired by IBM 2021
+IDC,IDC,vendor,1869562,vendor International Data Corporation is the publisher
+IDC Advisory Services,IDC,vendor,1869562,vendor INTERNATIONAL DATA CORPORATION is the provider
+IDC Research,IDC,vendor,1869562,vendor INTERNATIONAL DATA CORPORATION is the provider
+Qualtrax,Ideagen,classified,,Qualtrax acquired by Ideagen
+Automated Identification System (AFIS),IDEMIA,vendor,1831075,vendor IDEMIA is the maker
+BioVault/AFIS,IDEMIA,vendor,1831075,"IDEMIA biometric/AFIS product, vendor IDEMIA"
+IDEMIA,IDEMIA,classified,,IDEMIA product sold via Routerati
+IDEMIA AFIS,IDEMIA,vendor,1831075,vendor IDEMIA is the maker
+Idemia Lifescan,IDEMIA,classified,,"LiveScan is IDEMIA's product, sold via reseller"
+Idemia Livescan,IDEMIA,classified,,Livescan is IDEMIA product
+MBIS,IDEMIA,vendor,1831075,"MBIS is IDEMIA's biometric system, vendor IDEMIA"
+IGEL,IGEL,classified,,"IGEL product, sold via reseller"
+ImageWork ClaimConnect,ImageWork Technologies,vendor,1630910,vendor IMAGEWORK TECHNOLOGIES is the maker
+Imagework Technologies,ImageWork Technologies,vendor,1630910,vendor Imagework Technologies is the maker
+CompassLearning,Imagine Learning,vendor,,CompassLearning merged into Edgenuity/Imagine Learning
+Edgenuity,Imagine Learning,vendor,1648462,Edgenuity rebranded Imagine Learning 2021
+Imagine Learning,Imagine Learning,vendor,,vendor Imagine Learning is the maker
+SMART TS XL,IN-COM Data Systems,classified,,SMART TS XL is IN-COM's product
+Info-Tech,Info-Tech Research Group,classified,,Info-Tech research sold via reseller
+Info-Tech Research Group,Info-Tech Research Group,vendor,1898787,vendor INFO-TECH RESEARCH GROUP is the provider
+Facts on File,Infobase,vendor,1644346,Facts On File is an Infobase imprint; vendor
+Infor,Infor,vendor,1629715,vendor Infor Public Sector is the maker
+Information Builders (WebFOCUS),Information Builders,vendor,1630021,vendor INFORMATION BUILDERS is the maker
+Innovee CJ Data Research Platform,Innovee Consulting,vendor,1889224,vendor INNOVEE CONSULTING built the platform
+INRIX,INRIX,vendor,1824507,vendor INRIX is the maker
+Logi Ad Hoc,insightsoftware,classified,,Logi Analytics acquired by insightsoftware
+Instaknow,Instaknow,vendor,1655252,vendor INSTAKNOW is the maker
+Integrated Health Resources (BHL),Integrated Health Resources,vendor,2008206,vendor Integrated Health Resources is the maker
+Intelex,Intelex,classified,,Intelex product sold via Insight
+IssueTrak,Issuetrak,classified,,Issuetrak product sold via resellers
+Itineris UMAX,Itineris,maker,1880612,curated maker Itineris NV
+ITRS Uptrends,ITRS,classified,,"Uptrends is an ITRS product, sold via SHI"
+Ivalua,Ivalua,maker,1845404,curated maker Ivalua
+Cherwell,Ivanti,classified,,Cherwell acquired by Ivanti 2021
+Cherwell Mobile App,Ivanti,classified,,Cherwell acquired by Ivanti 2021
+Ivanti,Ivanti,classified,,"Ivanti product, sold via reseller"
+Ivanti Neurons,Ivanti,classified,,"Ivanti product, sold via reseller"
+Ivanti Patch,Ivanti,classified,,Ivanti product sold via resellers
+Ivanti Patch & Remediation,Ivanti,classified,,Ivanti product sold via reseller
+Ivanti Security Controls,Ivanti,classified,,"Ivanti product, sold via Insight"
+IXL Learning,IXL Learning,vendor,1647441,vendor IXL LEARNING is the maker
+Jama,Jama Software,classified,,"Jama Connect is Jama Software's, sold via reseller"
+JAMF Cloud,Jamf,classified,,Jamf product sold via reseller
+IntelliJ IDEA,JetBrains,classified,,IntelliJ IDEA is JetBrains' product
+JFrog,JFrog,classified,,"JFrog product, sold via resellers"
+JFrog Enterprise,JFrog,classified,,"JFrog product, sold via reseller"
+Jigsaw Learning,Jigsaw Learning,vendor,1867461,vendor JIGSAW LEARNING is the maker
+Jotform,Jotform,classified,,Jotform product sold via K Systems
+Jumprope,Jumprope,vendor,1828544,vendor Jumprope is the maker
+Jupiter Ed,Jupiter Ed,vendor,1846480,vendor JUPITER ED is the maker
+Juvare EMResource,Juvare,classified,,EMResource is Juvare's product
+K12 Classroom,K12 Classroom,vendor,,vendor K12 Classroom is the maker
+DYNAC SCADA,Kapsch TrafficCom,vendor,1886786,vendor KAPSCH TRAFFICCOM makes DYNAC
+Keefe Commissary Software,Keefe Group,vendor,1656855,vendor KEEFE GROUP is the maker
+Kendall Hunt Digital Products,Kendall Hunt,vendor,1647626,vendor KENDALL HUNT PUBLISHING is the maker
+Keysight IXIA NVS,Keysight,classified,,Ixia is Keysight product
+Keysight Network Visibility Security,Keysight,classified,,"Keysight product, sold via reseller"
+Kiddom,Kiddom,vendor,1878288,vendor Kiddom is the maker
+Kids Discover,Kids Discover,vendor,1908482,vendor Kids Discover is the publisher
+PREK12 Plaza,Kids Fun Plaza,vendor,,PREK12 Plaza made by vendor Kids Fun Plaza
+Accellion,Kiteworks,classified,,Accellion rebranded as Kiteworks
+Accellion Kiteworks,Kiteworks,classified,,Accellion rebranded as Kiteworks
+Kiteworks,Kiteworks,classified,,Kiteworks product sold via resellers
+Klett World Languages Software,Klett World Languages,vendor,1993667,vendor KLETT WORLD LANGUAGES is the maker
+KnowBe4,KnowBe4,classified,,"KnowBe4 product, sold via resellers"
+Komprise,Komprise,classified,,Komprise product sold via SHI
+Konica Paragon Suite,Konica Minolta,vendor,1632829,vendor Konica Minolta is the maker
+Kurzweil Education Software,Kurzweil Education,vendor,,vendor Kurzweil Education is the maker
+LabVantage LIMS,LabVantage,vendor,1672115,vendor LabVantage Solutions is the maker
+Lansweeper,Lansweeper,classified,,Lansweeper product sold via reseller
+LeadsOnline,LeadsOnline,vendor,1643622,vendor LEADSONLINE is the maker
+LearnerPal,LearnerPal,vendor,1654730,vendor LearnerPal is the maker
+Learning Ally,Learning Ally,vendor,1646575,vendor Learning Ally is the provider
+Learning Tree,Learning Tree,vendor,1632425,vendor LEARNING TREE is the provider
+Learning Tree Advantage+,Learning Tree,vendor,1632425,vendor Learning Tree is the provider
+Learning Tree AdvantagePlus,Learning Tree,vendor,1632425,vendor LEARNING TREE is the provider
+Learning Tree International,Learning Tree,vendor,1632425,vendor Learning Tree is the provider
+Learning Tree Training,Learning Tree,vendor,1632425,vendor Learning Tree is the provider
+Learning.com,Learning.com,vendor,,vendor Learning.com is the maker
+Learning Times,LearningTimes,vendor,1641634,vendor LearningTimes is the maker
+LEGO Educational Software,LEGO,classified,,LEGO Education product; Pitsco is distributor
+Intranet Quorum,Leidos,vendor,1636706,Intranet Quorum is Leidos product; vendor LEIDOS
+Intranet Quorum (IQ),Leidos,vendor,1636706,"Intranet Quorum is Leidos's product, vendor Leidos"
+IQ Software,Leidos,vendor,1636706,"IQ is Leidos's product, vendor Leidos"
+Leonardo License Plate Readers,Leonardo,vendor,1827394,vendor Leonardo makes ELSAG plate readers
+AlienVault,LevelBlue,classified,,"AlienVault became AT&T Cybersecurity, now LevelBlue"
+Lexbe,Lexbe,vendor,1904391,vendor Lexbe is the maker
+Lexia Learning,Lexia,vendor,1646376,vendor Lexia Learning is the maker
+Cordico Wellness Smartphone Application,Lexipol,vendor,1900754,Cordico acquired by vendor Lexipol
+Lexipol,Lexipol,vendor,1900754,vendor LEXIPOL is the maker
+LexisNexis,LexisNexis,maker,1647609,curated maker RELX
+Matthew Bender,LexisNexis,vendor,1632731,Matthew Bender is a LexisNexis imprint
+Liferay,Liferay,classified,,"Liferay product, sold via Compulink"
+Lightcast Developer,Lightcast,vendor,1844759,Economic Modeling LLC (Emsi) is Lightcast
+Litify,Litify,vendor,1965817,vendor Litify is the maker
+Littera Education,Littera Education,vendor,1958800,vendor Littera Education is the maker
+LMS365,LMS365,classified,,"LMS365 product, sold via Compulink"
+Lookout,Lookout,classified,,"Lookout product, sold via SHI"
+LRS,LRS,vendor,1632028,"vendor LEVI, RAY & SHOUP is the maker"
+LRS PageCenter,LRS,vendor,1632028,"PageCenter made by vendor Levi, Ray & Shoup"
+PageCenter,LRS,vendor,1632028,"vendor LEVI, RAY & SHOUP makes PageCenter"
+GrayKey,Magnet Forensics,classified,,Grayshift merged into Magnet Forensics 2023
+Manage Engine ADManager Plus,ManageEngine,classified,,ManageEngine (Zoho) product
+ManageEngine AD360,ManageEngine,classified,,"ManageEngine (Zoho) product, sold via reseller"
+ManageEngine AD360 and Audit Plus,ManageEngine,classified,,ManageEngine (Zoho) products
+ManageEngine ServiceDesk,ManageEngine,classified,,"ManageEngine (Zoho) product, sold via Dell"
+Mappedin,Mappedin,classified,,Mappedin product sold via reseller
+Mastery Coding,Mastery Coding,vendor,1962245,vendor Mastery Coding is the maker
+Achieve3000,McGraw Hill,vendor,,Achieve3000 acquired by McGraw Hill 2022
+McGraw Hill Educational Software,McGraw Hill,vendor,1653502,vendor McGraw Hill is the maker
+Medallia,Medallia,vendor,1862464,vendor Medallia is the maker
+MEG Software,MEG,vendor,1892556,vendor MEG LLC is the maker
+Meltwater,Meltwater,classified,,Meltwater product sold via reseller
+Meridian Learning Management System,Meridian Knowledge Solutions,vendor,1870268,vendor MERIDIAN KNOWLEDGE SOLUTIONS is the maker
+Meridian LMS,Meridian Knowledge Solutions,vendor,1870268,vendor Meridian makes Meridian LMS
+MeteoViva Climate,MeteoViva,classified,,"MeteoViva Climate is MeteoViva's, via reseller"
+LSI-R/LSI:RV/YLS,MHS,vendor,1648180,LSI-R published by vendor Multi-Health Systems
+LinkedIn,Microsoft,classified,,vendor LINKEDIN is the maker; owned by Microsoft
+LinkedIn Learning,Microsoft,vendor,1651325,vendor LinkedIn is a Microsoft subsidiary
+LinkedIn Recruiter,Microsoft,classified,,"LinkedIn owned by Microsoft, sold via Carahsoft"
+Microsoft,Microsoft,maker,1632138,curated maker Microsoft Corporation
+Microsoft Office,Microsoft,classified,,Microsoft Office sold via SHI
+Microsoft Office 365,Microsoft,classified,,Office 365 is Microsoft product
+Microsoft Office Professional Plus,Microsoft,classified,,Microsoft Office sold via SHI
+Microsoft Premier Service,Microsoft,classified,,Microsoft service sold via reseller
+Microsoft Project,Microsoft,classified,,Microsoft Project is Microsoft product
+Mindbreeze,Mindbreeze,vendor,1961690,vendor Mindbreeze is the maker
+MindPlay Education,MindPlay,vendor,1903029,vendor MindPlay Education is the maker
+Docker EE,Mirantis,classified,,Docker Enterprise acquired by Mirantis 2019
+Mitchell International,Mitchell,vendor,1693400,vendor Mitchell International is the maker
+Mitel PBX,Mitel,vendor,1916021,vendor MITEL is the maker
+Law Manager,Mitratech,vendor,1647597,Law Manager acquired by vendor Mitratech
+Mitratech TeamConnect,Mitratech,classified,,"TeamConnect is Mitratech's product, sold via reseller"
+Modern Requirements 4DevOps,Modern Requirements,classified,,"Modern Requirements product, sold via reseller"
+Monday.com,monday.com,vendor,,vendor MONDAYCOM LTD is the maker
+MongoDB,MongoDB,classified,,"MongoDB product, sold via resellers"
+Monnit,Monnit,vendor,1877217,vendor MONNIT is the maker
+Monnit Cellular and Gateways,Monnit,vendor,1877217,vendor Monnit is the maker
+Monnit Cellular Gateways,Monnit,vendor,1877217,vendor MONNIT is the maker
+Vigilant Solutions,Motorola Solutions,classified,,Vigilant Solutions acquired by Motorola Solutions 2019
+Vigilant Solutions LEARN,Motorola Solutions,classified,,Vigilant Solutions owned by Motorola Solutions
+Vigilant Solutions LPR/LEARN,Motorola Solutions,vendor,1654733,"vendor Vigilant Solutions, owned by Motorola since 2019"
+Mouse Educational Software,Mouse,vendor,1632615,vendor Mouse Inc is the maker
+MRI Software,MRI Software,vendor,1826795,vendor MRI Software is the maker
+MyComply,MyComply,vendor,1915884,vendor MyComply is the maker
+Myers Broadcast Traffic,Myers Information Systems,vendor,1756223,vendor MYERS INFORMATION SYSTEMS is the maker
+Myers Information Systems,Myers Information Systems,vendor,1756223,vendor Myers Information Systems is the maker
+Myers Pro Track,Myers Information Systems,vendor,1756223,vendor MYERS INFORMATION SYSTEMS is the maker
+N2Y,n2y,vendor,1861860,vendor N2Y is the maker
+Unique Learning System,n2y,vendor,1861860,vendor n2y makes Unique Learning System
+NAVVIA,Navvia,vendor,1865174,vendor CONSULTING-PORTAL is Navvia maker
+NCFTA Membership,NCFTA,vendor,2011762,vendor NCFTA is the membership provider
+Nerdio,Nerdio,classified,,"Nerdio product, sold via resellers"
+Nerdio Manager,Nerdio,classified,,Nerdio product sold via CPI
+Nerdio Manager for Enterprise,Nerdio,classified,,Nerdio Manager is Nerdio's product
+NetApp,NetApp,classified,,"NetApp product, sold via reseller"
+NetBox,NetBox Labs,classified,,NetBox maintained by NetBox Labs
+NetBrain,NetBrain,classified,,"NetBrain product, sold via resellers"
+Netscout,NetScout,classified,,"NetScout product, sold via reseller"
+NetScout MasterCare,NetScout,classified,,"NetScout product, sold via reseller"
+New Classrooms Teach to One,New Classrooms,vendor,1652065,vendor NEW CLASSROOMS is the maker
+Autism Curriculum Encyclopedia,New England Center for Children,vendor,1649146,vendor NECC publishes the ACE curriculum
+NTC Video Licensing,New Teacher Center,vendor,1648224,vendor New Teacher Center is the provider
+New York Law Institute Subscription,New York Law Institute,vendor,1689231,vendor New York Law Institute is the provider
+News Literacy Project,News Literacy Project,vendor,1861365,vendor News Literacy Project is the provider
+Newsbank,NewsBank,vendor,1659252,vendor NEWSBANK is the maker
+Newsela,Newsela,vendor,1869407,vendor NEWSELA is the maker
+NFPA Online Access,NFPA,vendor,1660581,vendor NFPA is the publisher
+NFPA Subscription,NFPA,vendor,1660581,vendor NATIONAL FIRE PROTECTION ASSOCIATION is the publisher
+NICE,NICE,maker,1654864,curated maker NICE Ltd.
+Nintex,Nintex,classified,,"Nintex product, sold via resellers"
+Nintex Workflow,Nintex,classified,,"Nintex product, sold via reseller"
+NoRedInk,NoRedInk,vendor,1873584,vendor NOREDINK is the maker
+Noregon Diagnostic Software,Noregon,vendor,1992932,vendor NOREGON SYSTEMS is the maker
+GoDiagram,Northwoods Software,classified,,GoDiagram made by Northwoods Software
+NPR,NPR,vendor,,vendor NATIONAL PUBLIC RADIO is the publisher
+Acropolis (AOS) Pro,Nutanix,classified,,Acropolis (AOS) is Nutanix's product
+Nutrient,Nutrient,classified,,"Nutrient (formerly PSPDFKit) product, sold via reseller"
+PSPDFKit,Nutrient,classified,,PSPDFKit rebranded Nutrient 2024
+NXLog,NXLog,classified,,"NXLog product, sold via resellers"
+iNPUT-ACE,Occam Video Solutions,vendor,1881579,iNPUT-ACE made by vendor Occam Video Solutions
+Intergraph CAD,Octave,maker,,curated maker Octave
+OfficeSpace,OfficeSpace Software,vendor,1779790,vendor OFFICESPACE SOFTWARE is the maker
+OfficeSpace Software,OfficeSpace Software,vendor,1779790,vendor OfficeSpace Software is the maker
+Omnissa,Omnissa,classified,,Omnissa product sold via reseller
+Omnissa Workspace ONE,Omnissa,classified,,"Workspace ONE is Omnissa's, sold via Kambrian"
+VMware Dynamic Environment Manager,Omnissa,classified,,VMware EUC incl. DEM became Omnissa 2024
+ALM/QC,OpenText,classified,,"ALM/Quality Center via Micro Focus, now OpenText"
+Attachmate,OpenText,classified,,"Attachmate via Micro Focus, now OpenText"
+Attachmate Reflection,OpenText,classified,,"Attachmate Reflection via Micro Focus, now OpenText"
+HP QC/QTP,OpenText,classified,,"HP QC/QTP went to Micro Focus, now OpenText"
+HP Software,OpenText,classified,,"HP Software went HPE, Micro Focus, OpenText"
+HPE Quality Center / LoadRunner,OpenText,classified,,"HPE software went to Micro Focus, now OpenText"
+HPE QualityCenter,OpenText,classified,,"Quality Center via Micro Focus, now OpenText"
+LoadRunner,OpenText,classified,,LoadRunner: Micro Focus acquired by OpenText 2023
+Micro Focus,OpenText,classified,,Micro Focus acquired by OpenText 2023
+Micro Focus ALM,OpenText,classified,,"Micro Focus ALM, OpenText since 2023"
+Micro Focus LoadRunner,OpenText,classified,,"LoadRunner, Micro Focus now OpenText"
+Micro Focus Reflections,OpenText,classified,,Micro Focus acquired by OpenText 2023
+Open Text Content Suite,OpenText,classified,,"OpenText product, sold via resellers"
+OpenText,OpenText,vendor,1824378,vendor OPEN TEXT is the maker
+OpenText ECM,OpenText,classified,,"OpenText ECM, sold via Stellar Services"
+OpenText eDOCS,OpenText,classified,,"eDOCS is OpenText's product, sold via reseller"
+OpenText Exstream,OpenText,classified,,Exstream is OpenText product
+Reflections Desktop,OpenText,classified,,"Reflection Desktop via Micro Focus, now OpenText"
+RightFax,OpenText,classified,,RightFax is an OpenText product
+TeamSite,OpenText,classified,,TeamSite is OpenText (via Micro Focus)
+MetaDefender Core,OPSWAT,classified,,MetaDefender is OPSWAT product
+Opswat MetaDefender,OPSWAT,classified,,MetaDefender is OPSWAT's product
+CRM on Demand,Oracle,classified,,"CRM On Demand is Oracle's, sold via Mythics"
+Oracle,Oracle,classified,,Oracle product sold via Mythics and DLT
+Oracle CRM,Oracle,classified,,"Oracle product, sold via Mythics"
+GeoServer,OSGeo,classified,,GeoServer is an OSGeo open-source project
+Outdoorlink,OutdoorLink,vendor,1879555,vendor OutdoorLink is the maker
+Sora,OverDrive,vendor,1796638,"Sora is OverDrive's app, vendor OverDrive"
+ClaimsVISION,P&C Insurance Systems,vendor,1649407,vendor P&C Insurance Systems makes ClaimsVISION
+Paessler PRTG Network Monitor,Paessler,classified,,PRTG is Paessler's product
+PRTG,Paessler,classified,,PRTG is Paessler product
+Page Vault,Page Vault,vendor,1911303,vendor PAGE VAULT is the maker
+Palo Alto,Palo Alto Networks,classified,,"Palo Alto Networks product, sold via reseller"
+Palo Alto Firewall,Palo Alto Networks,classified,,"Palo Alto Networks product, sold via reseller"
+Palo Alto Network,Palo Alto Networks,classified,,"Palo Alto Networks product, sold via reseller"
+Panorama Education,Panorama Education,vendor,1654818,vendor PANORAMA EDUCATION is the maker
+Pantheon,Pantheon,vendor,1892850,vendor Pantheon Systems is the maker
+ParentSquare,ParentSquare,vendor,2018300,vendor PARENTSQUARE is the maker
+Patch My PC Enterprise Plus,Patch My PC,classified,,Patch My PC product sold via reseller
+PatchMyPC,Patch My PC,classified,,"PatchMyPC product, sold via K Systems"
+Paymentus,Paymentus,vendor,1656976,vendor Paymentus is the maker
+PayPal,PayPal,vendor,1758703,vendor PAYPAL is the maker
+PDQ,PDQ,vendor,,vendor PDQ INTERMEDIATE is the maker
+PDQ Connect,PDQ,classified,,PDQ Connect is PDQ product; sold via resellers
+PDQ Deploy and Inventory,PDQ,vendor,,vendor PDQ is the maker
+PDQ Inventory,PDQ,vendor,,vendor PDQ INTERMEDIATE is the maker
+Certiport,Pearson,vendor,1679767,Certiport is owned by vendor Pearson
+GED Plus,Pearson,vendor,1679767,vendor NCS PEARSON publishes GED materials
+NCS Pearson software and digital content,Pearson,vendor,1679767,vendor NCS Pearson is the maker
+Pearson Assessment,Pearson,vendor,1679767,vendor NCS Pearson is the maker
+Pearson Education,Pearson,vendor,1746551,vendor Pearson Education is the maker
+Pearson Education Platform,Pearson,vendor,1679767,vendor NCS Pearson is the maker
+PeerPlace,PeerPlace,vendor,1652064,vendor PEERPLACE NETWORKS is the maker
+ITIL 4 Foundation,PeopleCert,classified,,ITIL owned by PeopleCert; Deltamine is trainer
+Puppet Enterprise,Perforce,classified,,Puppet acquired by Perforce 2022
+Libris by PhotoShelter,PhotoShelter,vendor,1829724,vendor PhotoShelter is the maker
+PhotoShelter,PhotoShelter,vendor,1829724,vendor PhotoShelter is the maker
+Send Suite Tracking,Pitney Bowes,vendor,1635385,vendor PITNEY BOWES is the maker
+Pitsco Education software,Pitsco,vendor,1964839,vendor Pitsco Education is the maker
+PKWARE,PKWARE,vendor,1642837,vendor PKWARE is the maker
+Placer Labs,Placer.ai,vendor,1993312,vendor Placer Labs is Placer.ai
+Planview,Planview,classified,,"Planview product, sold via reseller"
+Planview PPM Pro,Planview,classified,,Planview product sold via reseller
+Pluralsight,Pluralsight,classified,,"Pluralsight product, sold via resellers"
+OM Plus,Plus Technologies,vendor,1798284,vendor PLUS TECHNOLOGIES makes OM Plus
+Politico,Politico,vendor,1832523,vendor Politico is the publisher
+Politico Pro,Politico,vendor,1832523,vendor POLITICO is the publisher
+LIMS,Porter Lee,vendor,1642479,vendor Porter Lee makes BEAST LIMS
+LIMS BEAST,Porter Lee,vendor,1642479,LIMS BEAST made by vendor Porter Lee
+Posit Connect and Workbench,Posit,classified,,Connect and Workbench are Posit's products
+RStudio,Posit,classified,,RStudio renamed Posit 2022
+Shiny Server Pro,Posit,classified,,Shiny Server Pro is Posit (RStudio) product
+Postman,Postman,classified,,Postman product sold via SHI
+Kinvolved,PowerSchool,classified,,Kinvolved acquired by PowerSchool 2021
+PowerSchool,PowerSchool,vendor,1656671,vendor PowerSchool is the maker
+PowerSchool TIENET,PowerSchool,vendor,1656671,vendor PowerSchool makes TIENET
+PLI Membership,Practising Law Institute,vendor,1646837,vendor PRACTISING LAW INSTITUTE is the provider
+PLI Privileged Membership,Practising Law Institute,vendor,1646837,vendor PRACTISING LAW INSTITUTE is the provider
+Practising Law Institute,Practising Law Institute,vendor,1646837,vendor PRACTISING LAW INSTITUTE is the provider
+Practising Law Institute Membership,Practising Law Institute,vendor,1646837,vendor Practising Law Institute is the provider
+Pitney Bowes Spectrum OnDemand,Precisely,classified,,Pitney Bowes software now Precisely
+Precisely,Precisely,vendor,1682551,vendor Precisely is the maker
+Precisely Print to Mail,Precisely,classified,,Precisely product sold via iTegix
+Trillium,Precisely,classified,,Trillium is Precisely's data-quality product
+Trillium 365,Precisely,vendor,1640293,Pitney Bowes Software became Precisely; makes Trillium
+Trillium Software,Precisely,vendor,1682551,"Trillium owned by Precisely, a listed vendor"
+Press4Kids,Press4Kids,vendor,1943760,vendor PRESS4KIDS is the maker
+PC Law/Time Matters,ProfitSolv,classified,,PCLaw/Time Matters sold by LexisNexis to ProfitSolv
+Progress DevCraft,Progress,classified,,DevCraft is Progress Software's product
+ShareFile,Progress,classified,,ShareFile acquired by Progress 2024
+WhatsUp Gold,Progress,classified,,WhatsUp Gold is Progress product
+Promise Pay,Promise,vendor,1967704,vendor Promise Network is the maker
+Proofpoint,Proofpoint,classified,,Proofpoint product sold via resellers
+PRX,PRX,vendor,1887766,vendor PRX is the provider
+PSI Services,PSI,vendor,1649324,vendor PSI Services is the provider
+Pure Storage,Pure Storage,classified,,"Pure Storage product, sold via SHI"
+Q-Matic,Qmatic,vendor,1637107,vendor Q-Matic is the maker
+Qualtrics,Qualtrics,vendor,1862963,vendor Qualtrics is the maker
+QuaverEd,QuaverEd,vendor,1893028,vendor QuaverEd is the maker
+CA Erwin Data Modeler,Quest Software,classified,,erwin acquired by Quest Software 2021
+Dell Quest,Quest Software,classified,,Quest sold by Dell 2016; Dell resells
+Erwin and Toad,Quest Software,classified,,erwin and Toad are Quest products
+Erwin Data Modeler,Quest Software,classified,,erwin Data Modeler is Quest's product
+Quest,Quest Software,classified,,Quest Spotlight is Quest Software; Dell resells
+Quest Recovery Manager,Quest Software,classified,,"Recovery Manager is Quest's product, sold via Insight"
+Quest Recovery Manager for Active Directory,Quest Software,classified,,Recovery Manager is Quest product; sold via Dell
+Quest Software,Quest Software,classified,,"Quest Software product, no vendor listed"
+Toad,Quest Software,classified,,Toad is Quest Software product
+Toad for Oracle,Quest Software,classified,,Toad is Quest Software product
+Quickbase,Quickbase,vendor,1910044,vendor QUICKBASE is the maker
+Alteon Load Balancer,Radware,classified,,"Alteon is Radware's product, sold via Synnex"
+Rally Education,Rally Education,vendor,1647983,vendor Rally Education is the maker
+Rally Educational Software,Rally Education,vendor,1647983,vendor RALLY EDUCATION is the maker
+RANE Network,RANE,vendor,1852539,vendor RANE NETWORK is the provider
+Reach,Reach Progress,vendor,1963141,vendor REACH PROGRESS is the maker
+Reach Progress,Reach Progress,vendor,1963141,vendor Reach Progress is the maker
+Reading Plus,Reading Plus,vendor,1646607,vendor READING PLUS is the maker
+Redgate,Redgate,classified,,"Redgate product, sold via reseller"
+Redgate SQL,Redgate,classified,,"Redgate SQL tools, sold via reseller"
+RedGate SQLToolbelt,Redgate,classified,,SQL Toolbelt is Redgate product
+SQL Monitor,Redgate,classified,,SQL Monitor is a Redgate product
+Redis,Redis,classified,,Redis product sold via reseller
+Rekor,Rekor,classified,,"Rekor product, sold via reseller"
+Rekor Scout,Rekor,classified,,Rekor Scout is Rekor Systems' product
+Remind,Remind,vendor,1878267,vendor Remind101 is the maker
+Renaissance Learning,Renaissance Learning,vendor,1643991,vendor RENAISSANCE LEARNING is the maker
+Resco Mobile CRM,Resco,classified,,Resco Mobile CRM sold via K Systems
+PSYCKES,Research Foundation for Mental Hygiene,vendor,1638576,PSYCKES built by vendor RFMH for NYS OMH
+Response Alert,Response Alert,vendor,1864876,vendor RESPONSE ALERT is the maker
+Rethink,Rethink,vendor,1650836,vendor Rethink Autism is the maker
+Logikcull,Reveal,vendor,1656452,Logikcull acquired by Reveal 2023
+ReversingLabs Spectra Assure,ReversingLabs,classified,,ReversingLabs product sold via SHI
+Revolution K12,Revolution Prep,vendor,,vendor Revolution Prep is the maker
+Rhapsody Integration Engine,Rhapsody,classified,,Rhapsody Health makes the integration engine
+Ricoh Process Director,Ricoh,vendor,1630395,vendor RICOH USA is the maker
+RingCentral,RingCentral,classified,,RingCentral product sold via reseller
+Riverbed-Aternity,Riverbed,classified,,Aternity is a Riverbed product
+Riverside Assessments,Riverside Insights,vendor,1904628,vendor RIVERSIDE ASSESSMENTS is the maker
+Rocket Software,Rocket Software,vendor,1636612,vendor Rocket Software is the maker
+Rocket Terminal,Rocket Software,classified,,Rocket Terminal is Rocket Software product
+Rosen Publishing Educational Software,Rosen Publishing,vendor,1646701,vendor Rosen Publishing is the maker
+Rosen Publishing Software,Rosen Publishing,vendor,1646701,vendor ROSEN PUBLISHING is the maker
+Rosetta Stone,Rosetta Stone,vendor,,vendor Rosetta Stone is the maker
+RouteSmart,RouteSmart,vendor,1623766,vendor RouteSmart Technologies is the maker
+SUDAAN,RTI International,classified,,SUDAAN is RTI International's software
+SCORM Cloud,Rustici Software,classified,,SCORM Cloud is Rustici Software product
+Trados,RWS,classified,,"Trados is RWS's product, sold via reseller"
+RXNT,RXNT,vendor,1763264,vendor RXNT is the maker
+IHS Global Chlor-Alkali,S&P Global,vendor,1691517,IHS Global is S&P Global since 2022
+IHS Markit,S&P Global,vendor,1691517,IHS Markit merged into S&P Global 2022
+S&P Global Market Intelligence,S&P Global,vendor,1870615,vendor S&P GLOBAL MARKET INTELLIGENCE is the provider
+S-Docs,S-Docs,classified,,S-Docs product sold via resellers
+William H Sadlier,Sadlier,vendor,1647023,vendor WILLIAM H SADLIER is the maker
+FME,Safe Software,classified,,"FME is Safe Software's product, sold via resellers"
+FME Server/Desktop,Safe Software,classified,,"FME is Safe Software's product, sold via reseller"
+Sage 300 CRE,Sage,classified,,Sage 300 CRE is Sage product
+Sage Software,Sage,classified,,"Sage software, sold via reseller"
+Tissue-Tek SmartWrite Software,Sakura Finetek,classified,,Tissue-Tek is Sakura Finetek brand
+Informatica,Salesforce,classified,,Informatica acquired by Salesforce 2025
+Salesforce,Salesforce,maker,1817190,curated maker Salesforce
+Slack,Salesforce,classified,,Slack owned by Salesforce
+Tableau,Salesforce,classified,,"Tableau is Salesforce, sold via resellers"
+Salient Corporation,Salient,vendor,1723324,vendor Salient Corporation is the maker
+SAM Labs,SAM Labs,vendor,1992469,vendor SAM Labs is the maker
+Sanborn Maps,Sanborn,vendor,1642880,vendor Sanborn Map Company is the maker
+SANS Training,SANS Institute,vendor,1704714,ESCAL Institute is SANS legal entity
+SANS/GIAC,SANS Institute,classified,,SANS/GIAC run by SANS Institute
+SANSIO EPCR,Sansio,vendor,1971194,vendor Sansio is the maker
+SAP,SAP,classified,,SAP product sold via SHI and others
+Sarder Learning,Sarder,vendor,1910972,vendor SARDER is the maker
+SAS,SAS,vendor,1636724,vendor SAS Institute is the maker
+Savvas Learning,Savvas,vendor,1913316,vendor Savvas Learning is the maker
+Scantron,Scantron,vendor,,vendor Scantron is the maker
+ArcFM,Schneider Electric,vendor,1633761,vendor Schneider Electric makes ArcFM
+EcoStruxure IT Expert,Schneider Electric,classified,,EcoStruxure is Schneider Electric's product
+Schneider DCIM,Schneider Electric,classified,,DCIM software is Schneider Electric's
+Scholastic Educational Software,Scholastic,vendor,1636605,vendor SCHOLASTIC is the maker
+Scholastic Inc. Software and Media Program,Scholastic,vendor,1636605,vendor SCHOLASTIC is the maker
+SchoolBinder,SchoolBinder,vendor,1873462,vendor SCHOOLBINDER is the maker
+Securelogix ETM,SecureLogix,classified,,"ETM is SecureLogix's product, sold via Immix"
+Security Scorecard,SecurityScorecard,classified,,SecurityScorecard product sold via reseller
+Securus Premium Content,Securus Technologies,classified,,Securus premium content; no vendor listed
+Seesaw,Seesaw,vendor,1867298,vendor Seesaw Learning is the maker
+Semperis,Semperis,classified,,"Semperis product, sold via reseller"
+Semperis Active Directory Recovery,Semperis,classified,,"Semperis product, sold via reseller"
+ShadowDragon,ShadowDragon,classified,,ShadowDragon product sold via reseller
+Sharegate,ShareGate,classified,,ShareGate product sold via resellers
+Sharpen Technologies,Sharpen Technologies,vendor,2042698,vendor SHARPEN TECHNOLOGIES is the maker
+Shmoop,Shmoop,vendor,,vendor SHMOOP UNIVERSITY is the maker
+Shopify Plus,Shopify,classified,,"Shopify Plus, sold via Compulink"
+Pond5,Shutterstock,vendor,1879972,Pond5 acquired by Shutterstock 2022
+FAST-PASS System,SISCO,vendor,1647574,vendor SISCO is the maker
+SITE Intelligence Database,SITE Intelligence Group,classified,,"SITE database from SITE Intelligence Group, via reseller"
+SiteCompli,SiteCompli,classified,,SiteCompli product sold via Carahsoft
+Skedulo,Skedulo,classified,,"Skedulo product, sold via resellers"
+CBT NETG,Skillsoft,classified,,NETG courseware absorbed into Skillsoft
+Skillsoft,Skillsoft,vendor,1739629,vendor SKILLSOFT is the maker
+SKM Systems Analysis Software,SKM Systems Analysis,classified,,"SKM Systems Analysis power software, via reseller"
+Alertsite,SmartBear,classified,,AlertSite is SmartBear product
+AlertSite UXM,SmartBear,classified,,AlertSite is a SmartBear product
+Smartling,Smartling,vendor,1895991,vendor SMARTLING is the maker
+SmartSheet,Smartsheet,vendor,1844381,vendor Smartsheet is the maker
+Smiths Detection Training,Smiths Detection,vendor,1629573,vendor Smiths Detection is the maker
+SnapLogic,SnapLogic,classified,,"SnapLogic product, sold via SHI"
+Social Studies School Service Software,Social Studies School Service,vendor,1647570,vendor SOCIAL STUDIES SCHOOL SERVICE is the publisher
+SoftGenetics,SoftGenetics,vendor,1862764,vendor SoftGenetics is the maker
+Software AG,Software AG,vendor,1642276,vendor Software AG is the maker
+JCLPlus / $AVRS,Software Engineering of America,classified,,JCLPlus and $AVRS are SEA products
+SEA JCLPLUS / $AVRS,Software Engineering of America,classified,,JCLPlus and $AVRS are SEA products
+Solar Data Systems,Solar Data Systems,vendor,1995229,vendor Solar Data Systems is the maker
+Dameware,SolarWinds,classified,,"DameWare is SolarWinds' product, sold via reseller"
+DameWare Remote Support,SolarWinds,classified,,DameWare is SolarWinds product
+SolarWinds,SolarWinds,classified,,"SolarWinds product, sold via resellers"
+SolarWinds DameWare,SolarWinds,classified,,"DameWare is SolarWinds' product, sold via resellers"
+Solved Consultancy software,Solved Consultancy,vendor,1909348,vendor SOLVED CONSULTANCY is the maker
+SonarQube,SonarSource,classified,,SonarQube is SonarSource's product
+Sonatype IQ Server,Sonatype,classified,,Sonatype product sold via reseller
+Sound Reading Software,Sound Reading Solutions,vendor,1642760,vendor Sound Reading Solutions is the maker
+Sound Reading Solutions,Sound Reading Solutions,vendor,1642760,vendor SOUND READING SOLUTIONS is the maker
+Casebuilder,SoundThinking,maker,1654198,curated maker SoundThinking
+SoundThinking (ShotSpotter),SoundThinking,maker,1654198,"curated maker SoundThinking, Inc."
+Spectrio,Spectrio,classified,,"Spectrio product, sold via Compulink"
+Spirion,Spirion,classified,,"Spirion product, sold via reseller"
+STARLIMS,STARLIMS,vendor,1644962,vendor Starlims Corporation is the maker
+AlsoEnergy,Stem,classified,,AlsoEnergy acquired by Stem 2022
+Fuel Education,Stride,vendor,1654500,Fuel Education is Stride (K12) curriculum unit
+DBLR,STRmix,classified,,DBLR made by STRmix team; NicheVision resells
+STRmix,STRmix,classified,,STRmix made by STRmix Ltd/ESR; NicheVision resells
+Algebra Nation,Study Edge,vendor,,Algebra Nation built by vendor Study Edge
+Subject7,Subject7,classified,,Subject7 product sold via resellers
+Summer,Summer,maker,2024688,"curated maker Summer, PBC"
+Sunburst Digital,Sunburst Digital,vendor,,vendor Sunburst Digital is the maker
+Sunburst Digital Math Curriculum,Sunburst Digital,vendor,,vendor Sunburst Digital is the maker
+SurveyMonkey,SurveyMonkey,vendor,1755809,vendor SURVEYMONKEY is the maker
+Rancher,SUSE,classified,,Rancher acquired by SUSE 2020
+SUSE,SUSE,classified,,SUSE Linux is SUSE product
+Swank Motion Pictures,Swank Motion Pictures,vendor,1638754,vendor SWANK MOTION PICTURES is the provider
+Nutritionix,Syndigo,vendor,1839026,Nutritionix acquired by Syndigo
+Ansys,Synopsys,classified,,Ansys acquired by Synopsys 2025
+Sysdig,Sysdig,classified,,Sysdig product sold via Mola Group
+TalkingPoints,TalkingPoints,vendor,1884912,vendor TALKINGPOINTS is the maker
+Talkspace,Talkspace,maker,2001265,curated maker Talkspace
+Teacher Created Materials,Teacher Created Materials,vendor,,vendor Teacher Created Materials is the publisher
+The Teaching Channel,Teaching Channel,vendor,,vendor THE TEACHING CHANNEL is the maker
+Teaching Strategies,Teaching Strategies,vendor,1647525,vendor Teaching Strategies is the maker
+TeamViewer,TeamViewer,classified,,"TeamViewer product, sold via resellers"
+Tech4learning,Tech4Learning,vendor,,vendor Tech4Learning is the maker
+Tenable,Tenable,classified,,Tenable product sold via QED
+Texthelp,Texthelp,vendor,1717040,vendor TEXTHELP is the maker
+Vormetric,Thales,classified,,Vormetric acquired by Thales 2016
+Trudefender,Thermo Fisher Scientific,vendor,1646132,TruDefender is Thermo Scientific; vendor THERMO
+VIEWPOINT & M-ARIS,Thermo Fisher Scientific,vendor,1629297,Thermo Eberline is a Thermo Fisher radiation-monitoring unit
+Think Through Math,Think Through Learning,vendor,,vendor THINK THROUGH LEARNING is the maker
+ThinkCerca,ThinkCERCA,vendor,1852237,vendor ThinkCERCA is the maker
+CLEAR,Thomson Reuters,vendor,1641162,CLEAR is Thomson Reuters; vendor West is TR
+Westlaw,Thomson Reuters,vendor,1641162,West Publishing is Thomson Reuters' Westlaw unit
+TIBCO Jaspersoft,TIBCO,classified,,Jaspersoft is TIBCO product; sold via reseller
+Time Clock Plus,TimeClock Plus,classified,,TimeClock Plus product sold via reseller
+Tobii Dynavox,Tobii Dynavox,vendor,1644555,vendor Tobii Dynavox is the maker
+Tone Software,Tone Software,vendor,1981466,vendor Tone Software is the maker
+Torah Educational Software,Torah Educational Software,vendor,,vendor TORAH EDUCATIONAL SOFTWARE is the maker
+BrainBox AI,Trane Technologies,classified,,BrainBox AI acquired by Trane 2024
+GlobalLink,TransPerfect,classified,,GlobalLink is TransPerfect product
+Trapeze,Trapeze,vendor,1851044,vendor Trapeze Software is the maker
+McAfee,Trellix,classified,,McAfee Enterprise became Trellix 2022; Dell resells
+TreppCRE,Trepp,vendor,2020099,vendor TREPP is the maker
+e-Builder,Trimble,vendor,1653087,e-Builder is a Trimble company since 2018
+Nuvolo,Trimble,classified,,Nuvolo acquired by Trimble 2022
+SketchUp Pro,Trimble,classified,,SketchUp is Trimble product
+Frontier Cash Web Client,Trintech,vendor,1644140,"Frontier is Trintech's product, vendor Trintech"
+Trintech Frontier,Trintech,vendor,1644140,vendor Trintech is the maker
+Triumph Educational Software,Triumph Learning,vendor,,vendor Triumph Learning is the maker
+Kofax,Tungsten Automation,classified,,Kofax renamed Tungsten Automation
+Kofax Output Manager,Tungsten Automation,classified,,Kofax renamed Tungsten Automation 2024
+Turquoise Health,Turquoise Health,vendor,2017484,vendor Turquoise Health is the maker
+Twilio,Twilio,classified,,Twilio product sold via resellers
+Twilio SendGrid,Twilio,classified,,SendGrid is a Twilio product
+CivilServe,Tyler Technologies,vendor,1639432,"CivilServe is Tyler's, vendor Tyler"
+Intellidact AI,Tyler Technologies,vendor,1639432,Intellidact acquired by Tyler; vendor TYLER
+Socrata,Tyler Technologies,classified,,Socrata acquired by Tyler Technologies 2018
+Tyler Court Asset Tracking System (CATS),Tyler Technologies,vendor,1639432,vendor TYLER TECHNOLOGIES is the maker
+Tyler Technologies CATS,Tyler Technologies,vendor,1639432,vendor Tyler Technologies is the maker
+Tyler Technologies CivilServe,Tyler Technologies,vendor,1639432,vendor TYLER TECHNOLOGIES is the maker
+Tyler Technologies Property Tax System,Tyler Technologies,vendor,1639432,vendor TYLER TECHNOLOGIES is the maker
+Tyler Technologies Warrant Tracking,Tyler Technologies,vendor,1639432,vendor TYLER TECHNOLOGIES is the maker
+Udemy Business,Udemy,vendor,,vendor UDEMY is the maker
+UiPath,UiPath,classified,,UiPath product sold via resellers
+Kronos,UKG,classified,,Kronos merged into UKG 2020
+Ungerboeck Systems,Ungerboeck,vendor,1843072,vendor Ungerboeck is the maker
+Unite Us,Unite Us,vendor,1853222,vendor Unite Us is the maker
+Minnesota Multiphasic Personality Inventory (MMPI),University of Minnesota Press,classified,,MMPI published by U of Minnesota Press; Pearson distributes
+MMPI-3,University of Minnesota Press,classified,,"MMPI owned by U of Minnesota, distributed by Pearson"
+UpCodes,UpCodes,classified,,"UpCodes product, sold via Compulink"
+Localytics,Upland Software,classified,,Localytics acquired by Upland Software 2020
+Uptrends,Uptrends,classified,,Uptrends product sold via SHI
+UserTesting,UserTesting,classified,,UserTesting product sold via reseller
+UserTesting.com,UserTesting,classified,,"UserTesting product, sold via Compulink"
+ValCRE,Valcre,vendor,2020055,vendor VALCRE is the maker
+Variphy,Variphy,classified,,"Variphy product, sold via reseller"
+Variphy Insight,Variphy,classified,,"Variphy product, sold via reseller"
+Varonis,Varonis,classified,,"Varonis product, sold via resellers"
+Varonis Data Advantage,Varonis,classified,,Varonis product sold via CPI
+Varonis DatAdvantage,Varonis,classified,,"DatAdvantage is Varonis's, sold via Insight"
+Varsity Tutors for Schools,Varsity Tutors,vendor,1965749,vendor Varsity Tutors for Schools is the provider
+PrinterLogic,Vasion,classified,,PrinterLogic rebranded as Vasion
+Veeam,Veeam,classified,,"Veeam product, sold via resellers"
+Inmarsat,Viasat,vendor,1951636,Inmarsat acquired by Viasat 2023
+VIAVI,VIAVI,classified,,VIAVI product sold via reseller
+COOP Software,Virtual Corporation,vendor,1652723,vendor Virtual Corporation is the maker
+Virtual Corporation COOP Software,Virtual Corporation,vendor,1978156,vendor Virtual Corporation is the maker
+Vision CAMA,Vision Government Solutions,vendor,1625310,vendor VISION GOVERNMENT SOLUTIONS is the maker
+VisionLink,VisionLink,vendor,1853671,vendor VisionLink is the maker
+Jaws,Vispero,classified,,"JAWS by Freedom Scientific, now Vispero"
+Vista Higher Learning,Vista Higher Learning,vendor,1641717,vendor Vista Higher Learning is the maker
+Vjoon,vjoon,vendor,2007417,vendor vjoon is the maker
+Voicecast,Voicecast,vendor,1908917,vendor VOICECAST SYSTEMS is the maker
+Votenet Solutions,Votenet,vendor,,vendor Votenet Solutions is the maker
+Voyager Sopris Learning,Voyager Sopris Learning,vendor,,vendor VOYAGER SOPRIS LEARNING is the maker
+Webtext,Webtext,vendor,1823411,vendor WEBTEXT is the maker
+Whooster,Whooster,vendor,1906655,vendor WHOOSTER is the maker
+WithSecure Cloud Protection,WithSecure,classified,,WithSecure product sold via K Systems
+Zengine,WizeHive,classified,,Zengine is WizeHive's platform
+CCH Tax Research,Wolters Kluwer,vendor,1646626,vendor CCH is Wolters Kluwer unit
+CCH Vital Law,Wolters Kluwer,vendor,1646626,vendor CCH is Wolters Kluwer unit
+Ovid,Wolters Kluwer,vendor,1670504,vendor Ovid Technologies is a Wolters Kluwer company
+TeamMate+,Wolters Kluwer,vendor,1653312,vendor WOLTERS KLUWER makes TeamMate+
+Vital Law,Wolters Kluwer,vendor,1646626,VitalLaw is Wolters Kluwer; vendor CCH
+Wolters Kluwer,Wolters Kluwer,vendor,1646626,vendor CCH is a Wolters Kluwer company
+Wolters Kluwer Law and Business,Wolters Kluwer,vendor,1646626,CCH is Wolters Kluwer; vendor CCH
+Woolpert Data Cloud,Woolpert,vendor,1621734,vendor Woolpert is the maker
+World Book,World Book,vendor,1643866,vendor WORLD BOOK is the maker
+WP Engine,WP Engine,classified,,WP Engine hosting sold via resellers
+Wrike,Wrike,vendor,,vendor WRIKE is the maker
+XAP Corporation Platform,XAP,vendor,,vendor XAP CORPORATION is the maker
+Nearstar DataServer,Xerox,vendor,1642313,vendor XEROX is the maker
+Xerox Docushare,Xerox,vendor,1642313,vendor XEROX is the maker
+Xerox NearStar,Xerox,vendor,1642313,vendor XEROX is the maker
+Xerox NearStar DataServer,Xerox,vendor,1642313,vendor XEROX is the maker
+X-Medius,XMedius,classified,,"XMedius fax product, sold via reseller"
+Xplor Recreation,Xplor,vendor,1887100,vendor PerfectMind is part of Xplor
+Xplor Recreation Management Software,Xplor,vendor,1887100,PerfectMind is now Xplor Recreation; vendor PERFECTMIND
+Property Shark,Yardi,vendor,1647700,PropertyShark owned by Yardi; vendor YARDI
+Yardi Voyager,Yardi,vendor,1647700,vendor Yardi Systems is the maker
+YellowAi,Yellow.ai,classified,,Yellow.ai product sold via Compulink
+Youthful Platform,Youthful,vendor,1962229,vendor Youthful is the maker
+Zabbix,Zabbix,classified,,Zabbix product sold via K Systems
+Zaner-Bloser Software,Zaner-Bloser,vendor,1645046,vendor ZANER-BLOSER is the maker
+Zearn,Zearn,vendor,1827378,vendor ZEARN is the maker
+Zencity,Zencity,classified,,"Zencity product, sold via Armedia"
+Zimperium,Zimperium,vendor,1888129,vendor Zimperium is the maker
+Zipcar,Zipcar,vendor,1773348,vendor ZIPCAR is the service provider
+ManageEngine,Zoho,classified,,ManageEngine is a Zoho division
+ManageEngine / Zoho,Zoho,classified,,ManageEngine is a Zoho division
+Zoho ManageEngine,Zoho,classified,,ManageEngine is a Zoho division
+Zoom,Zoom,vendor,1833042,vendor ZOOM VIDEO COMMUNICATIONS is the maker
+Zultys,Zultys,classified,,"Zultys product, sold via reseller"
+18B Case Tracking and Voucher System,,review,,no identifiable publisher
+Active Directory / Network Monitoring Software,,review,,"generic name, not a product"
+Active Directory Recovery Solution,,review,,"generic name, not a product"
+ADACS4,,review,,no identifiable publisher
+Admins Software,,review,,"generic name, not a product"
+AI Writing Platform,,review,,"generic name, not a product"
+Airship Industries,,review,,no identifiable publisher
+All-4-Kids,,review,,no identifiable publisher
+Assessment Materials,,review,,"generic name, not a product"
+Asset Management Licensing System,,review,,"generic name, not a product"
+Automation and backup software,,review,,"generic name, not a product"
+Avantis,,review,,no identifiable publisher
+B2G,,review,,no identifiable publisher
+Backup & Recovery Software,,review,,"generic name, not a product"
+Backup Software,,review,,"generic name, not a product"
+BCC Management Software,,review,,no identifiable publisher
+BIS Software,,review,,no identifiable publisher
+Boardworks,,review,,no identifiable publisher
+Boardworks Software,,review,,no identifiable publisher
+Business Rules Engine (BRE),,review,,"generic name, not a product"
+Carahsoft,,review,,no identifiable publisher
+Claro AI-enable Video Analytics,,review,,no identifiable publisher
+Cloud Base System,,review,,"generic name, not a product"
+Compliance Wage Monitoring,,review,,"generic name, not a product"
+Computer Adaptive Testing (CAT),,review,,"generic name, not a product"
+Computer Adaptive Tests,,review,,"generic name, not a product"
+COOP Application Software,,review,,no identifiable publisher
+Core Curriculum Software,,review,,"generic name, not a product"
+CRM,,review,,"generic name, not a product"
+CSI SAFE,,review,,no identifiable publisher
+Danielson Framework,,review,,no identifiable publisher
+Digital educational content,,review,,"generic name, not a product"
+Domino,,review,,no identifiable publisher
+eLearning Program,,review,,"generic name, not a product"
+Elevator DLM,,review,,no identifiable publisher
+Encapture,,review,,no identifiable publisher
+Endpoint Software,,review,,"generic name, not a product"
+Enterprise Plus Software,,review,,"generic name, not a product"
+EOM Enterprise Edition,,review,,no identifiable publisher
+ERS Data System,,review,,no identifiable publisher
+Fast Pass,,review,,no identifiable publisher
+Firewall Subscription,,review,,"generic name, not a product"
+First Alert,,review,,no identifiable publisher
+Fishbowl Generative AI,,review,,no identifiable publisher
+Fleet.net,,review,,no identifiable publisher
+Food Curated,,review,,no identifiable publisher
+Framework for Teaching,,review,,no identifiable publisher
+Fulcrum,,review,,no identifiable publisher
+Geospatial Mapping Software,,review,,"generic name, not a product"
+GrayKey and Magnet,,review,,two-publisher bundle
+Groundswell,,review,,no identifiable publisher
+Guardian 45,,review,,no identifiable publisher
+Halcyon,,review,,no identifiable publisher
+HP Licenses,,review,,no identifiable publisher
+iLearn,,review,,no identifiable publisher
+iLearn Content,,review,,two-publisher bundle
+iLearn NYC Content,,review,,no identifiable publisher
+Interactive Voice Response System,,review,,"generic name, not a product"
+Internet filtering service,,review,,"generic name, not a product"
+IVR System,,review,,"generic name, not a product"
+iWise,,review,,no identifiable publisher
+JFROG and PLANVIEW,,review,,two-publisher bundle
+JFrog/Planview,,review,,two-publisher bundle
+Kinectic,,review,,no identifiable publisher
+Learning Management System,,review,,"generic name, not a product"
+Learnteq,,review,,no identifiable publisher
+Legal Research Tool,,review,,"generic name, not a product"
+License Plate Readers,,review,,"generic name, not a product"
+LMS,,review,,"generic name, not a product"
+Log Management Platform,,review,,"generic name, not a product"
+M3 Enterprise Software,,review,,no identifiable publisher
+Mainframe Software,,review,,"generic name, not a product"
+MAS-Global Chlor-Alkali,,review,,no identifiable publisher
+MAVQ,,review,,no identifiable publisher
+Medical Incident Management System,,review,,in-house or custom build
+Mobilize,,review,,no identifiable publisher
+Multi-Function Printer Software,,review,,"generic name, not a product"
+NestStory,,review,,no identifiable publisher
+NestStory App,,review,,no identifiable publisher
+NYC3,,review,,"generic name, not a product"
+NYC3 App Scan,,review,,"generic name, not a product"
+OneLink,,review,,no identifiable publisher
+Online classroom resources,,review,,"generic name, not a product"
+Online Training Materials,,review,,"generic name, not a product"
+OrgChart Now,,review,,no identifiable publisher
+People's Money Voting Platform,,review,,no identifiable publisher
+Personal Emergency Response System,,review,,"generic name, not a product"
+Pluribus,,review,,no identifiable publisher
+Postgres,,review,,no identifiable publisher
+Rapid Roster,,review,,no identifiable publisher
+RASTRAC,,review,,no identifiable publisher
+Rastrac System,,review,,no identifiable publisher
+Reflections,,review,,no identifiable publisher
+Regents Boosters Software,,review,,no identifiable publisher
+Remote Access Software,,review,,"generic name, not a product"
+Risk Intelligence Platform,,review,,"generic name, not a product"
+SafeGrowth,,review,,no identifiable publisher
+SafeSignal,,review,,no identifiable publisher
+SC Warranty Subscription,,review,,"generic name, not a product"
+SCADA software,,review,,"generic name, not a product"
+Secure File Transfer,,review,,"generic name, not a product"
+ServiceLink,,review,,no identifiable publisher
+Single Sign-On Software,,review,,"generic name, not a product"
+Soap Box Software,,review,,no identifiable publisher
+Spectrum Software,,review,,no identifiable publisher
+SpendMap,,review,,no identifiable publisher
+SQL Software,,review,,"generic name, not a product"
+Standard Plan Production Support,,review,,"generic name, not a product"
+Statara,,review,,no identifiable publisher
+Streetscape,,review,,no identifiable publisher
+Supercharger Software,,review,,no identifiable publisher
+Surveyapp,,review,,no identifiable publisher
+TAAG,,review,,no identifiable publisher
+TARRIS,,review,,no identifiable publisher
+Time Matters PCLaw,,review,,no identifiable publisher
+TMC Enterprise Application,,review,,no identifiable publisher
+Training Roster Management Software,,review,,"generic name, not a product"
+User Testing Software,,review,,"generic name, not a product"
+VAN,,review,,no identifiable publisher
+Various Engineering Software,,review,,"generic name, not a product"
+Virtual Server License,,review,,"generic name, not a product"
+Vision Software,,review,,no identifiable publisher
+VMware vRealize Horizon,,review,,two-publisher bundle
+VMX Voice Processing System,,review,,no identifiable publisher
+Voice Mail Exchange (VMX),,review,,no identifiable publisher
+Vulnerability Scanner,,review,,"generic name, not a product"
+Warehouse Management System,,review,,"generic name, not a product"
+Web App Vulnerability Scanner,,review,,"generic name, not a product"
+Web-based assessment platform,,review,,"generic name, not a product"

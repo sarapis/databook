@@ -255,6 +255,70 @@ def _load_curated() -> list:
     return out
 
 
+# The seed tier, as a constant so a check can run exactly this statement.
+CURATED_UPSERT_SQL = """INSERT INTO nycha_vendor_crosswalk
+     (nycha_vendor_name, passport_supplier_id, passport_vendor_name,
+      confidence, match_source, derived_at, curated, curated_note)
+   VALUES ($1, $2, NULL, 'curated', 'curated-csv', now(), true, $3)
+   ON CONFLICT (nycha_vendor_name) DO UPDATE SET
+     passport_supplier_id = EXCLUDED.passport_supplier_id,
+     -- ⚠ A seed NO keeps the pair's proposal in the candidate
+     -- column (never the join column), as a Workspace NO does:
+     -- a later YES recorded in the Workspace (the database tier
+     -- below) needs that id, and a seed row must not erase it.
+     candidate_supplier_id = CASE WHEN EXCLUDED.passport_supplier_id IS NULL
+         THEN coalesce(nycha_vendor_crosswalk.candidate_supplier_id,
+                       nycha_vendor_crosswalk.passport_supplier_id) END,
+     confidence = 'curated', match_source = 'curated-csv',
+     curated = true, curated_note = EXCLUDED.curated_note, derived_at = now()"""
+
+
+def _rq():
+    try:
+        import reviewqueue
+    except ImportError:  # in the api tree, modules/ is a package
+        from modules import reviewqueue
+    return reviewqueue
+
+
+# Parquet = auto-linking tiers only: exclude 'fuzzy-review' (and NULL ids, e.g.
+# curated rejections marking 'no match'). ⚠ ONE definition of the file: the
+# builder writes it monthly and a Workspace decision rewrites it at once
+# (reviewqueue.NychaVendorQueue.republish), both through these two.
+PARQUET_SQL = ("SELECT nycha_vendor_name, passport_supplier_id FROM nycha_vendor_crosswalk "
+               "WHERE passport_supplier_id IS NOT NULL AND confidence <> 'fuzzy-review' "
+               "ORDER BY nycha_vendor_name")
+
+
+def parquet_path():
+    """Where the NYCHA pages read the file (routers/nycha._crosswalk_clause), or
+    None when they read a remote lake (nothing local to rewrite)."""
+    base = os.environ.get("BUDGET_REVENUE_BASE", DATA)
+    if base.lower().startswith("http"):
+        return None
+    return f"{base.rstrip('/')}/nycha_vendor_crosswalk.parquet"
+
+
+def write_parquet(pairs, out):
+    """Write (nycha_vendor_name, passport_supplier_id) pairs to `out`.
+
+    ⚠ ATOMIC: written beside it and renamed over it, because the api reads this
+    file on every NYCHA query and a decision now rewrites it while they run. A
+    reader holding the old file keeps it; a new one sees the whole new file.
+    ⚠ BLOCKING (DuckDB): from async code, call it through duckpool."""
+    tmp = out + ".tmp"
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE xw (nycha_vendor_name VARCHAR, passport_supplier_id VARCHAR)")
+        if pairs:
+            con.executemany("INSERT INTO xw VALUES (?, ?)", list(pairs))
+        con.execute(f"COPY xw TO '{tmp}' (FORMAT PARQUET)")
+    finally:
+        con.close()
+    os.replace(tmp, out)
+    return len(pairs)
+
+
 async def main():
     conn = await asyncpg.connect(
         host=os.environ.get("POSTGRES_HOST", "postgres"),
@@ -270,19 +334,27 @@ async def main():
         curated = _load_curated()
         if curated:
             await conn.executemany(
-                """INSERT INTO nycha_vendor_crosswalk
-                     (nycha_vendor_name, passport_supplier_id, passport_vendor_name,
-                      confidence, match_source, derived_at, curated, curated_note)
-                   VALUES ($1, $2, NULL, 'curated', 'curated-csv', now(), true, $3)
-                   ON CONFLICT (nycha_vendor_name) DO UPDATE SET
-                     passport_supplier_id = EXCLUDED.passport_supplier_id,
-                     confidence = 'curated', match_source = 'curated-csv',
-                     curated = true, curated_note = EXCLUDED.curated_note, derived_at = now()""",
+                CURATED_UPSERT_SQL,
                 curated,
             )
         _conf = sum(1 for c in curated if c[1])
         print(f"[xwalk] curated seed rows: {len(curated)} "
               f"({_conf} confirmed links, {len(curated) - _conf} reviewed rejections)")
+
+        # --- recorded decisions (the database tier, 2026-10-08) --------------
+        # A decision made in the Workspace is applied to this table when it is
+        # recorded, long before its row reaches the seed. Re-applied here, after
+        # the seed and before the machine tiers (which never touch a curated
+        # row), so this rebuild cannot undo it. reviewqueue.apply_recorded says
+        # which of a decision and a seed row wins, and why.
+        rec = await _rq().apply_recorded(conn, _rq().NychaVendorQueue())
+        print(f"[xwalk] recorded decisions: {len(rec['applied'])} applied, "
+              f"{rec['already']} already held, {len(rec['seed_wins'])} yield to a later seed edit"
+              + (f", FAILED: {rec['failed']}" if rec["failed"] else "")
+              + (f", NOT re-applied, the candidate changed since the decision: {rec['changed']}"
+                 if rec.get("changed") else "")
+              + (f", NOT re-applied, a YES from before decisions recorded their supplier "
+                 f"(decide again): {rec['unverified']}" if rec.get("unverified") else ""))
 
         # Reconcile: drop all machine-derived rows (keep curated) so a name that no
         # longer matches — or that dropped a tier this run (e.g. fuzzy -> nothing
@@ -384,21 +456,12 @@ async def main():
         print(f"[xwalk] nycha_vendor_crosswalk rows now: {total} "
               f"({', '.join(f'{r[0]}={r[1]}' for r in by_tier)})")
 
-        # Parquet = auto-linking tiers only: exclude 'fuzzy-review' (and NULL ids,
-        # e.g. curated rejections marking 'no match').
-        rows = await conn.fetch(
-            "SELECT nycha_vendor_name, passport_supplier_id FROM nycha_vendor_crosswalk "
-            "WHERE passport_supplier_id IS NOT NULL AND confidence <> 'fuzzy-review'"
-        )
+        rows = await conn.fetch(PARQUET_SQL)
     finally:
         await conn.close()
 
-    con = duckdb.connect()
-    con.execute("CREATE TABLE xw (nycha_vendor_name VARCHAR, passport_supplier_id VARCHAR)")
-    con.executemany("INSERT INTO xw VALUES (?, ?)", [(r["nycha_vendor_name"], r["passport_supplier_id"]) for r in rows])
     out = f"{DATA}/nycha_vendor_crosswalk.parquet"
-    con.execute(f"COPY xw TO '{out}' (FORMAT PARQUET)")
-    con.close()
+    write_parquet([(r["nycha_vendor_name"], r["passport_supplier_id"]) for r in rows], out)
     print(f"[xwalk] wrote {len(rows)} auto-linking rows -> {out}")
 
 

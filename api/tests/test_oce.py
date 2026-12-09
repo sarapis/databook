@@ -68,6 +68,59 @@ def test_get_spending_files_local_globs_years(tmp_path, monkeypatch):
         f"['{tmp_path}/fiscal_year=2026/*.parquet']"
 
 
+def test_the_default_spending_window_is_the_newest_five_years_on_disk(tmp_path, monkeypatch):
+    """It was the literal [2026 … 2022]: from July 2026 FY2027 sat on disk and no
+    default read included it (prod, 2026-10-08). The window now moves on its own."""
+    from routers import oce
+    for fy in range(2013, 2028):
+        (tmp_path / f"fiscal_year={fy}").mkdir()
+    monkeypatch.setattr(oce, "SPENDING_DATA_BASE", str(tmp_path))
+    assert oce.default_spending_years() == [2027, 2026, 2025, 2024, 2023]
+    files = oce.get_spending_files(None)
+    assert "fiscal_year=2027/*.parquet" in files and "fiscal_year=2022/" not in files
+    (tmp_path / "fiscal_year=2028").mkdir()
+    assert oce.default_spending_years()[0] == 2028, "a new FY joins with no code edit"
+
+
+def test_an_org_id_scopes_spending_to_its_checkbook_spellings_exactly():
+    """The agency tab asked by the org's NAME as a substring: DCWP's org name
+    ("… Consumer and Worker …") is no Checkbook string ("… Consumer & Worker …"),
+    so its Actual spending read $0 against $338.8M (prod, 2026-10-08)."""
+    from routers import oce
+    spell = ("DEPT OF CONSUMER & WORKER PROTECTION", "Department of Consumer & Worker Protection")
+    where, params = oce._spending_where({"agency_in": spell, "agency": None})
+    assert "agency IN (?, ?)" in where and "ILIKE" not in where and params == list(spell)
+    # the spellings win over a name; without them the name keeps its old match
+    where, params = oce._spending_where({"agency_in": spell, "agency": "Consumer and Worker"})
+    assert "ILIKE" not in where
+    assert oce._agency_clause(None, "DOF") == (" AND agency ILIKE ?", ["%DOF%"])
+    assert oce._agency_clause(list(spell), "x") == (" AND agency IN (?, ?)", list(spell))
+    assert oce._agency_clause(None, None) == ("", [])
+
+
+@pytest.mark.asyncio
+async def test_spellings_come_from_the_resolver_and_an_unknown_org_keeps_its_name(monkeypatch):
+    from routers import oce
+    stored = ["Department of Consumer & Worker Protection", "DEPT OF CONSUMER & WORKER PROTECTION",
+              "Department of Finance"]
+
+    async def fake_thread(fn, *a):
+        return stored
+
+    async def fake_resolve(names):
+        return {"Department of Consumer & Worker Protection": 170010866,
+                "DEPT OF CONSUMER & WORKER PROTECTION": 170010866,
+                "Department of Finance": 170010840}
+    monkeypatch.setattr(oce, "to_duckdb_thread", fake_thread)
+    monkeypatch.setattr(oce, "_resolve_org_ids", fake_resolve)
+    oce._checkbook_agencies_cache.clear()
+    assert await oce.checkbook_agency_spellings(170010866) == sorted(stored[:2])
+    spell, name = await oce._agency_scope(170010866, "Department of Consumer and Worker Protection")
+    assert spell == sorted(stored[:2]) and name is None
+    spell, name = await oce._agency_scope(999, "Some Agency")   # resolves to no spelling
+    assert spell is None and name == "Some Agency"
+
+
 @pytest.mark.asyncio
 async def test_oce_contracts_accepts_amount_filter(client):
     """The explorer's amount-range + expense-category (Phase D) filters should be accepted."""

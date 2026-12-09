@@ -74,7 +74,7 @@ def _with(orgs, names=None):
 
 
 def _run(coro):
-    return asyncio.get_event_loop_policy().new_event_loop().run_until_complete(coro)
+    return asyncio.new_event_loop().run_until_complete(coro)
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +198,11 @@ def test_no_query_that_feeds_a_merge_caps_its_rows_in_sql():
         for i in calls:
             sel = src.rfind('SELECT', 0, i)
             assert sel > 0, f'{rel}: a merge with no query above it'
+            # ⚠ A merge over rows built in Python (a master's ordering agencies,
+            # 2026-10-20) has no query in its own function: nothing to cap.
+            fn = max(src.rfind('\ndef ', 0, i), src.rfind('\nasync def ', 0, i))
+            if sel < fn:
+                continue
             between = src[sel:i]
             assert not re.search(r'\bLIMIT\b', between, re.I), \
                 (f'{rel}: the query feeding a merge caps in SQL — the merge '
@@ -209,12 +214,16 @@ def test_both_agency_charts_and_the_listing_merge_by_organisation():
     overlaps the next in this file, so a windowed check can be satisfied by its
     neighbour — measured here once already."""
     src = _code(_read('api/routers/oce.py'))
-    assert src.count('agencyalias.group_by_org(') == 3, \
-        ('expected three merge sites in oce.py — the two agency charts and the '
-         f"listing — found {src.count('agencyalias.group_by_org(')}")
+    # + the /procurement dashboard's top-agencies bars (2026-10-20).
+    assert src.count('agencyalias.group_by_org(') == 4, \
+        ('expected four merge sites in oce.py — the two agency charts, the '
+         f"listing and the dashboard bars — found {src.count('agencyalias.group_by_org(')}")
     lic = _code(_read('api/routers/licenses.py'))
-    assert lic.count('agencyalias.group_by_org(') == 1, \
-        'the data lens no longer groups its agency list by organisation'
+    # Three merge sites: the data lens's agency list, a family's buyers, where
+    # PASSPort's contract agency meets Checkbook's order agency (2026-09-30), and a
+    # master's "who ordered under it" (2026-10-20, audit M10).
+    assert lic.count('agencyalias.group_by_org(') == 3, \
+        'the data lens, the family buyers or a master\'s orderers no longer group agencies by organisation'
 
 
 def test_the_agency_listing_merges_before_it_paginates():
@@ -255,9 +264,22 @@ def test_both_agency_charts_sort_after_merging_and_before_capping():
         block = src[m.start():m.start() + 700]
         if '_AGENCY_CHART_TOP' not in block:
             continue                      # the listing sorts by the caller's key
-        sort_at = block.find('.sort(key=lambda r: -float(')
+        # The key may carry a tie-break after the total: `(-float(...), name)`.
+        sort_at = max(block.find('.sort(key=lambda r: -float('),
+                      block.find('.sort(key=lambda r: (-float('))
         cap_at = block.find('_AGENCY_CHART_TOP')
         assert sort_at > 0, 'an agency chart no longer re-sorts after merging'
         assert sort_at < cap_at, 'an agency chart caps before it sorts'
-    assert src.count('_AGENCY_CHART_TOP') >= 3, \
-        'the shared agency-chart cap lost a consumer — both charts must use one owner'
+
+
+def test_the_live_agency_pie_serves_every_agency_so_the_remainder_folds_all_of_them():
+    """⚠⚠ Audit H1/C1 (2026-10-20): `_charts` cut the merged list at 8, so the pie's
+    "3 others" named ranks 6-8 and 37 agencies ($1.50B) were in no wedge at all. The
+    fold belongs to `ProcurementController::_slices`, over the WHOLE list."""
+    src = _code(_read('api/routers/oce.py'))
+    i = src.index('    async def _charts():')
+    body = src[i:src.index('    async def _vendors():', i)]
+    blk = body[body.index('ag_rows = await agencyalias.group_by_org('):body.index('agencies = {"labels"')]
+    assert '.sort(key=lambda r: (-float(' in blk, 'the live agency pie no longer re-sorts after merging'
+    assert '_AGENCY_CHART_TOP' not in blk and '[:' not in blk, \
+        'the live agency pie is capped again: its remainder wedge would drop every agency past the cap'

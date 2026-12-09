@@ -5,14 +5,10 @@
 @endsection
 
 @php
-    $compact = function ($n) {
-        $n = (float) $n;
-        if ($n >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if ($n >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if ($n >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
     $available = $summary['available'] ?? false;
+    // A failed read is not a missing dataset (owner, 2026-11-16): say so, and to try again.
+    $readFailed = !$available && ($summary['read_failed'] ?? false);
     $t = $summary['totals'] ?? [];
     $rows = $units['data'] ?? [];
 @endphp
@@ -23,7 +19,7 @@
     <div class="container" style="padding-top: var(--db-space-4); padding-bottom: 0;">
         <div class="db-eyebrow">Procurement · NYCHA</div>
         <h1 style="margin: 0 0 var(--db-space-2);">Expense Budget @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h1>
-        <p class="db-page-lead" style="max-width: 68ch;">How the New York City Housing Authority budgets its expense dollars — adopted vs modified vs actually spent, by responsibility center (developments &amp; functional units) and expense category. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
+        <p class="db-page-lead">How the New York City Housing Authority budgets its expense dollars — adopted vs modified vs actually spent, by responsibility center (developments &amp; functional units) and expense category. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
     </div>
 </div>
 
@@ -34,8 +30,13 @@
         @if(!$available)
         <div class="db-empty" style="margin-top: var(--db-space-4);">
             <div class="db-empty-icon"><i class="bi bi-building"></i></div>
+            @if($readFailed)
+            <div class="db-empty-title">NYCHA budget data could not be loaded just now</div>
+            <div class="db-empty-text">Something went wrong reading it. Try again in a minute.</div>
+            @else
             <div class="db-empty-title">NYCHA budget data not yet available</div>
             <div class="db-empty-text">The NYCHA expense-budget dataset is being prepared. Check back soon.</div>
+            @endif
         </div>
         @else
 
@@ -65,7 +66,7 @@
             </div>
         </div>
         @if(($summary['budget_basis'] ?? '') === 'committed')
-        <p style="color: var(--db-text-muted); font-size: var(--db-text-sm); margin: calc(-1 * var(--db-space-2)) 0 var(--db-space-4); max-width: 90ch;">
+        <p style="color: var(--db-text-muted); font-size: var(--db-text-sm); margin: calc(-1 * var(--db-space-2)) 0 var(--db-space-4);">
             <i class="bi bi-info-circle"></i> NYCHA stopped reporting its appropriated budget (adopted / modified) to Checkbook after FY2023; FY2024 onward carries only committed and actual spending, so utilization is measured against committed.
         </p>
         @endif
@@ -127,7 +128,7 @@
                             </td>
                         </tr>
                         @empty
-                        <tr><td colspan="4" class="text-muted text-center py-4">No responsibility-center data.</td></tr>
+                        <tr><td colspan="4" class="text-muted text-center py-4">{{ !empty($units['read_failed']) ? 'This table could not be loaded just now. Try again in a minute.' : 'No responsibility-center data.' }}</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -166,7 +167,7 @@
 </div>
 
 @if($available)
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+@include('sub.chartjs')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     DBChart.apply(Chart);

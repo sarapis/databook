@@ -74,6 +74,7 @@ If MOCS ever publishes the dictionary, extend _ROLES; nothing else changes.
 
 import csv
 import io
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -88,6 +89,9 @@ except ImportError:  # when imported as part of the modules package
     from modules import dbcreds
 
 
+# Runs as a data_scheduler post-ingest hook, so it logs under that configured root
+# (modules/applog.APP_LOGGER_ROOTS; test_applog.py).
+logger = logging.getLogger("data_scheduler.doing_business")
 SOCRATA_BASE = os.environ.get("SOCRATA_BASE", "https://data.cityofnewyork.us")
 ENTITIES_ID = "72mk-a8z7"
 PEOPLE_ID = "2sps-j9st"
@@ -224,8 +228,10 @@ _INDEXES = [
 ]
 
 
-async def _fetch_rows(session, dataset_id: str) -> list:
-    """Page the SODA endpoint and return list[dict]. Raises on a bad response."""
+async def _fetch_rows(session, dataset_id: str, log=None) -> list:
+    """Page the SODA endpoint and return list[dict]. Raises on a bad response.
+    `log` (modules.pagelog.PageLog) records each page's exact bytes as fetched:
+    one provenance record per table, a manifest of its pages (owner, 2026-10-05)."""
     out = []
     offset = 0
     while True:
@@ -235,7 +241,10 @@ async def _fetch_rows(session, dataset_id: str) -> list:
         async with session.get(url, timeout=timeout) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"{dataset_id}: HTTP {resp.status}")
-            text = await resp.text()
+            body = await resp.read()          # the bytes, hashed before any decoding
+        if log is not None:
+            await log.add_async(url, body, label=dataset_id)
+        text = body.decode("utf-8-sig")       # Socrata serves UTF-8; a BOM, if any, dropped
         rows = list(csv.DictReader(io.StringIO(text)))
         out.extend(rows)
         if len(rows) < PAGE:
@@ -429,9 +438,12 @@ async def derive_doing_business_hook(conn: asyncpg.Connection):
         unchanged = bool(vintage and prev and prev["last_modified"] == vintage and live > 0)
 
         if not unchanged:
+            from modules.pagelog import PageLog
+            elog = PageLog(SOCRATA_BASE, kind="socrata-pages")
+            plog = PageLog(SOCRATA_BASE, kind="socrata-pages")
             try:
-                erows = await _fetch_rows(session, ENTITIES_ID)
-                precords = await _fetch_rows(session, PEOPLE_ID)
+                erows = await _fetch_rows(session, ENTITIES_ID, elog)
+                precords = await _fetch_rows(session, PEOPLE_ID, plog)
             except Exception as e:  # noqa: BLE001
                 print(f"[doing_business] ✗ fetch failed: {e}")
                 return
@@ -480,6 +492,13 @@ async def derive_doing_business_hook(conn: asyncpg.Connection):
                 print(f"[doing_business] ✗ load failed: {e}")
                 return
             print(f"[doing_business] ✓ entities {ne} · people {np_} (vintage {vintage or 'unknown'})")
+            # One provenance record per table: the manifest of the pages it was built from.
+            for tbl, log, n, ds in (("doing_business_entities", elog, ne, ENTITIES_ID),
+                                    ("doing_business_people", plog, np_, PEOPLE_ID)):
+                try:
+                    await log.record(conn, tbl, rows=n, dataset=ds, vintage=vintage or None)
+                except Exception as e:  # noqa: BLE001 - the load stands; the gap is an ERROR
+                    logger.error("[doing_business] provenance not recorded for %s: %s", tbl, e)
 
             for tbl, name in (("doing_business_entities", "entities"),
                               ("doing_business_people", "people")):

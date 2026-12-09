@@ -5,14 +5,10 @@
 @endsection
 
 @php
-    $compact = function ($n) {
-        $n = (float) $n;
-        if ($n >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if ($n >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if ($n >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
     $available = $summary['available'] ?? false;
+    // A failed read is not a missing dataset (owner, 2026-11-16): say so, and to try again.
+    $readFailed = !$available && ($summary['read_failed'] ?? false);
     $t = $summary['totals'] ?? [];
     $s8 = $summary['section_8'] ?? [];
     $rows = $developments['data'] ?? [];
@@ -26,7 +22,7 @@
     <div class="container" style="padding-top: var(--db-space-4); padding-bottom: 0;">
         <div class="db-eyebrow">Procurement · NYCHA</div>
         <h1 style="margin: 0 0 var(--db-space-2);">Spending @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h1>
-        <p class="db-page-lead" style="max-width: 68ch;">Every payment the New York City Housing Authority makes — by spending category, funding source, and responsibility center (developments &amp; functional units). Federal Section&nbsp;8 subsidies are flagged. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
+        <p class="db-page-lead">Every payment the New York City Housing Authority makes — by spending category, funding source, and responsibility center (developments &amp; functional units). Federal Section&nbsp;8 subsidies are flagged. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
     </div>
 </div>
 
@@ -37,8 +33,13 @@
         @if(!$available)
         <div class="db-empty" style="margin-top: var(--db-space-4);">
             <div class="db-empty-icon"><i class="bi bi-cash-stack"></i></div>
+            @if($readFailed)
+            <div class="db-empty-title">NYCHA spending data could not be loaded just now</div>
+            <div class="db-empty-text">Something went wrong reading it. Try again in a minute.</div>
+            @else
             <div class="db-empty-title">NYCHA spending data not yet available</div>
             <div class="db-empty-text">The NYCHA spending dataset is being prepared. Check back soon.</div>
+            @endif
         </div>
         @else
 
@@ -126,7 +127,7 @@
                             </td>
                         </tr>
                         @empty
-                        <tr><td colspan="4" class="text-muted text-center py-4">No spending data.</td></tr>
+                        <tr><td colspan="4" class="text-muted text-center py-4">{{ !empty($developments['read_failed']) ? 'This table could not be loaded just now. Try again in a minute.' : 'No spending data.' }}</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -215,7 +216,7 @@
                             <td class="db-num">{{ $compact((float)($r['amount'] ?? 0)) }}</td>
                         </tr>
                         <tr class="db-row-detail" id="paydet-{{ $i }}" style="display: none;">
-                            <td colspan="6" style="background: var(--db-gray-50);">
+                            <td colspan="6" style="background: var(--db-gray-050);">
                                 <div class="row" style="font-size: var(--db-text-sm);">
                                     @php
                                         $pd = [
@@ -236,7 +237,7 @@
                             </td>
                         </tr>
                         @empty
-                        <tr><td colspan="6" class="text-muted text-center py-4">No payments match your filters.</td></tr>
+                        <tr><td colspan="6" class="text-muted text-center py-4">{{ !empty($records['read_failed']) ? 'The payments could not be loaded just now. Try again in a minute.' : 'No payments match your filters.' }}</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -256,7 +257,7 @@
 </div>
 
 @if($available)
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+@include('sub.chartjs')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     // Expandable payment detail rows.

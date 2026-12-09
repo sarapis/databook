@@ -238,7 +238,6 @@ def test_every_org_serving_query_filters_retired():
     serving = [
         ("main.py", "org endpoints"),
         ("mcp_server.py", "MCP org tools"),
-        ("chatbot.py", "chatbot org lookup"),
         ("routers/search.py", "global search"),
         ("routers/public_v1.py", "public API v1"),
         ("routers/oce.py", "agency name -> org resolution"),

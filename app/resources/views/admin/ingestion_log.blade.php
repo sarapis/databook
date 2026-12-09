@@ -90,7 +90,7 @@
                                     {{ $log['s3_url'] ?? '-' }}
                                 </span>
                             </td>
-                            <td>{{ isset($log['ingested_at']) ? date('M d, Y H:i', strtotime($log['ingested_at'])) : '-' }}</td>
+                            <td>{{ isset($log['ingested_at']) ? (\App\Custom\DateText::dateTime($log['ingested_at']) ?? '-') : '-' }}</td>
                             <td>
                                 @if($logStatus === 'success')
                                     <span class="db-badge db-badge-success"><span class="db-dot"></span>Success</span>

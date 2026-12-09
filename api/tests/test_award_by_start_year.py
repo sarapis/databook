@@ -347,7 +347,8 @@ def test_the_series_carries_the_active_ended_split():
     # ⚠ `ended` is interpolated by VARIABLE, so the rendered SQL shows only the
     # name — read the assignment, as the master-split guard does.
     ended = _assigned(node, 'ended')
-    assert ended and 'end_date' in ended and 'CURRENT_DATE' in ended, \
+    # The one owner since the 2026-10-20 audit (C9): licensewindow.sql_ended.
+    assert ended and "licensewindow.sql_ended('c')" in ended, \
         f"the ended test is gone from the series (got {ended!r})"
     view = _view()
     assert 'committed_active' in view and 'committed_ended' in view, \

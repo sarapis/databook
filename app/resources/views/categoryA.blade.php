@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="NYC Capital Projects strategy | {{ $catName }}" />
-	<meta rel="canonical" href="{!! route('prjStratCategory', ['cslug' => $cslug]) !!}" />
 @endsection
 
 
@@ -24,7 +23,7 @@
 		{{-- ⚠ The map's scope, handed to the one owner in `script.js`. Built by the
 		     CONTROLLER from the same scope the list request uses, so the map and
 		     the table cannot answer one question two ways. --}}
-		capMap.init('{!! $capGeojsonUrl ?? '' !!}');
+		capMap.init({{ Js::from($capGeojsonUrl ?? '') }});
 
 		function details(r) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
@@ -38,8 +37,8 @@
 		}
 
 		var datatable = null
-		var catdata = {!! json_encode($data) !!}
-		var datasets = {!! json_encode(array_values($datasets)) !!}
+		var catdata = {{ Js::from($data) }}
+		var datasets = {{ Js::from(array_values($datasets)) }}
 		
 		$(document).ready(function() {
 
@@ -134,7 +133,7 @@
 			
 			datatable = $('#myTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $prjsUrl !!}", cb);
+					fapireq({{ Js::from($prjsUrl) }}, cb);
 			    },
 				buttons: [{
                     extend: 'colvis',
@@ -193,38 +192,11 @@
 				@if ($details['filters'])
 					,
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							//$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
 						});
 
 
@@ -261,7 +233,7 @@
 						@if ($details['pubdate_filter'] ?? null)
 						/* pub_date filter */
 						this.api().columns([{{ array_keys($details['pubdate_filter'])[0] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
+							var delim = {{ Js::from($details['fltDelim']) }};
 							var column = this;
 							var select = $('<select class="filter mt-1" style="width:100%;" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
 								.appendTo($("#pub_date_prj_filter"))
@@ -310,7 +282,7 @@
 						@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -320,7 +292,7 @@
 
 				@if ($details['order'])
 					,
-					order: {!! json_encode($details['order']) !!}
+					order: {{ Js::from($details['order']) }}
 				@endif
 			});
 
@@ -428,7 +400,7 @@
 				// ⚠⚠ THIS REPLACES A BARE `setTimeout(…, 3000)`, which is a GUESS
 				// about the style load rather than a synchronisation with it. `load`
 				// may already have fired by the time this binds, so `loaded()`
-				// covers that; mapbox no-ops a late `on('load')` handler.
+				// covers that; MapLibre no-ops a late `on('load')` handler.
 				if (typeof map !== 'undefined') {
 					if (map.loaded && map.loaded()) capMap.ready();
 					map.on('load', function () { capMap.ready(); });
@@ -596,7 +568,7 @@
 						<h6>
 							Project Type:&nbsp;
 							@foreach($prjTypes as $t=>$u)
-							  <a href="{!! $u !!}">{{ $t }}</a> 
+							  <a href="{{ $u }}">{{ $t }}</a> 
 							@endforeach
 						</h6>
 					@endif
@@ -843,7 +815,7 @@
 							     this prints its `note`. Empty until the map is opened, which
 							     is when the fetch runs. --}}
 							<p id="mapCoverageNote" class="db-text-muted mb-2" style="font-size:var(--db-text-2xs)"></p>
-							<p><a href="{!! route('projects') !!}" class="learn_more">See every project, with the location coverage for each filter</a></p>
+							<p><a href="{{ route('projects') }}" class="learn_more">See every project, with the location coverage for each filter</a></p>
 						</div>
 					</div>
 				@endif

@@ -165,11 +165,17 @@ def test_the_plain_sum_is_deliberate_and_documented():
 
 def test_the_scan_filters_the_raw_column_and_scans_once():
     """#160: wrapping a Parquet column in a function makes the predicate opaque to
-    row-group statistics. Measured on this set, `upper(contract_id)` and the full
-    normalizing regex return identical totals ($885.2M / 8,273 rows) -- so the
-    regex buys nothing and costs the pruning."""
+    row-group statistics. The lake stores ids uppercase and un-dashed (0 rows differ
+    from their upper(), measured 2026-11-12), so the raw column matches: 1.76s raw
+    against 2.33s for `upper(contract_id)`, identical rows."""
     body = _function_body(_src(), '_scan_spend_by_year')
-    assert 'upper(contract_id) IN' in body, "the id predicate changed"
+    assert 'AND contract_id IN (SELECT k FROM ida)' in body, "the id predicate changed"
+    # The masters' ~718k order ids: a `VARCHAR[]` parameter is converted element by
+    # element (~77s per list on prod), so each id set travels as ONE string.
+    assert '?::VARCHAR[]' not in body, "an id set is bound as a list parameter again (177.7s on prod)"
+    assert body.count('unnest(string_split(?, chr(10)))') == 3
+    assert 'upper(contract_id) IN' not in body and 'UPPER(contract_id) IN' not in body, \
+        "the scan wraps contract_id in a function, which disables row-group pruning"
     assert 'REGEXP_REPLACE(UPPER(contract_id)' not in body, \
         "the scan re-normalizes contract_id, which disables row-group pruning"
     assert body.count('read_parquet(') == 1, \
@@ -208,7 +214,7 @@ def test_the_lake_scan_is_never_on_the_request_path():
     assert 'await _build_spend_by_year' not in acc, \
         "the accessor awaits the scan again -- that is the 17.8s cold page"
     # And the endpoint must not freeze that state into the 6h payload cache.
-    ep = src.split('async def licenses()')[1]
+    ep = src.split('async def licenses(org: int = 0)')[1]
     assert 'if not (payload.get("spend_by_year") or {}).get("pending"):' in ep, \
         "a pending payload is cached again, so the chart would stay missing for 6h"
     # The page has to say it, or a missing chart looks like a broken feature.
@@ -266,9 +272,10 @@ def test_both_series_share_one_window_and_disclose_what_it_dropped():
     `by_vendor` lesson (25 of 88 rows under a heading implying all of them)."""
     src = _src()
     assert '_WINDOW_YEARS = 10' in src, "the window constant is gone or renamed"
-    assert src.count('_window(buckets, ') == 2, \
-        "the two series no longer go through the same window helper"
-    for fn in ('_award_by_year', '_build_spend_by_year'):
+    # Three since 2026-09-25: the function trend (Products gap #3) windows too.
+    assert src.count('_window(buckets, ') == 3, \
+        "the year series no longer all go through the same window helper"
+    for fn in ('_award_by_year', '_build_spend_by_year', '_function_by_year'):
         body = _function_body(src, fn)
         assert '"dropped"' in body, f"{fn} no longer reports what the window dropped"
     view = _view()
@@ -325,8 +332,11 @@ def test_the_page_explains_the_gap_as_master_agreements_not_a_matching_failure()
     against it on their own purchase orders — so the honest statement is "filed
     elsewhere", not "unmatched". Every figure is served."""
     src = _src()
-    assert '_MASTER_PREFIXES' in src and 'def _is_master' in src, \
-        "the master/contract split is gone"
+    # The split is modules/contractkind's rule, never a local copy (2026-09-25).
+    assert 'contractkind.is_master(cid)' in _function_body(src, '_build_spend_by_year'), \
+        "the master/contract split is gone, or no longer uses the one owner"
+    assert '_MASTER_PREFIXES' not in src and 'def _is_master' not in src, \
+        "a second copy of the master rule is back in routers/licenses.py"
     body = _function_body(src, '_build_spend_by_year')
     assert '"by_kind"' in body, "the coverage block no longer carries the id-kind split"
     view = _view()

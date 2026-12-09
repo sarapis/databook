@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """Generate dashboard_data.json for the Civil Service Titles page.
 
-Why: The /titles Blade view reads pre-computed analytics from this JSON
-file. It contains aggregated metrics, chart data, and curated lists
+Why: /titles and the Civil Service Reform project site's analysis pages
+(/sites/civil-service-reform/titles and /descriptions) read pre-computed
+analytics from this JSON file. It contains aggregated metrics, chart data, and curated lists
 that would be too expensive to compute on every page load.
 
 Data sources:
   - nyccivilservicetitles table (Socrata nzjr-3966): Title codes, descriptions,
     salary rates, assignment levels, union info
-  - positionschedule table (Socrata f4wx-5ve6): Positions per title per agency
-    — FILTERED TO LATEST PUBLICATION DATE ONLY to avoid historical duplicates
-  - titles_analysis.csv (enrichment): Full Description flag, Effective Date
+  - title_summary and title_agency (build_title_rollups): every per-title count:
+    positions (newest Position Schedule), people (newest Civil List calendar year),
+    active lists, and the same per organisation
+  - titles_analysis.csv: which titles have a DCAS title specification, and its
+    effective date (scripts/rebuild-titles-analysis.py, from the FOIL specs)
 
 This script is called:
   1. Manually: docker exec databook-api python3 api/generate_dashboard.py
-  2. Automatically: via post-ingest hook when nyccivilservicetitles or
-     positionschedule are updated by the data scheduler
+  2. Automatically: by build_title_rollups' hook, right after each rollup build
+     (every ingest of the titles, the Position Schedule, the Civil List, the
+     active lists, provisionals or NYC Jobs)
 """
 import asyncio
 import csv
@@ -24,6 +28,13 @@ import os
 from datetime import datetime
 
 import asyncpg
+
+# Loaded by path: dependency-free, and the tests that mock `modules` still get the real curve.
+import importlib.util as _ilu
+_tc_spec = _ilu.spec_from_file_location(
+    "_titlecoverage", os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules", "titlecoverage.py"))
+titlecoverage = _ilu.module_from_spec(_tc_spec)
+_tc_spec.loader.exec_module(titlecoverage)
 
 
 # Path to enrichment CSV — check multiple possible locations
@@ -48,21 +59,13 @@ OUTPUT_PATH = os.environ.get(
     "/app/shared/dashboard_data.json",
 )
 
-# SQL fragment: filter positionschedule to latest publication date only.
-# Why: The table stores multiple historical snapshots. Without this filter,
-# SUM(POSITIONS) counts the same title across every snapshot, inflating totals.
-PS_LATEST = (
-    'positionschedule WHERE "PUBLICATION DATE" = '
-    '(SELECT MAX("PUBLICATION DATE") FROM positionschedule)'
-)
-
-
 def load_enrichment():
     """Load titles_analysis.csv into a dict keyed by Title Code.
 
-    Why: This CSV contains pre-computed flags (Full Description Yes/No,
-    Effective Date) that aren't in the Socrata source dataset. It was
-    generated from a separate analysis pipeline.
+    Why: whether a title has a DCAS title specification, and the spec's effective
+    date, are not in the Socrata titles dataset. They come from the specs DCAS
+    released under FOIL; scripts/rebuild-titles-analysis.py writes this CSV from
+    them (one row per spec; a title with no row has no spec).
     """
     enrichment = {}
     path = ENRICHMENT_CSV
@@ -82,349 +85,264 @@ def load_enrichment():
     return enrichment
 
 
-async def generate(conn=None):
-    """Generate dashboard_data.json from DB + enrichment CSV.
+# Title codes are spelled three ways across the City's datasets: the titles
+# dataset and the Civil List pad to five characters ("04905"), the position
+# schedule drops the leading zeros ("4905"). Every join goes through this.
+def _code(col):
+    return f"lpad(trim(\"{col}\"), 5, '0')"
 
-    Can be called directly or imported by data_scheduler.py.
+
+TITLES_BY_CODE = (
+    f'SELECT DISTINCT ON ({_code("Title Code")}) '
+    f'{_code("Title Code")} AS c, "Title Description" AS d, '
+    'CAST(NULLIF("Minimum Salary Rate", \'\') AS NUMERIC) AS min_sal, '
+    'CAST(NULLIF("Maximum Salary Rate", \'\') AS NUMERIC) AS max_sal '
+    'FROM nyccivilservicetitles WHERE trim("Title Code") <> \'\' '
+    f'ORDER BY {_code("Title Code")}, "Assignment Level"'
+)
+
+
+FULL_NAMES_SQL = "SELECT title_code AS c, full_name FROM title_name WHERE source <> 'titles'"
+
+
+def _year(d):
+    try:
+        return int(d.split("/")[-1])
+    except (ValueError, AttributeError, IndexError):
+        return None
+
+
+async def generate(conn=None):
+    """Generate dashboard_data.json from DB + the title specifications.
+
+    Two readers: /titles (the City's titles: directory and popular titles) and the
+    Civil Service Reform project site's analysis pages (`analysis`: how the title
+    system is used, and which titles have a specification). Can be called directly
+    or imported by data_scheduler.py.
     """
     own_conn = conn is None
     if own_conn:
-        conn = await asyncpg.connect(
-            user=os.getenv("DB_USER", "postgres"),
-            password=os.getenv("DB_PASSWORD", "secret"),
-            database=os.getenv("DB_NAME", "databook"),
-            host=os.getenv("DB_HOST", "postgres"),
-        )
+        # Credentials through modules/dbcreds (the secret file on prod), as every
+        # other batch script connects (test_dbcreds.py).
+        try:
+            from modules import dbcreds
+        except ImportError:
+            import dbcreds
+        try:
+            from config import Config
+            cfg = Config.db
+        except Exception:
+            cfg = {}
+        conn = await asyncpg.connect(**dbcreds.settings(cfg))
 
-    enrichment = load_enrichment()
+    specs = load_enrichment()
+    data = {"metrics": {}, "charts": {}, "top_lists": {}, "lists": {}, "analysis": {}}
 
-    data = {"metrics": {}, "charts": {}, "top_lists": {}, "lists": {}}
-
-    # Get latest publication date for logging
-    latest_pub = await conn.fetchval(
-        'SELECT MAX("PUBLICATION DATE") FROM positionschedule'
-    )
+    # ⚠ ONE OWNER: every per-title count comes from the Title Explorer's rollups
+    # (build_title_rollups: title_summary, title_agency), so /titles, the title
+    # pages, MCP and this analysis print the same figure (site_consistency checks
+    # /titles against it). The rollup hook calls this generator AFTER each build.
+    if not await conn.fetchval("SELECT to_regclass('public.title_summary') IS NOT NULL"):
+        raise RuntimeError("title_summary is missing: run build_title_rollups.py --apply first")
+    summ = [dict(r) for r in await conn.fetch(
+        "SELECT title_code AS c, title, people, salaried, in_titles_dataset, positions, positions_agencies, lists, cl_year, ps_publication "
+        "FROM title_summary")]
+    if not summ:
+        raise RuntimeError("title_summary is empty: run build_title_rollups.py --apply first")
+    pubd = next((r["ps_publication"] for r in summ if r["ps_publication"]), None)
+    latest_pub = pubd.strftime("%Y%m%d") if pubd else None
     print(f"  Using PUBLICATION DATE = {latest_pub}")
 
-    # --- Metrics ---
-    total_rows = await conn.fetchval(
-        'SELECT COUNT(DISTINCT "Title Code") FROM nyccivilservicetitles'
-    )
-    data["metrics"]["total_rows"] = total_rows
+    titles = {r["c"]: dict(r) for r in await conn.fetch(TITLES_BY_CODE)}
+    # The full name where the titles dataset cut it at 30 characters (title_name, built by
+    # build_title_rollups just before this runs; modules/titlenames owns the rule).
+    if await conn.fetchval("SELECT to_regclass('public.title_name') IS NOT NULL"):
+        for r in await conn.fetch(FULL_NAMES_SQL):
+            if r["c"] in titles:
+                titles[r["c"]]["d"] = r["full_name"]
+    # The shapes the code below has always read: positions, the agencies holding them
+    # (organisations, merged by identity: agencyalias), a name for unlisted codes.
+    ps = {r["c"]: {"pos": r["positions"], "agencies": r["positions_agencies"], "name": r["title"]}
+          for r in summ if r["positions"]}
+    # Text, as the Civil List stores "CALENDAR YEAR" and the pages have always read it.
+    cl_year = next((str(r["cl_year"]) for r in summ if r["cl_year"]), None)
+    cl = {r["c"]: r["people"] for r in summ if r["people"]}
+    on_list = {r["c"] for r in summ if r["lists"]}
 
-    try:
-        cnt_titles_pos = await conn.fetchval(
-            f'SELECT COUNT(DISTINCT "TITLE CODE") FROM {PS_LATEST} '
-            'AND CAST("POSITIONS" AS INTEGER) > 0'
-        )
-    except Exception:
-        cnt_titles_pos = 0
-    data["metrics"]["cnt_titles_pos"] = cnt_titles_pos
+    def pos(c):
+        return int((ps.get(c) or {}).get("pos") or 0)
 
-    try:
-        total_positions = await conn.fetchval(
-            f'SELECT SUM(CAST("POSITIONS" AS INTEGER)) FROM {PS_LATEST}'
-        )
-    except Exception:
-        total_positions = 0
-    data["metrics"]["total_positions"] = total_positions or 0
+    def has_spec(c):
+        return specs.get(c, {}).get("full_desc") == "Yes"
 
-    # Individual positions = same as total_positions (sum of all positions
-    # in the latest publication date snapshot)
-    data["metrics"]["individual_positions"] = total_positions or 0
-
+    # --- /titles: the City's titles ---
+    total_positions = sum(int(r["pos"] or 0) for r in ps.values())
+    data["metrics"]["total_rows"] = len(titles)
+    data["metrics"]["cnt_titles_pos"] = sum(1 for c in titles if pos(c) > 0)
+    data["metrics"]["total_positions"] = total_positions
     data["metrics"]["pct_titles_pos"] = (
-        round(cnt_titles_pos / total_rows * 100, 1) if total_rows else 0
+        round(data["metrics"]["cnt_titles_pos"] / len(titles) * 100, 1) if titles else 0
     )
+    data["metrics"]["publication_date"] = str(latest_pub or "")
 
-    # Full description stats from enrichment CSV
-    has_desc = sum(1 for v in enrichment.values() if v["full_desc"] == "Yes")
-    data["metrics"]["cnt_full_desc"] = has_desc
-    data["metrics"]["pct_full_desc"] = (
-        round(has_desc / total_rows * 100, 1) if total_rows else 0
+    master = []
+    for c, t in titles.items():
+        master.append({
+            "Title Code": c,
+            "Title Description": t["d"],
+            "Minimum Salary": t["min_sal"],
+            "Maximum Salary": t["max_sal"],
+            "Scheduled Positions": pos(c),
+            "Agencies": int((ps.get(c) or {}).get("agencies") or 0),
+            "Full Description": "Yes" if has_spec(c) else "No",
+        })
+    master.sort(key=lambda r: r["Scheduled Positions"], reverse=True)
+    data["lists"]["master_list"] = master
+    data["top_lists"]["agencies"] = [
+        {
+            "Title Code": r["Title Code"],
+            "Title Description": r["Title Description"],
+            "Minimum Salary": r["Minimum Salary"],
+            "Maximum Salary": r["Maximum Salary"],
+            "Total Positions using this Title": r["Scheduled Positions"],
+        }
+        for r in master[:8]
+    ]
+
+    # --- analysis: the Civil Service Reform project site ---
+    a = data["analysis"]
+    a["civil_list_year"] = cl_year
+    a["publication_date"] = str(latest_pub or "")
+
+    # Where each title in the City's titles dataset turns up: scheduled positions,
+    # people on the Civil List in its latest year, an active eligible list.
+    combos = {}
+    for c in titles:
+        key = (pos(c) > 0, c in cl, c in on_list)
+        combos[key] = combos.get(key, 0) + 1
+    a["presence"] = [
+        {"positions": k[0], "civil_list": k[1], "active_list": k[2], "titles": n}
+        for k, n in sorted(combos.items(), reverse=True)
+    ]
+    dormant = [c for c in titles if pos(c) == 0 and c not in cl and c not in on_list]
+    a["dormant"] = sorted(
+        [
+            {
+                "code": c,
+                "title": titles[c]["d"],
+                "effective": specs.get(c, {}).get("effective_date", ""),
+                "spec": has_spec(c),
+            }
+            for c in dormant
+        ],
+        key=lambda r: r["code"],
     )
+    # How few titles hold how much of the salaried workforce (modules/titlecoverage; an
+    # agency user's suggestion, 2026-11-14). From the rollup's own counts, so it agrees with
+    # the /titles explorer's totals (site_consistency checks the listed total).
+    a["coverage"] = titlecoverage.coverage(summ)
+    a["in_use_no_positions"] = sum(1 for c in titles if pos(c) == 0 and (c in cl or c in on_list))
 
-    # Positions with full descriptions
-    try:
-        title_codes_with_desc = [
-            k for k, v in enrichment.items() if v["full_desc"] == "Yes"
-        ]
-        if title_codes_with_desc:
-            placeholders = ", ".join(
-                f"${i+1}" for i in range(len(title_codes_with_desc))
-            )
-            cnt_pos_desc = await conn.fetchval(
-                f'SELECT COALESCE(SUM(CAST("POSITIONS" AS INTEGER)), 0) '
-                f'FROM {PS_LATEST} AND "TITLE CODE" IN ({placeholders})',
-                *title_codes_with_desc,
-            )
-        else:
-            cnt_pos_desc = 0
-    except Exception:
-        cnt_pos_desc = 0
-    data["metrics"]["cnt_positions_full_desc"] = cnt_pos_desc or 0
-    data["metrics"]["pct_positions_full_desc"] = (
-        round((cnt_pos_desc or 0) / max(total_positions or 1, 1) * 100, 1)
+    # Positions per title (the old /titles bucket chart, with codes matched).
+    buckets = [("0", 0, 0), ("1-5", 1, 5), ("6-20", 6, 20), ("21-50", 21, 50),
+               ("51-100", 51, 100), ("101-500", 101, 500), ("500+", 501, 10**9)]
+    a["buckets"] = [
+        {"label": lbl, "titles": sum(1 for c in titles if lo <= pos(c) <= hi)}
+        for lbl, lo, hi in buckets
+    ]
+
+    # Codes in use that the titles dataset does not list (the Department of
+    # Education's pedagogical titles, CUNY, the Transit Authority).
+    unlisted_ps = sorted(
+        [{"code": c, "title": r["name"], "positions": int(r["pos"] or 0)}
+         for c, r in ps.items() if c not in titles],
+        key=lambda r: r["positions"], reverse=True,
     )
-
-    # Title ages from enrichment CSV
-    ages = []
-    for code, info in enrichment.items():
-        if info["effective_date"]:
-            try:
-                dt = datetime.strptime(info["effective_date"], "%m/%d/%Y")
-                age = (datetime.now() - dt).days / 365.25
-                ages.append((code, info, age))
-            except ValueError:
-                pass
-
-    if ages:
-        ages.sort(key=lambda x: x[2], reverse=True)
-        data["metrics"]["oldest_title_age"] = round(ages[0][2], 1)
-        oldest_code = ages[0][0]
-        oldest_desc = await conn.fetchval(
-            'SELECT "Title Description" FROM nyccivilservicetitles '
-            'WHERE "Title Code" = $1 LIMIT 1',
-            oldest_code,
-        )
-        data["metrics"]["oldest_title_name"] = oldest_desc or oldest_code
-        age_vals = [a[2] for a in ages]
-        data["metrics"]["avg_age"] = round(sum(age_vals) / len(age_vals), 1)
-        sorted_ages = sorted(age_vals)
-        mid = len(sorted_ages) // 2
-        data["metrics"]["median_age"] = (
-            round(sorted_ages[mid], 1)
-            if len(sorted_ages) % 2
-            else round((sorted_ages[mid - 1] + sorted_ages[mid]) / 2, 1)
-        )
-    else:
-        data["metrics"]["oldest_title_age"] = 0
-        data["metrics"]["oldest_title_name"] = "N/A"
-        data["metrics"]["avg_age"] = 0
-        data["metrics"]["median_age"] = 0
-
-    # --- Charts ---
-    # Timeline chart (titles by effective date year)
-    year_counts = {}
-    for _, info, _ in ages:
-        try:
-            year = info["effective_date"].split("/")[-1]
-            year_counts[year] = year_counts.get(year, 0) + 1
-        except (IndexError, ValueError):
-            pass
-    sorted_years = sorted(year_counts.items())
-    data["charts"]["timeline"] = {
-        "years": [y for y, _ in sorted_years],
-        "counts": [c for _, c in sorted_years],
+    a["unlisted_positions"] = {
+        "codes": len(unlisted_ps),
+        "positions": sum(r["positions"] for r in unlisted_ps),
+        "of_positions": total_positions,
+        "top": unlisted_ps[:15],
+    }
+    cl_total = sum(cl.values())
+    # Per agency from title_agency (title x organisation, the Civil List's newest
+    # calendar year), the one owner of a title's people at an agency.
+    unlisted_cl = await conn.fetch(
+        'SELECT agency, SUM(people)::int AS people, COUNT(DISTINCT title_code) AS codes '
+        'FROM title_agency WHERE people > 0 AND title_code <> ALL($1::text[]) '
+        'GROUP BY 1 ORDER BY 2 DESC, 1',
+        list(titles),
+    )
+    a["unlisted_civil_list"] = {
+        "people": sum(r["people"] for r in unlisted_cl),
+        "codes": sum(1 for c in cl if c not in titles),
+        "of_people": cl_total,
+        "agencies": [dict(r) for r in unlisted_cl[:12]],
     }
 
-    # Bucket chart (distribution of positions per title — latest pub date only)
-    try:
-        buckets_raw = await conn.fetch(
-            f'SELECT "TITLE CODE", SUM(CAST("POSITIONS" AS INTEGER)) as pos '
-            f'FROM {PS_LATEST} GROUP BY "TITLE CODE"'
-        )
-        bucket_map = {
-            "0": 0, "1-5": 0, "6-20": 0, "21-50": 0,
-            "51-100": 0, "101-500": 0, "500+": 0,
-        }
-        for r in buckets_raw:
-            p = r["pos"]
-            if p == 0: bucket_map["0"] += 1
-            elif p <= 5: bucket_map["1-5"] += 1
-            elif p <= 20: bucket_map["6-20"] += 1
-            elif p <= 50: bucket_map["21-50"] += 1
-            elif p <= 100: bucket_map["51-100"] += 1
-            elif p <= 500: bucket_map["101-500"] += 1
-            else: bucket_map["500+"] += 1
-        data["charts"]["buckets"] = {
-            "labels": list(bucket_map.keys()),
-            "values": list(bucket_map.values()),
-        }
-    except Exception as e:
-        print(f"  Bucket chart warning: {e}")
-        data["charts"]["buckets"] = {"labels": [], "values": []}
+    # Title specifications: which listed titles have one, measured against the
+    # titles that are used (positions or people), not against all 2,600 codes.
+    used = [c for c in titles if pos(c) > 0 or c in cl]
+    listed_positions = sum(pos(c) for c in titles)
+    listed_people = sum(n for c, n in cl.items() if c in titles)
+    a["specs"] = {
+        "files": len(specs),
+        "titles": sum(1 for c in titles if has_spec(c)),
+        "of_titles": len(titles),
+        "used_titles": len(used),
+        "used_with_spec": sum(1 for c in used if has_spec(c)),
+        "positions_with_spec": sum(pos(c) for c in titles if has_spec(c)),
+        "of_listed_positions": listed_positions,
+        "people_with_spec": sum(n for c, n in cl.items() if c in titles and has_spec(c)),
+        "of_listed_people": listed_people,
+        "not_in_titles": sum(1 for c in specs if c not in titles),
+    }
+    a["missing_specs"] = sorted(
+        [{"code": c, "title": titles[c]["d"], "positions": pos(c), "people": cl.get(c, 0)}
+         for c in used if not has_spec(c)],
+        key=lambda r: (r["people"], r["positions"]), reverse=True,
+    )
+    by_agency = await conn.fetch(
+        'SELECT agency, SUM(positions)::int AS positions FROM title_agency '
+        'WHERE positions > 0 AND title_code = ANY($1::text[]) AND agency IS NOT NULL '
+        'GROUP BY 1 ORDER BY 2 DESC, 1',
+        [c for c in titles if not has_spec(c)],
+    )
+    a["missing_by_agency"] = [dict(r) for r in by_agency]
 
-    # Agency pie chart — titles missing descriptions by agency
-    try:
-        codes_no_desc = [
-            k for k, v in enrichment.items() if v["full_desc"] != "Yes"
-        ]
-        if codes_no_desc:
-            placeholders = ", ".join(
-                f"${i+1}" for i in range(len(codes_no_desc))
-            )
-            agency_no_desc = await conn.fetch(
-                f'SELECT "AGENCY NAME" as "Agency Name", '
-                f'SUM(CAST("POSITIONS" AS INTEGER)) as "Scheduled Positions" '
-                f'FROM {PS_LATEST} AND "TITLE CODE" IN ({placeholders}) '
-                f'AND "AGENCY NAME" IS NOT NULL '
-                f'GROUP BY "AGENCY NAME" '
-                f'ORDER BY "Scheduled Positions" DESC',
-                *codes_no_desc,
-            )
-            data["charts"]["agency_no_desc"] = [dict(r) for r in agency_no_desc]
-        else:
-            data["charts"]["agency_no_desc"] = []
-    except Exception as e:
-        print(f"  Agency pie chart warning: {e}")
-        data["charts"]["agency_no_desc"] = []
-
-    # --- Top Lists ---
-    # Popular titles (top 8 by positions — latest pub date only)
-    # Why: Use subqueries to aggregate positions per title code first,
-    # then join to titles with DISTINCT ON to avoid duplicates from
-    # multiple assignment levels with different salary rates.
-    try:
-        top_titles = await conn.fetch(
-            'SELECT DISTINCT ON (pos_agg."Title Code") '
-            'pos_agg."Title Code", t."Title Description", '
-            'CAST(t."Minimum Salary Rate" AS NUMERIC) as "Minimum Salary", '
-            'CAST(t."Maximum Salary Rate" AS NUMERIC) as "Maximum Salary", '
-            'pos_agg.total_pos as "Total Positions using this Title" '
-            'FROM ('
-            '  SELECT "TITLE CODE" as "Title Code", '
-            '  SUM(CAST("POSITIONS" AS INTEGER)) as total_pos '
-            f'  FROM {PS_LATEST} '
-            '  GROUP BY "TITLE CODE"'
-            ') pos_agg '
-            'JOIN nyccivilservicetitles t ON t."Title Code" = pos_agg."Title Code" '
-            'ORDER BY pos_agg."Title Code", t."Assignment Level" '
-        )
-        # Sort by positions descending and take top 8
-        top_list = sorted(
-            [dict(r) for r in top_titles],
-            key=lambda x: x["Total Positions using this Title"],
-            reverse=True,
-        )[:8]
-        data["top_lists"]["agencies"] = top_list
-    except Exception as e:
-        print(f"  Popular titles warning: {e}")
-        data["top_lists"]["agencies"] = []
-
-    # Top 10 for chart
-    try:
-        top10 = await conn.fetch(
-            'SELECT DISTINCT ON (pos_agg."Title Code") '
-            'pos_agg."Title Code", t."Title Description", '
-            'pos_agg.total_pos as "Total Positions using this Title" '
-            'FROM ('
-            '  SELECT "TITLE CODE" as "Title Code", '
-            '  SUM(CAST("POSITIONS" AS INTEGER)) as total_pos '
-            f'  FROM {PS_LATEST} '
-            '  GROUP BY "TITLE CODE"'
-            ') pos_agg '
-            'JOIN nyccivilservicetitles t ON t."Title Code" = pos_agg."Title Code" '
-            'ORDER BY pos_agg."Title Code", t."Assignment Level" '
-        )
-        top10_sorted = sorted(
-            [dict(r) for r in top10],
-            key=lambda x: x["Total Positions using this Title"],
-            reverse=True,
-        )[:10]
-        data["top_lists"]["total"] = top10_sorted
-    except Exception as e:
-        print(f"  Top 10 warning: {e}")
-        data["top_lists"]["total"] = []
-
-    # Oldest titles (from enrichment dates)
-    if ages:
-        oldest_rows = []
-        for code, info, age in ages:
-            desc = await conn.fetchval(
-                'SELECT "Title Description" FROM nyccivilservicetitles '
-                'WHERE "Title Code" = $1 LIMIT 1',
-                code,
-            )
-            pos = await conn.fetchval(
-                f'SELECT COALESCE(SUM(CAST("POSITIONS" AS INTEGER)), 0) '
-                f'FROM {PS_LATEST} AND "TITLE CODE" = $1',
-                code,
-            )
-            oldest_rows.append({
-                "Title Code": code,
-                "Title Description": desc or code,
-                "Effective Date": info["effective_date"],
-                "Total Positions using this Title": pos or 0,
+    # How old the specifications are: decade of the effective date, for every spec
+    # and for the specs of titles still in use; and the oldest specs still in use.
+    decades, used_decades, old_in_use = {}, {}, []
+    for c, info in specs.items():
+        y = _year(info.get("effective_date", ""))
+        if not y:
+            continue
+        dec = f"{y // 10 * 10}s"
+        decades[dec] = decades.get(dec, 0) + 1
+        if c in titles and (pos(c) > 0 or c in cl):
+            used_decades[dec] = used_decades.get(dec, 0) + 1
+            old_in_use.append({
+                "code": c, "title": titles[c]["d"], "effective": info["effective_date"],
+                "year": y, "positions": pos(c), "people": cl.get(c, 0),
             })
-        data["top_lists"]["oldest"] = oldest_rows
-    else:
-        data["top_lists"]["oldest"] = []
-
-    # --- Lists ---
-    # Master list for DataTable — one row per unique Title Code
-    # Why: Use a LEFT JOIN with pre-aggregated stats instead of correlated
-    # subqueries. The old approach ran 2 subqueries per title row against
-    # positionschedule, causing statement timeouts on production.
-    try:
-        master = await conn.fetch(
-            'WITH pos_stats AS ('
-            '  SELECT "TITLE CODE" as tc, '
-            '    SUM(CAST("POSITIONS" AS INTEGER)) as total_pos, '
-            '    COUNT(DISTINCT "AGENCY NAME") as agency_cnt '
-            f'  FROM {PS_LATEST} '
-            '  GROUP BY "TITLE CODE"'
-            ') '
-            'SELECT DISTINCT ON (t."Title Code") '
-            't."Title Code", t."Title Description", '
-            'CAST(t."Minimum Salary Rate" AS NUMERIC) as "Minimum Salary", '
-            'CAST(t."Maximum Salary Rate" AS NUMERIC) as "Maximum Salary", '
-            'COALESCE(ps.total_pos, 0) as "Scheduled Positions", '
-            'COALESCE(ps.agency_cnt, 0) as "Agencies" '
-            'FROM nyccivilservicetitles t '
-            'LEFT JOIN pos_stats ps ON ps.tc = t."Title Code" '
-            'ORDER BY t."Title Code", t."Assignment Level"'
-        )
-        master_list = []
-        for r in master:
-            row = dict(r)
-            code = row["Title Code"]
-            info = enrichment.get(code, {})
-            row["Full Description"] = info.get("full_desc", "") or ""
-            master_list.append(row)
-        # Sort by Scheduled Positions descending
-        master_list.sort(
-            key=lambda x: x["Scheduled Positions"], reverse=True
-        )
-        data["lists"]["master_list"] = master_list
-    except Exception as e:
-        print(f"  Master list warning: {e}")
-        data["lists"]["master_list"] = []
-
-    # Titles missing descriptions — all of them, sorted by positions
-    try:
-        codes_no_desc_sorted = [
-            (k, v) for k, v in enrichment.items() if v["full_desc"] != "Yes"
-        ]
-        no_desc_rows = []
-        for code, info in codes_no_desc_sorted:
-            desc = await conn.fetchval(
-                'SELECT "Title Description" FROM nyccivilservicetitles '
-                'WHERE "Title Code" = $1 LIMIT 1',
-                code,
-            )
-            pos = await conn.fetchval(
-                f'SELECT COALESCE(SUM(CAST("POSITIONS" AS INTEGER)), 0) '
-                f'FROM {PS_LATEST} AND "TITLE CODE" = $1',
-                code,
-            )
-            no_desc_rows.append({
-                "Title Code": code,
-                "Title Description": desc or code,
-                "Total Positions using this Title": pos or 0,
-            })
-        no_desc_rows.sort(
-            key=lambda x: x["Total Positions using this Title"], reverse=True
-        )
-        data["lists"]["no_desc"] = no_desc_rows
-    except Exception as e:
-        print(f"  No-desc list warning: {e}")
-        data["lists"]["no_desc"] = []
+    a["spec_decades"] = [
+        {"decade": d, "specs": decades[d], "in_use": used_decades.get(d, 0)}
+        for d in sorted(decades)
+    ]
+    old_in_use.sort(key=lambda r: (r["year"], -r["people"]))
+    a["oldest_in_use"] = old_in_use[:100]
+    pre1990 = [r for r in old_in_use if r["year"] < 1990]
+    a["pre1990_in_use"] = {
+        "titles": len(pre1990),
+        "people": sum(r["people"] for r in pre1990),
+        "positions": sum(r["positions"] for r in pre1990),
+    }
+    years = sorted(r["year"] for r in old_in_use)
+    a["median_spec_year_in_use"] = years[len(years) // 2] if years else None
 
     if own_conn:
         await conn.close()
 
-    # Write output
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
 
     def decimal_default(obj):
@@ -437,14 +355,9 @@ async def generate(conn=None):
         json.dump(data, f, indent=2, default=decimal_default)
 
     print(f"  Generated {OUTPUT_PATH}")
-    print(f"    Titles: {data['metrics']['total_rows']}")
-    print(f"    Positions: {data['metrics']['total_positions']:,}")
-    print(f"    Full descriptions: {data['metrics']['cnt_full_desc']}")
-    print(f"    With effective dates: {len(ages)}")
-    print(f"    Master list: {len(data['lists']['master_list'])} rows")
-    print(f"    No-desc titles: {len(data['lists']['no_desc'])}")
-    print(f"    Popular titles: {len(data['top_lists']['agencies'])}")
-
+    print(f"    Titles: {len(titles)}  positions: {total_positions:,}")
+    print(f"    Specs: {a['specs']['titles']} of {len(titles)} titles; "
+          f"dormant {len(dormant)}; unlisted positions {a['unlisted_positions']['positions']:,}")
     return data
 
 

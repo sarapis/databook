@@ -262,7 +262,12 @@ def test_the_home_controller_passes_the_capital_payload():
     NAMES each view-data key, so the card renders em dashes — not an error —
     if the key is not passed."""
     ctrl = _read(ROOT_CTRL)
-    assert re.search(r"'capital'\s*=>\s*DatabookAPI::reqOCE\('/get/capital/overview'\)", ctrl), (
+    # Directly, or through LastGood::fetchMany (the home page never waits on a
+    # slow api, 2026-10-04): the endpoint is what must not drift.
+    direct = re.search(r"'capital'\s*=>\s*DatabookAPI::reqOCE\('/get/capital/overview'[,)]", ctrl)
+    many = re.search(r"'(home:[a-z-]+)'\s*=>\s*'/get/capital/overview'", ctrl)
+    via_many = many and re.search(r"'capital'\s*=>\s*\$api\['" + re.escape(many.group(1)) + r"'\]", ctrl)
+    assert direct or via_many, (
         'root() must pass the capital payload from the same endpoint '
         '/procurement and the Overview read, or the front page can drift from them')
 

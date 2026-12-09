@@ -24,7 +24,14 @@ import re
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..'))
 DOCKERFILE = os.path.join(ROOT, 'api/Dockerfile.mcp')
+PINS = os.path.join(ROOT, 'api/mcp-dependencies')
 MCP_SERVER = os.path.join(ROOT, 'api/mcp_server.py')
+PIN = re.compile(r'^[A-Za-z0-9._-]+(\[[A-Za-z0-9,._-]+\])?==[A-Za-z0-9.+!_-]+$')
+
+# ⚠ 2026-09-30: the six version RANGES that followed the incident still drifted (a
+# fresh build resolved 17 packages newer than prod's MCP container), so every
+# package is now pinned exactly in `mcp-dependencies`, from prod's `pip freeze`.
+# These guards read that file; the Dockerfile must install from it and nothing else.
 
 
 def _read(path):
@@ -32,37 +39,42 @@ def _read(path):
         return fh.read()
 
 
-def _install_args():
-    """The pip install arguments, with COMMENTS STRIPPED.
+def _pins():
+    """`name==version` lines of mcp-dependencies, comments stripped (the header
+    names `mcp` and `2.0`; prose is not a pin)."""
+    return [l.strip() for l in _read(PINS).splitlines()
+            if l.strip() and not l.lstrip().startswith('#')]
 
-    ⚠ Comments are stripped because the block above the install carries a long
-    explanation that names `mcp`, `2.0` and `fastmcp`. A scan that reads prose as
-    code reports problems that are not there — this repo has paid for that
-    mistake three times, most recently earlier today.
-    """
-    src = _read(DOCKERFILE)
-    code = '\n'.join(l for l in src.splitlines() if not l.lstrip().startswith('#'))
-    m = re.search(r'RUN pip install[^\n]*((?:\n[^\n]*)*?)(?=\n[A-Z]{2,}|\Z)', code)
-    assert m, "could not find the pip install block in Dockerfile.mcp"
-    body = m.group(0)
-    args = re.findall(r"['\"]?([A-Za-z0-9_.\-]+(?:[<>=!,][^\s'\"\\]+)*)['\"]?",
-                      body.replace('\\', ' '))
-    return body, [a for a in args if a not in ('RUN', 'pip', 'install', 'no-cache-dir')]
+
+def _code(path):
+    return '\n'.join(l for l in _read(path).splitlines() if not l.lstrip().startswith('#'))
 
 
 def test_the_mcp_package_is_pinned_below_2():
     """2.x removed `mcp.server.fastmcp`; the code imports it."""
-    body, _args = _install_args()
-    m = re.search(r"mcp(?P<spec>[<>=!,\d.]*)", body)
-    assert m, "the mcp requirement vanished from Dockerfile.mcp"
-    spec = m.group('spec')
-    assert spec, (
-        "`mcp` is INSTALLED UNPINNED again. It released 2.0.0, which removed "
+    mcp = [l for l in _pins() if re.split(r'[\[=]', l, maxsplit=1)[0].lower() == 'mcp']
+    assert mcp, "the mcp requirement vanished from mcp-dependencies"
+    assert PIN.match(mcp[0]), (
+        "`mcp` is not pinned exactly again. It released 2.0.0, which removed "
         "mcp.server.fastmcp, and the next rebuild took the MCP server down for "
         "16.5 hours.")
-    assert re.search(r'<\s*2', spec), (
-        f"`mcp` is pinned as '{spec}' with no upper bound below 2.0 — 2.x does "
-        "not provide mcp.server.fastmcp")
+    assert int(mcp[0].split('==')[1].split('.')[0]) < 2, (
+        f"`mcp` is pinned as '{mcp[0]}' — 2.x does not provide mcp.server.fastmcp")
+
+
+def test_every_mcp_package_is_pinned_exactly():
+    pins = _pins()
+    loose = [l for l in pins if not PIN.match(l)]
+    assert not loose, f'unpinned or range-pinned MCP dependencies: {loose}'
+    names = [re.split(r'[\[=]', l, maxsplit=1)[0].lower().replace('_', '-') for l in pins]
+    assert len(names) == len(set(names)), 'a package is listed twice'
+
+
+def test_the_image_installs_only_from_the_pin_file():
+    code = _code(DOCKERFILE)
+    assert 'COPY mcp-dependencies ./mcp-dependencies' in code
+    installs = [l.strip() for l in code.splitlines() if 'pip install' in l]
+    assert installs == ['RUN uv pip install --system --no-cache --compile-bytecode -r mcp-dependencies'], installs
 
 
 def test_the_imports_that_2x_removed_are_still_the_ones_we_depend_on():
@@ -77,14 +89,10 @@ def test_the_imports_that_2x_removed_are_still_the_ones_we_depend_on():
         "mcp_server.py no longer imports from mcp.server.fastmcp.server"
 
 
-def test_the_guard_can_see_a_real_unpinned_dependency():
-    """⚠ ASSERT THE SCANNER WORKS. A parser that finds nothing passes every
-    other test in this file vacuously. The five siblings are genuinely unpinned,
-    so if the parser cannot see them it is not reading the install block at all.
-    """
-    _body, args = _install_args()
-    bare = [a for a in args if not re.search(r'[<>=]', a)]
-    assert len(args) >= 5, f"only parsed {len(args)} install args: {args}"
-    assert bare, (
-        "the parser found no unpinned args at all — either everything is now "
-        "pinned (good, update this test) or the parser is broken (likelier)")
+def test_the_guard_can_see_the_real_pins():
+    """⚠ ASSERT THE SCANNER WORKS. A reader that finds nothing passes every other
+    test here vacuously: the full freeze is dozens of packages and names the
+    server's own direct dependencies."""
+    names = {re.split(r'[\[=]', l, maxsplit=1)[0].lower() for l in _pins()}
+    assert len(names) > 30, f"only {len(names)} pins read: {sorted(names)}"
+    assert {'mcp', 'asyncpg', 'starlette', 'uvicorn', 'aiohttp', 'cachetools'} <= names

@@ -3,6 +3,11 @@
      ⚠ Emitted from @section('head'), i.e. BEFORE the stylesheet links, so every
      selector here must be a name databook-components.css does not carry. --}}
 <style>
+    /* ⚠ A ranked-list table inside a chart card scrolls sideways on a phone rather
+       than being clipped: the card hides overflow, and a 3-column list with nowrap
+       headers ran 45-125px past a 390px screen on the Overview and Agreements pages
+       (measured 2026-09-24). */
+    .ds-scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
     /* A band = one submenu page, on its own horizontal strip. The rule doing the
        work is the top border: it separates the bands without adding a box around
        each, which would read as five cards rather than one page. */
@@ -11,7 +16,7 @@
     .ds-band-head { display: flex; align-items: flex-start; justify-content: space-between;
                     gap: var(--db-space-3); flex-wrap: wrap; margin-bottom: var(--db-space-3); }
     .ds-band-title { margin: 0 0 var(--db-space-1); }
-    .ds-band-lead { margin: 0; max-width: 62ch; color: var(--db-text-muted); }
+    .ds-band-lead { margin: 0; color: var(--db-text-muted); }
     /* ⚠ The CTA must not stretch on a narrow screen: `flex-wrap` drops it onto its
        own line, and a 100%-wide button there reads as a form submit. */
     .ds-band-cta { flex: 0 0 auto; white-space: nowrap; }
@@ -63,6 +68,11 @@
     .ds-bar-val { font-variant-numeric: tabular-nums; font-weight: var(--db-weight-semibold); }
     .ds-bar-track { grid-column: 1 / -1; height: 6px; background: var(--db-navy-050); border-radius: 3px; }
     .ds-bar-track i { display: block; height: 100%; background: var(--db-primary); border-radius: 3px; }
+    /* The kind bars: the share rides beside the value; the abstention ("Not yet
+       classified") is a finding, not a category, so it takes the neutral. */
+    .ds-kind-bars { padding: 0 var(--db-space-2); }
+    .ds-bar-share { font-weight: var(--db-weight-normal); color: var(--db-text-muted); font-size: var(--db-text-2xs); }
+    .ds-bar-abstain .ds-bar-track i { background: var(--db-gray-600); }
     /* Secondary notes, one click away: the first sentence of each section stays
        visible, the qualifications live here. */
     .lic-more { margin-top: var(--db-space-1); font-size: var(--db-text-sm); }

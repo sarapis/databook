@@ -50,6 +50,7 @@ INDEXES: List[Tuple[str, str, str]] = [
     ("idx_solic_epin_trgm",       "solicitations",         'gin ("EPIN" gin_trgm_ops)'),
     ("idx_capproj_desc_trgm",     "capitalprojectslist",   'gin (description gin_trgm_ops)'),
     ("idx_capproj_desc_fts",      "capitalprojectslist",   "gin (to_tsvector('english', description))"),
+    ("idx_facilitydb_facname_trgm", "facilitydb",          'gin (facname gin_trgm_ops)'),   # site search's Facilities (2026-12-03)
     ("idx_crol_shorttitle_trgm",  "crol",                  'gin ("ShortTitle" gin_trgm_ops)'),
     ("idx_crol_shorttitle_fts",   "crol",                  "gin (to_tsvector('english', \"ShortTitle\"))"),
     # ⚠ THE NOTICE BODY, and it is NOT for interactive search — it exists so
@@ -86,8 +87,8 @@ INDEXES: List[Tuple[str, str, str]] = [
     # search itself is not built (ranking makes it O(matches): "construction"
     # goes 150ms/7,893 rows to 831ms/15,321).
     ("idx_crol_body_fts",         "crol",                  "gin (to_tsvector('simple', coalesce(\"AdditionalDescription1\", '')))"),
-    ("idx_schools_name_trgm",     "schoollocations",       'gin (location_name gin_trgm_ops)'),
-    ("idx_schools_name_fts",      "schoollocations",       "gin (to_tsvector('english', location_name))"),
+    ("idx_school_register_name_trgm", "school_register",   'gin (name gin_trgm_ops)'),
+    ("idx_school_register_name_fts",  "school_register",   "gin (to_tsvector('english', name))"),
     ("idx_cla_name_trgm",         "civillistactive",       'gin ((("First Name" || \' \' || "Last Name")) gin_trgm_ops)'),
     ("idx_gb_name_trgm",          "nycgreenbook",          'gin ((("First Name" || \' \' || "Last Name")) gin_trgm_ops)'),
     # ⚠ THE PEOPLE-SEARCH TRIGRAMS, moved here from a THIRD declaration site —

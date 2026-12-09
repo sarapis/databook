@@ -16,8 +16,10 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response, Header
-from modules.postgrex.asyncmodel import PostgresModelAsync
-from modules import orgfilter
+from postgrex import PostgresModelAsync  # ONE pool per process: test_one_postgres_pool.py
+from modules import orgfilter, contractgrain, contractkind
+from modules import agencyalias  # the ONE owner of "which organisation is this agency string"
+from modules import solicitationscope  # "Release Date" is M/D/YYYY TEXT: sort the parsed date
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,40 @@ def _org_url(agency_id: str, slug: str) -> str:
     return f"{PUBLIC_BASE}/o/{agency_id}-{slug}"
 
 
+def _like_escape(s: str) -> str:
+    """A caller's text as a LITERAL inside an ILIKE pattern (Postgres's escape character is `\\`)."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+# {org id: [every stored agency string naming it]}, from contracts and solicitations, rebuilt hourly.
+_spellings: dict = {"ts": 0.0, "map": {}}
+
+
+async def _agency_spellings(org_id: int, name: str) -> list:
+    """Every `contracts.agency` / `solicitations."Agency"` string that names this organisation,
+    upper-cased and trimmed, resolved through `agencyalias.resolve_many` (the one owner).
+
+    ⚠⚠ BY IDENTITY, NEVER THE ORG'S NAME (CLAUDE.md; review 2026-11-14 M15). The summary matched
+    `LOWER(TRIM(agency)) = LOWER(TRIM(<org name>))`, and for the agencies PASSPort files under
+    another string (OTI's contracts sit under "DEPARTMENT OF INFORMATION TECHNOLOGY AND
+    TELECOMMUNICATIONS") that answered `count: 0, committed: 0` for an hour. An organisation no
+    stored string resolves to keeps its own name, as before."""
+    if time.time() - _spellings["ts"] > _CACHE_TTL:
+        rows = await PostgresModelAsync.select_safe(
+            "SELECT DISTINCT TRIM(agency) AS a FROM contracts WHERE agency IS NOT NULL AND TRIM(agency) <> '' "
+            "UNION SELECT DISTINCT TRIM(\"Agency\") FROM solicitations "
+            "WHERE \"Agency\" IS NOT NULL AND TRIM(\"Agency\") <> ''", [])
+        stored = [r["a"] for r in rows or [] if r.get("a")]
+        omap = await agencyalias.resolve_many(PostgresModelAsync, stored, logger)
+        by_org: dict = {}
+        for s in stored:
+            oid = omap.get(s.strip())
+            if oid is not None:
+                by_org.setdefault(int(oid), set()).add(s.strip().upper())
+        _spellings.update(ts=time.time(), map={k: sorted(v) for k, v in by_org.items()})
+    return _spellings["map"].get(int(org_id)) or [(name or "").strip().upper()]
+
+
 @router.get("/orgs/search", summary="Resolve an agency name/acronym to Databook ids")
 async def orgs_search(
     response: Response,
@@ -71,10 +107,16 @@ async def orgs_search(
 ):
     _require_key(x_api_key)
     _finalize(response)
-    ck = f"search|{q.lower().strip()}|{limit}"
+    # ⚠ ONE normalised term for the cache key AND the query (review 2026-11-14 L16): the key was
+    # stripped and the query was not, so `?q=%20fdny` stored [] under the key `?q=FDNY` reads.
+    q = q.strip()
+    if not q:
+        return []
+    ck = f"search|{q.lower()}|{limit}"
     cached = _cache_get(ck)
     if cached is not None:
         return cached
+    esc = _like_escape(q)   # a LITERAL in the patterns (review 2026-11-14 L28)
 
     # Match full name OR acronym (alternate_name, e.g. FDNY/DOT/HPD). Rank exact
     # acronym matches, then name prefix, then shortest name.
@@ -89,10 +131,10 @@ async def orgs_search(
         WHERE (name ILIKE $1 OR alternate_name ILIKE $1){live}
         ORDER BY (UPPER(COALESCE(alternate_name, '')) = UPPER($3)) DESC,
                  (name ILIKE $2) DESC,
-                 length(name) ASC
+                 length(name) ASC, id
         LIMIT $4
         """,
-        [f"%{q}%", f"{q}%", q, limit],
+        [f"%{esc}%", f"{esc}%", q, limit],
     )
     out = []
     for r in rows or []:
@@ -129,57 +171,93 @@ async def org_summary(
     name = org[0]["name"]
     slug = _slugify(name)
 
-    # ---- Budget (latest fiscal year) ---------------------------------------
-    budget = {"latest_fy": None, "total_adopted": 0.0, "total_modified": 0.0, "currency": "USD"}
+    # ---- Budget (latest adopted fiscal year) -------------------------------
+    # ⚠⚠ ONE PUBLICATION, by org id (modules/ombbudget; 2026-10-27). This summed
+    # every publication of the newest year in `expensebudgetonnycopendata`, by an
+    # ILIKE on the name: the Preliminary, Executive and Adopted snapshots added
+    # together (about three times the budget), its "Adopted" column being the PRIOR
+    # year's, and "Health" matching two agencies. Now the Adopted stage from
+    # build_budget_stages.py's table, the same figure as Checkbook's adopted budget.
+    # `total_modified` is no longer served from this table: a stage has no modified
+    # figure (Checkbook's is on /oce/budget/agencies); null, never a wrong number.
+    budget = {"latest_fy": None, "total_adopted": 0.0, "total_modified": None, "currency": "USD",
+              "stage": "Adopted", "publication_date": None,
+              "source": "NYC OMB Expense Budget (NYC Open Data mwzb-yiwb), Adopted stage"}
     try:
         brow = await PostgresModelAsync.select_safe(
             """
-            SELECT "Fiscal Year" AS fy,
-                   COALESCE(SUM(CASE WHEN "Adopted Budget Amount" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN "Adopted Budget Amount"::numeric ELSE 0 END), 0) AS adopted,
-                   COALESCE(SUM(CASE WHEN "Current Modified Budget Amount" ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN "Current Modified Budget Amount"::numeric ELSE 0 END), 0) AS modified
-            FROM expensebudgetonnycopendata
-            WHERE "Agency Name" ILIKE $1
-              AND "Fiscal Year" = (SELECT MAX("Fiscal Year") FROM expensebudgetonnycopendata WHERE "Agency Name" ILIKE $1)
-            GROUP BY "Fiscal Year"
+            SELECT fiscal_year AS fy, publication_date, sum(ps) + sum(otps) AS adopted
+            FROM budget_stage_agency
+            WHERE org_id = $1 AND stage = 'Adopted'
+            GROUP BY fiscal_year, publication_date
+            ORDER BY fiscal_year DESC LIMIT 1
             """,
-            [f"%{name}%"],
+            [str(agency_id)],
         )
         if brow:
             budget["latest_fy"] = brow[0]["fy"]
+            budget["publication_date"] = brow[0]["publication_date"]
             budget["total_adopted"] = float(brow[0]["adopted"] or 0)
-            budget["total_modified"] = float(brow[0]["modified"] or 0)
     except Exception as exc:  # noqa: BLE001
+        # ⚠ A failed read is not "$0 adopted" (review 2026-11-14 M4): the figure is null with the
+        # reason, and the answer is neither kept here nor cached by a reader (`no-store`).
         logger.warning(f"[public_v1] budget query failed for {name!r}: {exc}")
+        budget["total_adopted"] = None
+        budget["error"] = "unavailable"
 
     # ---- Contracts ---------------------------------------------------------
+    # ⚠⚠ EACH CONTRACT ONCE; COMMITTED MONEY APART FROM REGISTERED AMOUNTS (audit B2,
+    # 2026-10-20). This counted `contracts` rows (one per AMENDMENT) and summed every
+    # row's current and award amounts, master agreements' registered amounts included,
+    # so OTI's "total_current_amount" carried billions of registered amount and each
+    # amendment again. Now over `contractgrain.current_sql()`, registered contracts
+    # only (`money_columns`): `committed` is ordinary contracts' current value,
+    # `registered_amount` the masters' figure, stated apart and never added to it.
+    # `total_current_amount` stays as an alias of `committed` for existing callers;
+    # `total_award_amount` (a sum of amendment rows' awards) is gone.
+    cur = contractgrain.current_sql()
+    master = contractkind.sql_is_master("contract_id")
+    reg, val = contractgrain.REGISTERED, contractgrain.VALUE
+    # Every spelling of this organisation (review 2026-11-14 M15), never its name alone.
+    spellings = await _agency_spellings(org[0]["id"], name)
+    agency_match = "UPPER(TRIM(agency)) = ANY($1::text[])"
     crow = await PostgresModelAsync.select_safe(
-        """SELECT COUNT(*) AS count,
-                  COALESCE(SUM(current_amount), 0) AS total_current,
-                  COALESCE(SUM(award_amount), 0)   AS total_award
-           FROM contracts WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))""",
-        [name],
+        f"SELECT {contractgrain.money_columns(master)} FROM ({cur}) c WHERE {agency_match}",
+        [spellings],
     )
     top_vendors = await PostgresModelAsync.select_safe(
-        """SELECT vendor_name AS name, COALESCE(SUM(award_amount), 0) AS total
-           FROM contracts
-           WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
-             AND vendor_name IS NOT NULL AND vendor_name <> ''
-           GROUP BY vendor_name ORDER BY total DESC LIMIT 5""",
-        [name],
+        f"""SELECT vendor_name AS name,
+                   COALESCE(SUM({val}) FILTER (WHERE {reg} AND NOT {master}), 0) AS total
+            FROM ({cur}) c
+            WHERE {agency_match}
+              AND vendor_name IS NOT NULL AND vendor_name <> ''
+            GROUP BY vendor_name
+            HAVING SUM({val}) FILTER (WHERE {reg} AND NOT {master}) > 0
+            ORDER BY total DESC, vendor_name LIMIT 5""",
+        [spellings],
     )
+    # Committed money by the CALENDAR year each contract starts (the key's old name,
+    # `fy`, is kept; it was never a fiscal year, and never spending).
     fy_spend = await PostgresModelAsync.select_safe(
-        """SELECT EXTRACT(YEAR FROM TO_DATE(start_date, 'MM/DD/YYYY'))::INT AS fy,
-                  COALESCE(SUM(award_amount), 0) AS total
-           FROM contracts
-           WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
-             AND start_date IS NOT NULL AND start_date <> ''
-           GROUP BY 1 ORDER BY fy""",
-        [name],
+        f"""SELECT EXTRACT(YEAR FROM TO_DATE(start_date, 'MM/DD/YYYY'))::INT AS fy,
+                   COALESCE(SUM({val}) FILTER (WHERE {reg} AND NOT {master}), 0) AS total
+            FROM ({cur}) c
+            WHERE {agency_match}
+              AND start_date ~ '^[0-9]{{2}}/[0-9]{{2}}/[0-9]{{4}}$'
+            GROUP BY 1 ORDER BY fy""",
+        [spellings],
     )
+    c0 = crow[0] if crow else {}
+    committed = float(c0.get("committed") or 0)
     contracts = {
-        "count": (crow[0]["count"] if crow else 0),
-        "total_current_amount": float(crow[0]["total_current"] or 0) if crow else 0.0,
-        "total_award_amount": float(crow[0]["total_award"] or 0) if crow else 0.0,
+        # Registered contracts, each once (masters included); the two money figures
+        # below each name the set they cover.
+        "count": int(c0.get("contract_count") or 0),
+        "committed": committed,
+        "committed_count": int(c0.get("contract_count") or 0) - int(c0.get("ceiling_count") or 0),
+        "registered_amount": float(c0.get("ceiling") or 0),
+        "registered_amount_count": int(c0.get("ceiling_count") or 0),
+        "total_current_amount": committed,
         "top_vendors": [{"name": r["name"], "total": float(r["total"] or 0)} for r in (top_vendors or [])],
         "fy_spend": [{"fy": r["fy"], "total": float(r["total"] or 0)} for r in (fy_spend or []) if r.get("fy") and float(r["total"] or 0) > 0],
     }
@@ -187,15 +265,15 @@ async def org_summary(
     # ---- Solicitations -----------------------------------------------------
     open_row = await PostgresModelAsync.select_safe(
         """SELECT COUNT(*) AS c FROM solicitations
-           WHERE LOWER(TRIM("Agency")) = LOWER(TRIM($1)) AND "RFx Status" ILIKE 'Released'""",
-        [name],
+           WHERE UPPER(TRIM("Agency")) = ANY($1::text[]) AND "RFx Status" ILIKE 'Released'""",
+        [spellings],
     )
     recent = await PostgresModelAsync.select_safe(
-        """SELECT "EPIN" AS epin, "Procurement Name" AS procurement_name,
+        f"""SELECT "EPIN" AS epin, "Procurement Name" AS procurement_name,
                   "Due Date" AS due_date, "RFx Status" AS rfx_status
-           FROM solicitations WHERE LOWER(TRIM("Agency")) = LOWER(TRIM($1))
-           ORDER BY "Release Date" DESC LIMIT 5""",
-        [name],
+           FROM solicitations WHERE UPPER(TRIM("Agency")) = ANY($1::text[])
+           ORDER BY {solicitationscope.sql_date('"Release Date"')} DESC NULLS LAST, ctid LIMIT 5""",
+        [spellings],
     )
     solicitations = {
         "open_count": (open_row[0]["c"] if open_row else 0),
@@ -219,5 +297,8 @@ async def org_summary(
         "contracts": contracts,
         "solicitations": solicitations,
     }
+    if budget.get("error"):
+        response.headers["Cache-Control"] = "no-store"     # a part failed: kept nowhere (M4)
+        return result
     _cache_put(ck, result)
     return result

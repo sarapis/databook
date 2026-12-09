@@ -79,8 +79,10 @@ def test_all_four_district_types_are_built():
     assert set(builder.BOUNDARIES) == {'cd', 'cc', 'sd', 'nta'}, (
         f'expected all four district types, got {sorted(builder.BOUNDARIES)}')
     for kind, url in builder.BOUNDARIES.items():
-        assert url.startswith('https://map.databook.nyc/data/'), (
-            f'{kind} must read the boundary set the map already serves')
+        # Databook's own files, never map.databook.nyc's (2026-11-12: map1 may be switched off)
+        assert url == f'http://nginx/data/{kind}.geojson', url
+        assert os.path.exists(os.path.join(os.path.dirname(__file__), '..', '..', 'app', 'public', 'data', f'{kind}.geojson'))
+    assert 'map.databook.nyc' not in _code()
 
 
 def test_the_spatial_join_uses_intersects_not_within():

@@ -57,6 +57,19 @@ services:
       # databook_mcp is read-only). Local dev uses the single `postgres` role.
       POSTGRES_USER: postgres
 
+  agent:
+    # Local only: the eval talks to the service directly (run_eval.py --via-service).
+    # ASK_MCP_URL=https://api.databook.nyc/mcp measures against prod data; the default
+    # is the local mcp container (the stale seed).
+    ports:
+      - "127.0.0.1:8590:8090"
+    environment:
+      DATABOOK_MCP_URL: ${ASK_MCP_URL:-http://mcp:8082/mcp}
+      GEMINI_API_KEY: ${ASK_GEMINI_API_KEY:-${GEMINI_API_KEY:-}}
+      # Laptop measurement only (agent/gate.py): ASK_GATE=off skips sign-in, quota and
+      # filing. The prod compose must never name it (test_ask_agent_deploy.py).
+      ASK_GATE: ${ASK_GATE:-api}
+
   mcp:
     ports:
       - "8582:8082" # Direct MCP access for debugging

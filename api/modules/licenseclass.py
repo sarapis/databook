@@ -62,9 +62,13 @@ def norm(s):
     return re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9]+", " ", s or "")).strip().upper()
 
 
-def resolve(product, family, product_classes, family_classes):
-    """The class for ONE contract: its product's own class if it has one, else
-    its family's, else nothing.
+def resolve(product, family, product_classes, family_classes, line=None):
+    """The class for ONE contract: its product's own class if it has one, else its
+    PRODUCT LINE's, else its family's (the publisher's, since Group H), else nothing.
+
+    ⚠ The line layer keeps every judgement made when lines were families: IBM is
+    one publisher, but Red Hat's support tier and SPSS's licence are still told
+    apart, because their rows (keyed on the former family name) are read first.
 
     `product_classes` is keyed on norm(product) so an override applies to every
     raw spelling of that product. `family_classes` is keyed on the family's
@@ -86,12 +90,20 @@ def resolve(product, family, product_classes, family_classes):
         return {"class": p["class"], "lever": p.get("lever") or LEVER_FOR.get(p["class"], ""),
                 "why": p.get("why") or "", "source": "product",
                 "tier": (p.get("tier") or "auto").strip() or "auto"}
-    f = (family_classes or {}).get(family or "")
+    f = (family_classes or {}).get(line or "") if line and line != family else None
+    if not (f and (f.get("class") or "").strip()):
+        f = (family_classes or {}).get(family or "")
     if f and (f.get("class") or "").strip():
         return {"class": f["class"], "lever": f.get("lever") or LEVER_FOR.get(f["class"], ""),
                 "why": f.get("why") or "", "source": "family",
                 "tier": (f.get("tier") or "auto").strip() or "auto"}
     return {"class": "", "lever": "", "why": "", "source": "", "tier": ""}
+
+
+def resolve_row(r, product_classes, family_classes):
+    """resolve() for a licence row: product, then product line, then publisher."""
+    return resolve(r.get("product"), r.get("family"), product_classes, family_classes,
+                   line=r.get("product_line"))
 
 
 def mix(rows, product_classes, family_classes, value_of=None):
@@ -107,7 +119,7 @@ def mix(rows, product_classes, family_classes, value_of=None):
     val = value_of or (lambda r: float(r.get("value") or 0))
     acc = {}
     for r in rows:
-        res = resolve(r.get("product"), r.get("family"), product_classes, family_classes)
+        res = resolve_row(r, product_classes, family_classes)
         key = res["class"] or "(unclassified)"
         a = acc.setdefault(key, {"key": key, "contracts": 0, "value": 0.0,
                                  "lever": res["lever"], "families": set(),

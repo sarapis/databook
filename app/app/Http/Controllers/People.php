@@ -20,7 +20,7 @@ class People extends Controller
 					'breadcrumbs' => Breadcrumbs::people(),
 					'url' => DatabookAPI::url("/get/titles/positionschedule_positions"),
 				   ####### seo ########
-					'pagetitle' => 'People - People Profiles by NYC Databook',
+					'pagetitle' => 'People',
 					'snippet' => '',
 				]);
     }
@@ -38,7 +38,7 @@ class People extends Controller
 					'req' => urldecode($req),
 					'tbl' => $tbl,
 				   ####### seo ########
-					'pagetitle' => 'People - People Profiles by NYC Databook',
+					'pagetitle' => 'People',
 					'snippet' => '',
 				]);
     }
@@ -74,7 +74,25 @@ class People extends Controller
 				'nycgreenbook' => 'Greenbook',
 				'payrolldata' => 'Citywide Payroll Data (Fiscal Year)',
 			][$tbl]))[0] ?? null;
+		// Search engines list only public people: the Green Book and elected officials, both read from
+		// the data (api modules/personindex, owner 2026-12-04). Everyone else's page is noindex and
+		// keeps a generic title, description and share card, so their name and pay are not put in a result.
+		$public = ($person['db-indexable'] ?? false) === true;
+		$cleanName = trim((string) preg_replace('~\s+~', ' ', $name));
+		$role = trim((string) ($person['Title Description'] ?? $person['Office Title'] ?? $person['wegov-service-title-desc'] ?? ''));
+		$agency = trim((string) ($person['wegov-org-name'] ?? ''));
+		$personLd = $public ? array_filter(['@context' => 'https://schema.org', '@type' => 'Person', 'name' => $cleanName,
+				'jobTitle' => $role ?: null,
+				'worksFor' => $agency ? ['@type' => 'GovernmentOrganization', 'name' => $agency] : null]) : null;
 		return view('person', [
+					'indexable' => $public,
+					'personLd' => $personLd,
+					'metaDescription' => $public
+						? trim($cleanName . ($role ? ", {$role}" : '') . ($agency ? " at {$agency}" : '')
+							. (($person['db-indexable-why'] ?? '') === 'greenbook'
+								? ": title and agency from the City's Green Book."     // the Green Book carries no pay
+								: ': title, agency and pay from City records.'))
+						: null,
 					'breadcrumbs' => Breadcrumbs::person($id, $slug, preg_replace('~\s+~', ' ', $name)),
 					'url' => DatabookAPI::url("/search/people/{$req}/all"),
 					'person' => $person,
@@ -86,7 +104,7 @@ class People extends Controller
 					'name' => $name,
 					'req' => $req,
 				   ####### seo ########
-					'pagetitle' => 'People - People Profiles by NYC Databook',
+					'pagetitle' => $public ? \App\Custom\TabTitle::parts($cleanName, $role ?: null, $role ? null : 'People') : 'People',
 					'snippet' => '',
 				]);
     }

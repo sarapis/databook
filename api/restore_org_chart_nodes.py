@@ -145,6 +145,13 @@ ALTER TABLE wegov_orgs ADD COLUMN IF NOT EXISTS is_chart_node BOOLEAN;
 
 -- Snapshot of every row this script rewrites, so the destructive step is
 -- reversible. Written before any UPDATE, inside the same transaction.
+-- ⚠ child_of / child_of_name are kept as COLUMNS here because the 35 rows this
+-- table already holds were captured while they existed (Phase 1). Phase 6
+-- dropped them from wegov_orgs, so new snapshots leave them NULL and record
+-- parent_org_id instead. Do not drop the old columns: that would discard the
+-- pre-Phase-1 provenance this table exists to preserve. (Kept ABOVE the statement:
+-- a comment after the last statement is sent alone and asyncpg crashes on it,
+-- test_ddl_split.py.)
 CREATE TABLE IF NOT EXISTS wegov_orgs_chart_restore_backup (
     id            INTEGER,
     child_of      TEXT,
@@ -154,11 +161,6 @@ CREATE TABLE IF NOT EXISTS wegov_orgs_chart_restore_backup (
     reason        TEXT,
     backed_up_at  TIMESTAMPTZ DEFAULT NOW()
 );
--- ⚠ child_of / child_of_name are kept as COLUMNS here because the 35 rows this
--- table already holds were captured while they existed (Phase 1). Phase 6
--- dropped them from wegov_orgs, so new snapshots leave them NULL and record
--- parent_org_id instead. Do not drop the old columns: that would discard the
--- pre-Phase-1 provenance this table exists to preserve.
 """
 
 

@@ -329,24 +329,8 @@ class CapProjectsBuilder
 	
 	static function toFinShortK($b, $m=1)
 	{
-		$b = (int)$b * $m;
-		if ($b < 1000)
-			return '$' . number_format($b);
-		$units = [0 => 'K', 1 => 'M', 2 => 'B'];
-		for ($u = 0; $u <= 2; $u++)
-		{
-			$b = $b / 1000;
-			if ($b < 1000)
-			{
-				if ($b >= 100)
-					return '$' . number_format($b) . $units[$u];
-				elseif ($b >= 10)
-					return '$' . number_format($b, 1) . $units[$u];
-				else if ($b >= 1)
-					return '$' . number_format($b, 2) . $units[$u];
-			}
-		}
-		return '$' . number_format($b) . $units[$u - 1];
+		// The one short-money spelling (App\Custom\Money; audit 2026-10-20, H11).
+		return Money::short((int) $b * $m);
 	}
 	
 	static function timerangeShort($d)

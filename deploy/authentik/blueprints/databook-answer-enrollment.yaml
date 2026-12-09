@@ -1,0 +1,69 @@
+version: 1
+metadata:
+  name: Databook - sign-up for someone suggested to answer a question
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# docs/QUESTIONS-ANSWER-FLOW-PLAN.md §9 R1 (decided 2026-11-04, the recommended option): someone
+# asked ONE question as an expert signs up on a page that says so. Since 2026-11-15 (owner) every
+# sign-up is the same short form (name, email, terms); this one differs only in its title, "Answer a
+# question on Databook". It is the same sign-up as databook-enrollment.yaml (the SAME stages,
+# policies and sign-in gate, found by name, never copied).
+#
+# ⚠ The invited_to_answer check: its invitation stage does NOT continue without an invitation,
+#   and databook.nyc makes invitations for this flow only for a suggestion to answer
+#   (App\Identity\Invitations::linkToAnswer; an Authentik invitation names its flow). So nobody
+#   reaches it by typing its URL, and everything else about signing up stays one flow.
+# ⚠ Nothing about proving the inbox differs: the confirmation email is skipped only when the
+#   invitation proved it (p-invited), and the sign-in stage keeps its gate (p-verified).
+entries:
+  # The volunteer sign-up first: it makes every stage and policy found below.
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers: {path: custom/databook-enrollment.yaml}
+      required: true
+  - model: authentik_flows.flow
+    id: flow
+    identifiers: {slug: databook-answer-enrollment}
+    attrs:
+      name: Databook sign-up to answer a question
+      title: Answer a question on Databook
+      designation: enrollment
+      authentication: require_unauthenticated
+
+  - model: authentik_stages_invitation.invitationstage
+    id: s-invite
+    identifiers: {name: databook-answer-enrollment-invitation}
+    attrs: {continue_flow_without_invitation: false}
+
+  - model: authentik_stages_prompt.promptstage
+    id: s-prompt
+    identifiers: {name: databook-answer-enrollment-prompt}
+    attrs:
+      fields:
+        - !Find [authentik_stages_prompt.prompt, [name, databook-enrollment-name]]
+        - !Find [authentik_stages_prompt.prompt, [name, databook-enrollment-email]]
+        - !Find [authentik_stages_prompt.prompt, [name, databook-enrollment-terms-text]]
+        - !Find [authentik_stages_prompt.prompt, [name, databook-enrollment-terms]]
+      validation_policies:
+        - !Find [authentik_policies_expression.expressionpolicy, [name, databook-enrollment-username-from-email]]
+        - !Find [authentik_policies_expression.expressionpolicy, [name, databook-enrollment-terms-accepted]]
+
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-invite, order: 5}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-prompt, order: 10}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !Find [authentik_stages_user_write.userwritestage, [name, databook-enrollment-write]], order: 20}
+  - model: authentik_flows.flowstagebinding
+    id: b-verify
+    identifiers: {target: !KeyOf flow, stage: !Find [authentik_stages_email.emailstage, [name, databook-enrollment-verify]], order: 30}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-verify, policy: !Find [authentik_policies_expression.expressionpolicy, [name, databook-enrollment-invitation-proves-inbox]], order: 0}
+    attrs: {negate: true}
+  - model: authentik_flows.flowstagebinding
+    id: b-login
+    identifiers: {target: !KeyOf flow, stage: !Find [authentik_stages_user_login.userloginstage, [name, databook-enrollment-login]], order: 100}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-login, policy: !Find [authentik_policies_expression.expressionpolicy, [name, databook-mark-email-verified]], order: 0}

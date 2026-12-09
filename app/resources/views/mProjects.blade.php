@@ -2,8 +2,7 @@
 
 
 @section('head')
-	<meta name="description" content="NYC Minor Capital Projects." />
-	<meta rel="canonical" href="{!! route('mProjects') !!}" />
+	<meta name="description" content="New York City's minor capital projects: smaller capital work by agency, with budget and spending from City capital records." />
 @endsection
 
 
@@ -82,9 +81,9 @@
 
 	<script>
 		var table = null
-		var data = {!! json_encode($data) !!}
+		var data = {{ Js::from($data) }}
 		
-		{{--var datasets = {!! json_encode(array_values($datasets)) !!}
+		{{--var datasets = {{ Js::from(array_values($datasets)) }}
 		--}}
 
 		$(document).ready(function() {
@@ -103,50 +102,16 @@
 					},
                     {data: 'description'},
                     {data: function (r) { return toFin(r['totalplannedcommit']) }, type: 'html'},
-                    {data: 'mindate'},
-                    {data: 'maxdate'},
+                    {data: 'mindate', render: function (v, t) { return t === 'sort' || t === 'type' ? DBDate.order(v) : (DBDate.date(v) || ''); }},
+                    {data: 'maxdate', render: function (v, t) { return t === 'sort' || t === 'type' ? DBDate.order(v) : (DBDate.date(v) || ''); }},
                     {data: 'wegov-org-name'},
                     {data: 'ccpversion'},
                     {data: 'commitments_no'},
                 ],
 
 				initComplete: function () {
-					this.api().columns([5]).every(function () {						// pubdate
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- Agency Name -</option></select>')
-							.appendTo($('div.toolbar'))
-							//.appendTo($('#pub_date_filter'))
-							.on('change', function () {
-								/*var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								*/
-								var val = $(this).val();
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							if (d)
-								tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							//select.append( '<option value="'+d+'">'+toDashDate(d)+'</option>' )
-							select.append( '<option value="'+d+'">'+d+'</option>' )
-						});
-
-						{{--
-							setTimeout(function(){
-								//select.val(tt[tt.length-1]).trigger('change')
-								select.val('20210114').trigger('change')
-							}, 700);
-						--}}
-					});
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+					DBTable.columnFilters(this.api(), {columns: [5]});
 
 					
 				}

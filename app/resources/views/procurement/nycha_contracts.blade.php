@@ -5,14 +5,10 @@
 @endsection
 
 @php
-    $compact = function ($n) {
-        $n = (float) $n;
-        if ($n >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if ($n >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if ($n >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
     $available = $summary['available'] ?? false;
+    // A failed read is not a missing dataset (owner, 2026-11-16): say so, and to try again.
+    $readFailed = !$available && ($summary['read_failed'] ?? false);
     $t = $summary['totals'] ?? [];
     $rows = $contracts['data'] ?? [];
 @endphp
@@ -23,7 +19,7 @@
     <div class="container" style="padding-top: var(--db-space-4); padding-bottom: 0;">
         <div class="db-eyebrow">Procurement · NYCHA</div>
         <h1 style="margin: 0 0 var(--db-space-2);">Contracts @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h1>
-        <p class="db-page-lead" style="max-width: 68ch;">Contracts and agreements of the New York City Housing Authority — original vs current vs invoiced value, by vendor and responsibility center. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
+        <p class="db-page-lead">Contracts and agreements of the New York City Housing Authority — original vs current vs invoiced value, by vendor and responsibility center. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
     </div>
 </div>
 
@@ -34,8 +30,13 @@
         @if(!$available)
         <div class="db-empty" style="margin-top: var(--db-space-4);">
             <div class="db-empty-icon"><i class="bi bi-file-earmark-text"></i></div>
+            @if($readFailed)
+            <div class="db-empty-title">NYCHA contract data could not be loaded just now</div>
+            <div class="db-empty-text">Something went wrong reading it. Try again in a minute.</div>
+            @else
             <div class="db-empty-title">NYCHA contract data not yet available</div>
             <div class="db-empty-text">The NYCHA contracts dataset is being prepared. Check back soon.</div>
+            @endif
         </div>
         @else
 
@@ -176,7 +177,7 @@
                             </td>
                         </tr>
                         <tr class="db-row-detail" id="ctrdet-{{ $i }}" style="display: none;">
-                            <td colspan="8" style="background: var(--db-gray-50);">
+                            <td colspan="8" style="background: var(--db-gray-050);">
                                 <div class="row" style="font-size: var(--db-text-sm);">
                                     @php
                                         $det = [
@@ -198,7 +199,7 @@
                             </td>
                         </tr>
                         @empty
-                        <tr><td colspan="8" class="text-muted text-center py-4">No contracts match your filters.</td></tr>
+                        <tr><td colspan="8" class="text-muted text-center py-4">{{ !empty($contracts['read_failed']) ? 'The contracts could not be loaded just now. Try again in a minute.' : 'No contracts match your filters.' }}</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -219,7 +220,7 @@
 </div>
 
 @if($available)
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+@include('sub.chartjs')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     // Expandable contract detail rows.

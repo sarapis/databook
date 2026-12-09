@@ -40,11 +40,35 @@ on:
       - 'LICENSE'
   workflow_dispatch:   # allow manually running prod-smoke on demand
 
+# ⚠ BILLED MINUTES (Blacksmith, measured 2026-11-04): 845 CI runs in 24 days, ~14
+# job-minutes each. A new push to a PR cancels that PR's run still in progress (only
+# the newest commit can merge); a push to main is never cancelled (grouped by sha).
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # ── Job 1: Pytest unit tests (no DB required) ───────────────
   api-tests:
     name: API Unit Tests
-    runs-on: ubuntu-latest
+    # 2 vCPU, not 4: pytest runs on ONE core (measured 97% of one CPU), so the
+    # bigger runner cost twice as much per minute and finished no sooner.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # A throwaway Postgres 17 (prod's) for the tests that need a REAL database: the Ask
+    # ticket SQL (single-use redeem, the cap under a race, settle-once), pro grants, site
+    # tasks, person notices, assessment units, project sites. Until 2026-11-10 they
+    # skipped in CI, because nothing set their DSN (Alix's full review, M22). Each test
+    # creates and drops its own tables; nothing else uses this database.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: apitests
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     defaults:
       run:
         working-directory: api
@@ -53,21 +77,42 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
+      # The MCP server's pins too, so every MCP test runs HERE: REQUIRE_MCP makes a
+      # missing `mcp` a failure, never a skip. Until 2026-10-19 the mcp tests ran
+      # only from a hand-written file list in the agent step, and 118 tests in 8 files
+      # that were never added to it ran nowhere — test_ci_runs_every_mcp_test.py.
       - name: Install API dependencies
         run: |
-          pip install -r dependencies
+          pip install -r dependencies -r mcp-dependencies
           pip install pytest pytest-asyncio httpx
       - name: Run pytest
-        run: python -m pytest tests/ -v --tb=short
+        # REQUIRE_PG=1: a missing or unreachable database FAILS (test_ci_runs_the_postgres_tests.py),
+        # never skips the tests that need it.
+        env:
+          ASK_TEST_PG_DSN: postgresql://postgres:apitests@127.0.0.1:55432/postgres
+          PROJECT_SITES_TEST_PG_DSN: postgresql://postgres:apitests@127.0.0.1:55432/postgres
+          REQUIRE_PG: "1"
+        run: REQUIRE_MCP=1 python -m pytest tests/ -v --tb=short
+      # Ask Databook's service (agent/): its own pinned packages, then its tests. The
+      # Claude-arm and Langfuse tests skip here (no anthropic SDK in the image's set).
+      - name: Agent service tests (Ask Databook)
+        working-directory: .
+        run: |
+          pip install -r agent/service-dependencies
+          python -m pytest agent/tests -v --tb=short
 
   # ── Job 2: Ephemeral full-stack smoke (replaces the staging deploy) ──
   # Builds + boots the real stack in the runner and checks it comes up.
   # No always-on box, no drift — tests the actual build per push/PR.
   integration-smoke:
     name: Integration Smoke (ephemeral stack)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: api-tests
+    # On PRs only. The merge to main was already smoked as its PR (340 of 845 runs
+    # in 24 days were these repeat pushes); a push to main re-runs the unit tests
+    # alone, and every deploy runs scripts/prod-smoke.sh against the real stack.
+    if: github.event_name != 'push'
     steps:
       - uses: actions/checkout@v4
         # No submodules needed — this smoke builds only api/app/nginx/postgres/redis
@@ -154,7 +199,44 @@ jobs:
           # ⚠ `scripts/` is not in the app image (its build context is `app/`),
           # so the script is copied in rather than exec'd from the repo path.
           docker compose cp scripts/blade-lint.php app:/tmp/blade-lint.php
-          docker compose exec -T app php /tmp/blade-lint.php
+          docker compose exec -T -u www-data app php /tmp/blade-lint.php
+      - name: Laravel PHPUnit (app/tests, needs no seed)
+        run: |
+          set -e
+          # Page renders, CSRF refusals and the payload a proxy actually SENDS —
+          # what api/tests' source scans cannot observe. Runs in the image this
+          # job just built (prod's PHP 8.4 + extensions), on a /tmp copy: app/vendor
+          # is committed and built --no-dev, so installing PHPUnit into the
+          # checkout would rewrite tracked files. See scripts/app-tests.sh.
+          docker run --rm -v "$PWD/app:/src:ro" \
+            -v "$PWD/scripts/app-tests.sh:/app-tests.sh:ro" \
+            databook-laravel sh /app-tests.sh
+      - name: Laravel PHPUnit on Postgres 17 (the accounts database's real driver)
+        run: |
+          set -e
+          # The same suite, with every test's `accounts` connection on a throwaway
+          # Postgres 17 (prod's) instead of sqlite: Tests\TestCase::accountsConnection
+          # switches on ACCOUNTS_TEST_PG_HOST and gives each test a fresh schema.
+          # sqlite passed while prod 500'd /admin/people/invite (#980: an unaliased
+          # lower(email) column is named "lower" on Postgres), and it enforces none of
+          # the migrations' CHECK constraints or column types.
+          docker network create app-tests-pg
+          docker run -d --name app-tests-pg --network app-tests-pg \
+            -e POSTGRES_PASSWORD=apptests -e POSTGRES_DB=accounts_test postgres:17-alpine
+          # Over TCP (-h 127.0.0.1): the image's first-boot init server listens on the Unix
+          # socket only and then restarts, so a socket check could pass during init and the
+          # next command land in the restart gap (failed 2026-10-27 and 10-28 before any test).
+          for i in $(seq 1 60); do
+            docker exec app-tests-pg pg_isready -h 127.0.0.1 -U postgres -d accounts_test >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec app-tests-pg pg_isready -h 127.0.0.1 -U postgres -d accounts_test
+          docker run --rm --network app-tests-pg \
+            -e ACCOUNTS_TEST_PG_HOST=app-tests-pg -e ACCOUNTS_TEST_PG_PASSWORD=apptests \
+            -v "$PWD/app:/src:ro" \
+            -v "$PWD/scripts/app-tests.sh:/app-tests.sh:ro" \
+            databook-laravel sh /app-tests.sh
+          docker rm -f app-tests-pg >/dev/null
       - name: Federated search SQL parses (needs no seed)
         run: |
           set -e
@@ -189,7 +271,7 @@ jobs:
   # Read-only GET journeys only.
   prod-smoke:
     name: Prod Read-only Smoke
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     if: github.event_name == 'workflow_dispatch'
     defaults:
       run:

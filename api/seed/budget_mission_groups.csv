@@ -1,0 +1,41 @@
+# The budget explorer's mission groups (T12): agencies compared by what they do, beside
+# the agencies of similar size. Keyed by OMB's agency number (the Expense Budget's
+# "Agency Number"), the name as OMB prints it beside it for the reader of this file.
+#
+# The five groups are the agency user's answer to the Civil Service Reform site's Q27
+# (2026-10-31): oversight bodies (including EEPC), uniformed, infrastructure, human
+# services and administrative agencies. Oversight is the eight that question named.
+# The other four groups' members are Databook's first draft, for the owner to correct:
+# change a row here, never a list in code (modules/ombbudget.mission_groups reads it).
+group,agency_number,agency_name
+Oversight bodies,032,DEPARTMENT OF INVESTIGATION
+Oversight bodies,054,CIVILIAN COMPLAINT REVIEW BOARD
+Oversight bodies,073,BOARD OF CORRECTION
+Oversight bodies,132,INDEPENDENT BUDGET OFFICE
+Oversight bodies,133,EQUAL EMPLOYMENT PRACTICES COMMISSION
+Oversight bodies,215,COMMISSION ON RACIAL EQUITY
+Oversight bodies,226,COMMISSION ON HUMAN RIGHTS
+Oversight bodies,312,CONFLICTS OF INTEREST BOARD
+Uniformed agencies,056,POLICE DEPARTMENT
+Uniformed agencies,057,FIRE DEPARTMENT
+Uniformed agencies,072,DEPARTMENT OF CORRECTION
+Uniformed agencies,827,DEPARTMENT OF SANITATION
+Infrastructure agencies,810,DEPARTMENT OF BUILDINGS
+Infrastructure agencies,826,DEPARTMENT OF ENVIRONMENTAL PROTECT.
+Infrastructure agencies,841,DEPARTMENT OF TRANSPORTATION
+Infrastructure agencies,846,DEPARTMENT OF PARKS AND RECREATION
+Infrastructure agencies,850,DEPARTMENT OF DESIGN & CONSTRUCTION
+Human services agencies,063,DEPARTMENT OF VETERANS' SERVICES
+Human services agencies,068,ADMIN FOR CHILDREN'S SERVICES
+Human services agencies,069,DEPARTMENT OF SOCIAL SERVICES
+Human services agencies,071,DEPARTMENT OF HOMELESS SERVICES
+Human services agencies,125,DEPARTMENT FOR THE AGING
+Human services agencies,260,DEPARTMENT OF YOUTH & COMMUNITY DEV
+Human services agencies,816,DEPARTMENT OF HEALTH AND MENTAL HYGIENE
+Administrative agencies,025,LAW DEPARTMENT
+Administrative agencies,127,FINANCIAL INFORMATION SERVICE AGENCY
+Administrative agencies,131,OFFICE OF PAYROLL ADMINISTRATION
+Administrative agencies,836,DEPARTMENT OF FINANCE
+Administrative agencies,856,DEPARTMENT OF CITYWIDE ADMIN SERVICE
+Administrative agencies,858,DEPARTMENT OF INFO TECH & TELECOMM
+Administrative agencies,860,DEPARTMENT OF RECORDS & INFORMATION SVS

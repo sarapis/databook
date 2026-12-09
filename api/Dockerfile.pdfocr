@@ -1,0 +1,77 @@
+# The pdf-ocr job: the api's code and dependencies, plus pdf-ocr, built HERE from a
+# pinned commit of its source (Symbiosis Lab's moss-registry, MIT), with pdfium and
+# Tesseract. It reads City PDFs Databook has already fetched and archived, into text
+# keyed by each PDF's SHA-256 (modules/pdftext). Owner, 2026-10-29: build it ourselves,
+# never from the author's prebuilt release, in its own image the way typed-sign runs
+# Typed Standards. A separate image so the api carries no OCR stack.
+# Never started by `up` (compose profile "jobs"); run with
+#   docker compose run --rm --no-deps pdf-ocr python read_pdf_text.py exam-notices [--apply]
+#
+# Every pin is checked by test_pdf_ocr_image.py. To move one: change it here, build,
+# and re-run the job's dry run.
+
+ARG PDF_OCR_REPO=https://github.com/Symbiosis-Lab/moss-registry
+ARG PDF_OCR_COMMIT=4e946e71f5ae372409175c218a7ec06771cdb7ff
+
+# ── pdf-ocr, from source ───────────────────────────────────────────────────────
+# Bookworm, not trixie: a binary linked against the older glibc runs on both.
+FROM rust:1.90.0-slim-bookworm AS build
+ARG PDF_OCR_REPO
+ARG PDF_OCR_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+# A commit id pins the content: the build fails unless HEAD is exactly that commit.
+RUN git init -q . && git remote add origin "$PDF_OCR_REPO" \
+    && git fetch -q --depth 1 origin "$PDF_OCR_COMMIT" && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$PDF_OCR_COMMIT"
+WORKDIR /src/plugins/pdf-ocr/native
+# --locked: the crates are exactly Cargo.lock's, each checked against its checksum.
+RUN cargo build --release --locked && test -x target/release/pdf-ocr
+
+# ── pdfium and the English language data, each checked against its SHA-256 ────
+FROM debian:bookworm-slim AS vendor
+ARG TARGETARCH
+ARG PDFIUM_RELEASE=chromium/8086
+ARG PDFIUM_SHA256_AMD64=588577cf52dabc1a444988bac841920df54cc2f141801424de97ab04f4fbb935
+ARG PDFIUM_SHA256_ARM64=e7e2fe4686925618330103cb167950aca5a84bb00fd977a41b86be59dd1480a2
+# tessdata_fast 4.1.0, the file pdf-ocr's own vendor.toml pins.
+ARG TESSDATA_URL=https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/65727574dfcd264acbb0c3e07860e4e9e9b22185/eng.traineddata
+ARG TESSDATA_SHA256=7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /v
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) arch=linux-x64;   sum=$PDFIUM_SHA256_AMD64 ;; \
+      arm64) arch=linux-arm64; sum=$PDFIUM_SHA256_ARM64 ;; \
+      *) echo "no pinned pdfium for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o p.tgz "https://github.com/bblanchon/pdfium-binaries/releases/download/$PDFIUM_RELEASE/pdfium-$arch.tgz"; \
+    echo "$sum  p.tgz" | sha256sum -c -; \
+    mkdir pdfium && tar -xzf p.tgz -C pdfium; \
+    curl -fsSL -o eng.traineddata "$TESSDATA_URL"; \
+    echo "$TESSDATA_SHA256  eng.traineddata" | sha256sum -c -
+
+# ── the job image ──────────────────────────────────────────────────────────────
+FROM python:3.14-slim
+ARG PDF_OCR_COMMIT
+WORKDIR /app
+# tesseract-ocr without its recommended language packs: the one language file it uses
+# is the pinned one below (pdf-ocr points TESSDATA_PREFIX at the tessdata/ beside it).
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev tesseract-ocr \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/plugins/pdf-ocr/native/target/release/pdf-ocr /opt/pdf-ocr/pdf-ocr
+COPY --from=build /src/plugins/pdf-ocr/native/LICENSE /opt/pdf-ocr/licenses/pdf-ocr-LICENSE
+COPY --from=vendor /v/pdfium/lib/libpdfium.so /opt/pdf-ocr/libpdfium.so
+COPY --from=vendor /v/pdfium/LICENSE /opt/pdf-ocr/licenses/pdfium-LICENSE
+COPY --from=vendor /v/eng.traineddata /opt/pdf-ocr/tessdata/eng.traineddata
+ENV PDF_OCR_BIN=/opt/pdf-ocr/pdf-ocr \
+    PDF_OCR_COMMIT=$PDF_OCR_COMMIT \
+    PDF_OCR_CACHE=/tmp/pdf-ocr-cache
+COPY dependencies ./
+COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /usr/local/bin/uv
+RUN uv pip install --system --no-cache --compile-bytecode -r dependencies
+COPY . .
+RUN tesseract --version | head -1 && test -x "$PDF_OCR_BIN"
+CMD ["python", "read_pdf_text.py", "--help"]

@@ -28,6 +28,7 @@ the upstream PASSPort values and CheckbookNYC parity may depend on them.
 """
 import csv
 import os
+import re
 
 _SEED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                      'seed', 'agency_org_aliases.csv')
@@ -242,6 +243,260 @@ async def org_ids_for_term(pg, term, logger=None):
 
 
 # ---------------------------------------------------------------------------
+# SEARCH: a reader's term -> the live orgs it names, and how.
+#
+# ⚠⚠ THE DEFECTS THIS EXISTS FOR (MCP `search_organizations`, measured on prod
+# 2026-10-12). The tool ran its own `name ILIKE '%term%' OR alternate_name ILIKE
+# '%term%'` over live rows, ordered by name:
+#   "OTI"             -> Office of Prosecutor & Special Narcotics, and NOT OTI:
+#                        "OTI" is a substring of "NarcOTIcs", and OTI's acronym
+#                        on file is still the legacy DOITT;
+#   "Gender Equality" -> "No organizations found": the record of that name was
+#                        retired and merged into Commission on Gender Equity
+#                        (170011004), and a live-only search cannot see it;
+#   "Mayor"           -> America's Mayor Republican Club first.
+# So the search now resolves the way every other org lookup does, through this
+# module: the register's acronym EXACTLY, the curated `aka` list, a 3-character
+# term only as a WHOLE WORD (never inside one), and a retired record's name
+# answering with the LIVE record it was merged into — never the retired row.
+
+_SEARCH_SQL = """
+    SELECT id, name, display_name, alternate_name, type{retired}
+    FROM wegov_orgs
+    WHERE upper(trim(coalesce(alternate_name, ''))) = upper($1)
+       OR upper(trim(name)) = upper($1)
+       OR upper(trim(coalesce(display_name, ''))) = upper($1)
+       OR name ~* $2 OR coalesce(display_name, '') ~* $2
+       OR coalesce(alternate_name, '') ~* $2
+       OR id = ANY($3::int[])
+    ORDER BY id
+    LIMIT 1000
+"""
+
+_MERGE_HOPS = 5
+
+
+# Every apostrophe a name is spelled with. ⚠ The register holds "Mayor’s Office of
+# Contract Services" with a CURLY one; a reader types a straight one, and the search
+# answered nothing (found 2026-12-02). Each matches all of them.
+APOSTROPHES = "'’‘ʼ`´"
+_APOS_CLASS = "[" + APOSTROPHES + "]"
+
+
+def fold_apostrophes(s):
+    """`s` with every apostrophe spelled as a straight one, for comparing names."""
+    return ''.join("'" if c in APOSTROPHES else c for c in (s or ''))
+
+
+def _regex_escape(t):
+    """Escape a literal for a Postgres ARE: every non-alphanumeric gets a
+    backslash, which ARE reads as that character literally; an apostrophe
+    matches any spelling of one."""
+    return ''.join(c if c.isalnum() or c == ' ' else _APOS_CLASS if c in APOSTROPHES else '\\' + c
+                   for c in t)
+
+
+def term_pattern(term):
+    """The name-match regex for a term. ⚠ A term under 4 characters matches only
+    as a WHOLE WORD (bounded by a non-alphanumeric or the string's end), because
+    a substring match on a short token is not a measurement: "OTI" is inside
+    "NarcOTIcs". From 4 characters it is a substring, as everywhere in this
+    module ("Gender Equ" still finds "Gender Equity")."""
+    t = ' '.join((term or '').split())
+    esc = _regex_escape(t)
+    if len(t) >= 4:
+        return esc
+    return f"(^|[^[:alnum:]]){esc}([^[:alnum:]]|$)"
+
+
+def _seed_hits(term, logger=None):
+    """{org id: how the curated seed names it} — `aka` exactly; a 4+ character
+    term also inside the register name or the published string the row maps."""
+    _load(logger)
+    t = fold_apostrophes(' '.join((term or '').split())).upper()
+    out = {}
+    if not t:
+        return out
+    for r in _rows:
+        oid = int(r['wegov_org_id'])
+        akas = [a.strip() for a in (r.get('aka') or '').split(';') if a.strip()]
+        hit = next((a for a in akas if fold_apostrophes(a).upper() == t), None)
+        if hit:
+            out[oid] = (True, f"also known as {hit}")
+        elif len(t) >= 4 and t in fold_apostrophes(r.get('agency') or '').upper() and oid not in out:
+            same = t in fold_apostrophes(r.get('org_name') or '').upper()
+            out[oid] = (False, None if same else f"also published as \"{r['agency']}\"")
+    return out
+
+
+_REGISTRY_NAMES_SQL = """
+    SELECT org_id, alternate_or_former_names AS names
+    FROM nyc_org_enrichment
+    WHERE alternate_or_former_names ~* $1
+"""
+
+
+async def _registry_name_hits(pg, term, logger=None):
+    """{org id: (exact, via)} for the former and other names NYC's organization
+    registry (OTI t3jq-9nkf, `nyc_org_enrichment`) gives an org. ⚠ "Consumer
+    Affairs" and "Art Commission" found nothing (2026-12-02): they are the former
+    names of the Department of Consumer and Worker Protection and the Public Design
+    Commission, and the register's own fields carry only the current names.
+    The same matching rule as a name: a short term only as a whole word. A database
+    without the table answers {} (the search still runs on the register)."""
+    t = ' '.join((term or '').split())
+    if not t:
+        return {}
+    pat = term_pattern(t)
+    try:
+        rows = await pg.select_safe(_REGISTRY_NAMES_SQL, [pat]) or []
+    except Exception as exc:  # noqa: BLE001
+        if logger:
+            logger.warning("org search: the registry's former names are unavailable: %s", exc)
+        return {}
+    rx = re.compile(pat.replace('[^[:alnum:]]', r'[^0-9A-Za-z]'), re.I)
+    tf = fold_apostrophes(t).upper()
+    out = {}
+    for r in rows:
+        try:
+            oid = int(r['org_id'])
+        except (TypeError, ValueError, KeyError):
+            continue
+        for n in (r.get('names') or '').split(';'):
+            n = n.strip()
+            if not n or not rx.search(n):
+                continue
+            exact = fold_apostrophes(n).upper() == tf
+            if oid not in out or (exact and not out[oid][0]):
+                out[oid] = (exact, f"former or other name \"{n}\" (NYC's organization registry)")
+    return out
+
+
+def akas_for(org_id, logger=None):
+    """The curated other names of one org (its `aka` lists), in seed order."""
+    _load(logger)
+    seen = []
+    for r in _rows:
+        if str(r.get('wegov_org_id')) == str(org_id):
+            for a in (r.get('aka') or '').split(';'):
+                a = a.strip()
+                if a and a.upper() not in {s.upper() for s in seen}:
+                    seen.append(a)
+    return seen
+
+
+async def search_orgs(pg, term, logger=None):
+    """Every LIVE org a reader's term names, ranked: [dict] with `id`, `name`,
+    `display_name`, `alternate_name`, `type`, `group` and `rank` (orgfilter's
+    type group), `exact` and `via` (how the term reached it, or None).
+
+    Ranked exact matches first (an acronym, an `aka`, a full name, a retired
+    record's full name), then City government before other government before
+    everything else (orgfilter.type_group), then names that START with the
+    term, then the shorter name.
+
+    Returns `(rows, retired_unresolved)`.
+
+    ⚠ A RETIRED row is never returned as a result (CLAUDE.md: retired orgs are
+    additive, every query serving orgs filters them). Its match is carried to
+    the live record it was merged into, and `via` names the retired record; a
+    retired row with no live successor comes back in `retired_unresolved`, so
+    the caller can say so rather than answer "not found".
+    """
+    from modules import orgname
+    try:
+        from modules import orgfilter
+    except ImportError:
+        import orgfilter
+    t = ' '.join((term or '').split())
+    if not t:
+        return [], []
+    has_retired = bool(await orgfilter.live_clause(lambda sql: pg.select_safe(sql, []), "AND", ""))
+    retired_cols = (", retired_at, merged_into" if has_retired else
+                    ", NULL::timestamptz AS retired_at, NULL::int AS merged_into")
+    seed = _seed_hits(t, logger)
+    for oid, hit in (await _registry_name_hits(pg, t, logger)).items():
+        if oid not in seed or (hit[0] and not seed[oid][0]):
+            seed[oid] = hit
+    try:
+        rows_ = await pg.select_safe(_SEARCH_SQL.format(retired=retired_cols),
+                                     [t, term_pattern(t), sorted(seed)]) or []
+    except Exception as exc:  # noqa: BLE001
+        # ⚠ Raise, do not return []: an empty list reads as "no such organization",
+        # which is the very answer this function exists to stop giving wrongly.
+        if logger:
+            logger.error("org search failed for %r: %s", t, exc)
+        raise
+    tu = fold_apostrophes(t).upper()
+
+    def _exact(r):
+        return tu in {fold_apostrophes(r.get(k) or '').strip().upper()
+                      for k in ('alternate_name', 'name', 'display_name')}
+
+    found = {}       # id -> (exact, via)
+    retired = []
+    for r in rows_:
+        oid = r['id']
+        if r.get('retired_at'):
+            retired.append(r)
+            continue
+        exact = _exact(r) or seed.get(oid, (False, None))[0]
+        via = seed.get(oid, (False, None))[1]
+        if (r.get('alternate_name') or '').strip().upper() == tu:
+            via = None                      # its own acronym needs no explaining
+        found[oid] = (exact, via)
+
+    # A retired record's name answers with the record it was merged into.
+    unresolved = []
+    if retired:
+        succ = {}
+        for r in retired:
+            nxt, hops = r.get('merged_into'), 0
+            while nxt and hops < _MERGE_HOPS:
+                got = await pg.select_safe(
+                    f"SELECT id, merged_into{', retired_at' if has_retired else ''} "
+                    "FROM wegov_orgs WHERE id = $1", [nxt]) or []
+                if not got:
+                    nxt = None
+                    break
+                if not got[0].get('retired_at'):
+                    break
+                nxt, hops = got[0].get('merged_into'), hops + 1
+            if nxt and hops < _MERGE_HOPS:
+                succ[r['id']] = (nxt, r)
+            else:
+                unresolved.append({"id": r['id'], "name": r.get('name')})
+        for _rid, (sid, r) in succ.items():
+            exact = _exact(r)
+            via = f"former record \"{r.get('name')}\" (ID {r['id']}) was merged into this one"
+            prev = found.get(sid)
+            if prev is None or (exact and not prev[0]):
+                found[sid] = (exact or (prev[0] if prev else False), via)
+        missing = [sid for sid in found if sid not in {r['id'] for r in rows_}]
+        if missing:
+            rows_ = list(rows_) + (await pg.select_safe(
+                "SELECT id, name, display_name, alternate_name, type FROM wegov_orgs "
+                "WHERE id = ANY($1::int[])", [sorted(missing)]) or [])
+
+    out = []
+    for r in rows_:
+        if r['id'] not in found or r.get('retired_at'):
+            continue
+        exact, via = found.pop(r['id'])
+        rank, group = orgfilter.type_group(r.get('type'))
+        label = orgname.shown(r)
+        prefix = any(fold_apostrophes(r.get(k) or '').strip().upper().startswith(tu) for k in ('name', 'display_name'))
+        out.append({"id": r['id'], "name": r.get('name'), "display_name": r.get('display_name'),
+                    "label": label, "alternate_name": r.get('alternate_name'), "type": r.get('type'),
+                    "rank": rank, "group": group, "exact": bool(exact), "via": via,
+                    "_key": (not exact, rank, not prefix, len(label), r['id'])})
+    out.sort(key=lambda d: d["_key"])
+    for d in out:
+        del d["_key"]
+    return out, unresolved
+
+
+# ---------------------------------------------------------------------------
 # GROUPING: one organisation is one row.
 #
 # ⚠⚠ THE DEFECT THIS EXISTS FOR. Every agency chart in the procurement section
@@ -292,8 +547,9 @@ async def org_names(pg, org_ids, logger=None):
     ids = sorted({int(i) for i in (org_ids or []) if i is not None})
     if not ids:
         return {}
+    from modules import orgname
     rows_ = await pg.select_safe(
-        "SELECT id, COALESCE(NULLIF(TRIM(COALESCE(display_name,'')),''), name) AS n "
+        f"SELECT id, {orgname.sql()} AS n "
         "FROM wegov_orgs WHERE id = ANY($1)", [ids]) or []
     return {r["id"]: r["n"] for r in rows_ if r.get("n")}
 
@@ -373,6 +629,84 @@ async def group_by_org(pg, rows_in, name_key, sum_keys, logger=None,
         out.append((g["pos"], row))
     out.sort(key=lambda t: t[0])
     return [r for _, r in out]
+
+
+async def identities(pg, agency_names, logger=None):
+    """{published string: {group, org_id, label, spellings}} — the agency IDENTITY of
+    each string, for callers that group rows themselves (2026-10-20, audit C6/C12/P11).
+
+    ⚠⚠ WHY A SECOND ENTRY POINT BESIDE `group_by_org`. That function merges rows
+    already summed per spelling, which is right for sums and wrong for anything
+    DISTINCT: a per-agency count of vendors or products cannot be added across two
+    spellings. A caller that groups raw rows (licenses `_agg`, a dropdown, a
+    "N agencies" count) keys on `group` instead, before it aggregates.
+
+    `group` is "org:<id>" for a resolved string, else "name:<the string>" — an
+    unresolved string is its OWN identity, so two unknown strings never fold
+    together (same rule as `group_by_org`). `label` follows `group_by_org`'s rule:
+    a group of one keeps the publisher's string; a merged group takes the org's
+    registered name (`org_names`), so its label matches the page it links to.
+    """
+    names = sorted({(n or "").strip() for n in (agency_names or []) if (n or "").strip()})
+    if not names:
+        return {}
+    omap = await resolve_many(pg, names, logger)
+    by_org = {}
+    for n in names:
+        oid = omap.get(n)
+        if oid is not None:
+            by_org.setdefault(oid, []).append(n)
+    merged = [o for o, sp in by_org.items() if len(sp) > 1]
+    labels = await org_names(pg, merged, logger) if merged else {}
+    out = {}
+    for n in names:
+        oid = omap.get(n)
+        if oid is None:
+            out[n] = {"group": "name:" + n, "org_id": None, "label": n, "spellings": [n]}
+            continue
+        sp = by_org[oid]
+        label = (labels.get(oid) or sp[0]) if len(sp) > 1 else n
+        out[n] = {"group": f"org:{oid}", "org_id": oid, "label": label, "spellings": list(sp)}
+    return out
+
+
+def identity_count(idents, agency_names) -> int:
+    """How many AGENCIES (identities, not spellings) a list of published strings names."""
+    groups = set()
+    for n in agency_names or []:
+        n = (n or "").strip()
+        if n:
+            groups.add((idents.get(n) or {}).get("group") or "name:" + n)
+    return len(groups)
+
+
+def options(idents):
+    """One dropdown option per agency: [{value, label, org_id, spellings}], by label.
+    `value` is the label; `spellings_for` turns it (or any spelling) back into the
+    published strings a filter must match."""
+    seen, out = set(), []
+    for i in idents.values():
+        if i["group"] in seen:
+            continue
+        seen.add(i["group"])
+        out.append({"value": i["label"], "label": i["label"], "org_id": i["org_id"],
+                    "spellings": list(i["spellings"])})
+    return sorted(out, key=lambda o: o["label"].upper())
+
+
+def spellings_for(idents, value):
+    """Every published string of the agency `value` names — `value` being a label or
+    any one spelling — so filtering on one spelling returns the whole organisation
+    (the Contracts filter returned 340 of DCAS's 399 contracts, audit C12). A value
+    naming no known agency filters on itself, exactly as before."""
+    v = (value or "").strip()
+    if not v:
+        return set()
+    out = set()
+    for n, i in idents.items():
+        if n == v or i["label"] == v:
+            out.update(i["spellings"])
+    return out or {v}
 
 
 def _num(v):

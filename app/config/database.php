@@ -78,6 +78,27 @@ return [
             'sslmode' => 'prefer',
         ],
 
+        // People, identities and grants (docs/VOLUNTEER-ANNOTATION-PLAN.md §4.2,
+        // decision 15): a SEPARATE database on the same Postgres 17, with its own
+        // role, so accounts stay out of the data database, the public snapshot
+        // and the read-only MCP role. The api reads `person` and `grants` only.
+        // The password comes from a Docker secret file, like every other role's.
+        'accounts' => [
+            'driver' => 'pgsql',
+            'host' => env('ACCOUNTS_DB_HOST', 'postgres'),
+            'port' => env('ACCOUNTS_DB_PORT', '5432'),
+            'database' => env('ACCOUNTS_DB_DATABASE', 'accounts'),
+            'username' => env('ACCOUNTS_DB_USERNAME', 'databook_accounts'),
+            'password' => env('ACCOUNTS_DB_PASSWORD_FILE') && is_readable(env('ACCOUNTS_DB_PASSWORD_FILE'))
+                ? trim((string) file_get_contents(env('ACCOUNTS_DB_PASSWORD_FILE')))
+                : env('ACCOUNTS_DB_PASSWORD', ''),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'schema' => 'public',
+            'sslmode' => 'prefer',
+        ],
+
         'sqlsrv' => [
             'driver' => 'sqlsrv',
             'url' => env('DATABASE_URL'),

@@ -1,0 +1,50 @@
+# Open source the City runs: Databook's OWN facts about each product (owner, 2026-11-02:
+# our own list, kept outside govoss.cat). Keyed by the web-estate scan's component name.
+#
+# ⚠ licence is the PRODUCT's licence, from its upstream licence file, as an SPDX
+# expression. It is NOT the scan's `spdx` column: that is the licence named in the code a
+# site ships, which put "MIT" on nginx (BSD-2-Clause) and Apache httpd (Apache-2.0).
+# Left blank where the licence depends on a version the public scan does not record
+# (TinyMCE: MIT to v6, GPL-2.0-or-later from v7) or where it has not been checked yet.
+# A blank renders "not checked yet", never a guess. Entered 2026-11-02; second-checked the same
+# day against each project's own LICENSE or package.json (Pikaday: "(0BSD OR MIT)").
+component,licence,homepage
+Apache httpd,Apache-2.0,https://httpd.apache.org/
+Apache TomEE,Apache-2.0,https://tomee.apache.org/
+Kestrel,MIT,https://github.com/dotnet/aspnetcore
+nginx,BSD-2-Clause,https://nginx.org/
+Open edX,AGPL-3.0-only,https://openedx.org/
+AngularJS,MIT,https://angularjs.org/
+Bootstrap,MIT,https://getbootstrap.com/
+Bootstrap Icons,MIT,https://icons.getbootstrap.com/
+Chosen,MIT,https://harvesthq.github.io/chosen/
+DataTables,MIT,https://datatables.net/
+Express,MIT,https://expressjs.com/
+Font Awesome,MIT AND OFL-1.1 AND CC-BY-4.0,https://fontawesome.com/
+FullCalendar,MIT,https://fullcalendar.io/
+html5shiv,MIT OR GPL-2.0-only,https://github.com/aFarkas/html5shiv
+jQuery,MIT,https://jquery.com/
+jQuery UI,MIT,https://jqueryui.com/
+jQuery Validate,MIT,https://jqueryvalidation.org/
+Knockout,MIT,https://knockoutjs.com/
+Lodash,MIT,https://lodash.com/
+Modernizr,MIT,https://modernizr.com/
+Moment.js,MIT,https://momentjs.com/
+OpenLayers,BSD-2-Clause,https://openlayers.org/
+Pikaday,0BSD OR MIT,https://github.com/Pikaday/Pikaday
+Popper.js,MIT,https://popper.js.org/
+qTip,MIT,https://github.com/qTip2/qTip2
+Quill,BSD-3-Clause,https://quilljs.com/
+Respond.js,MIT,https://github.com/scottjehl/Respond
+Select2,MIT,https://select2.org/
+SweetAlert,MIT,https://sweetalert.js.org/
+TinyMCE,,https://www.tiny.cloud/
+Underscore,MIT,https://underscorejs.org/
+Vue.js,MIT,https://vuejs.org/
+Blacklight,Apache-2.0,https://projectblacklight.org/
+CKAN,AGPL-3.0-or-later,https://ckan.org/
+Drupal,GPL-2.0-or-later,https://www.drupal.org/
+Hyrax,Apache-2.0,https://samvera.org/
+Joomla,GPL-2.0-or-later,https://www.joomla.org/
+Koha,GPL-3.0-or-later,https://koha-community.org/
+WordPress,GPL-2.0-or-later,https://wordpress.org/

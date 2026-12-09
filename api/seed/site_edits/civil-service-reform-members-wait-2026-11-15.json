@@ -1,0 +1,13 @@
+{
+  "why": "The members-wait question typed Time to hire's old median (350 days); since the notice windows (#1286) it is 288, and the question now marks the figure so it follows the measurement.",
+  "questions": {
+    "members-wait": {
+      "body_md": [
+        [
+          "The median exam takes 350 days from the close of applications",
+          "The median exam takes <i data-figure=\"time_to_hire.median_days\">288</i> days from the close of applications"
+        ]
+      ]
+    }
+  }
+}

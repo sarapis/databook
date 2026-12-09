@@ -5,13 +5,7 @@
 @endsection
 
 @php
-    $compact = function ($n) {
-        $n = (float) $n;
-        if (abs($n) >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if (abs($n) >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if (abs($n) >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
     $available = $vp['available'] ?? false;
     $c = $vp['contracts'] ?? null;
     $s = $vp['spending'] ?? null;
@@ -49,8 +43,14 @@
         @if(!$available)
         <div class="db-empty" style="margin-top: var(--db-space-4);">
             <div class="db-empty-icon"><i class="bi bi-person-x"></i></div>
+            @if($vp['read_failed'] ?? false)
+            {{-- A failed read is not "no activity" (review 2026-11-20 M11). --}}
+            <div class="db-empty-title">NYCHA vendor data could not be loaded just now</div>
+            <div class="db-empty-text">Something went wrong reading it. Try again in a minute.</div>
+            @else
             <div class="db-empty-title">No NYCHA activity found for this vendor</div>
             <div class="db-empty-text">This name has no NYCHA contracts or payments in the current data. <a href="{{ $vendorsUrl }}">Back to all NYCHA vendors</a>.</div>
+            @endif
         </div>
         @else
 
@@ -121,7 +121,7 @@
                             <td class="text-muted">{{ $ct['responsibility_center'] ?? '—' }}</td>
                             <td class="db-num">{{ $compact($ct['current_amt'] ?? 0) }}</td>
                             <td class="db-num">{{ $compact($ct['invoiced'] ?? 0) }}</td>
-                            <td class="db-num text-muted">{{ $ct['end_date'] ?? '' }}</td>
+                            <td class="db-num text-muted">{{ \App\Custom\DateText::date($ct['end_date'] ?? null) ?? '' }}</td>
                         </tr>
                         @endforeach
                     </tbody>

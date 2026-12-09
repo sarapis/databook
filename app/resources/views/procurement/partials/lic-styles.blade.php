@@ -3,11 +3,11 @@
 <style>
     /* Software Licenses (Renewal/license analysis) - page glue. */
     .db-page-lead { max-width: none; }
-    .lic-note { background: var(--db-gray-050, #f8f9fb); border-left: 3px solid var(--db-brand, #d9730d);
+    .lic-note { background: var(--db-gray-050, #f8f9fb); border-left: 3px solid var(--db-border-strong);
                 padding: var(--db-space-3); margin-bottom: var(--db-space-4); font-size: var(--db-text-sm); }
     .lic-bar-wrap { display: flex; align-items: center; gap: 8px; min-width: 120px; }
     .lic-bar { height: 8px; border-radius: 4px; background: var(--db-navy-500, #162E51); flex: 0 0 auto; }
-    .lic-bar.is-accent { background: var(--db-brand, #d9730d); }
+    .lic-bar.is-accent { background: var(--db-primary); }
     .lic-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .lic-sub { font-size: var(--db-text-2xs); color: var(--db-text-muted); }
     /* Notice-derived reseller marker (the "Bought through" column). The dagger

@@ -56,12 +56,15 @@
             careful second opinion, not ground truth.
         </p>
         <p class="mb-0 mt-2">
-            <strong>The blind spot.</strong> PASSPort assigns a contract id at
-            <em>registration</em>, and every figure in this section keys on it &mdash; so
-            agreements still in approval are excluded from every total, including citywide
-            purchasing vehicles worth more than some of the totals themselves. They are listed
-            separately on the
-            <a href="{{ route('research.digital-reform.contracts') }}#awaiting-registration">Contracts page</a>, as ceilings,
+            <strong>The blind spot.</strong> Every dollar in this section is a
+            <em>registered</em> figure: money on a contract or amendment still awaiting
+            registration is never counted. A contract whose only records are still in approval may
+            already carry an id, so it is listed and counted among the contracts, marked
+            &ldquo;Not registered&rdquo; and sorted last, but it adds nothing to any total; the
+            contract tiles say how many. Agreements in approval with no id yet, including
+            citywide purchasing vehicles worth more than some of the totals themselves, are
+            listed separately on the
+            <a href="{{ route('research.digital-reform.contracts') }}#awaiting-registration">Contracts page</a>, as registered amounts,
             never added in.
         </p>
         <p class="mb-0 mt-2 text-muted" style="font-size: var(--db-text-sm);">

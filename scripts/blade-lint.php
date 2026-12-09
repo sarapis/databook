@@ -2,7 +2,7 @@
 /**
  * Compile every Blade view and lint the OUTPUT.
  *
- *   docker compose exec -T app php /var/www/../scripts/blade-lint.php
+ *   docker compose exec -T -u www-data app php /var/www/../scripts/blade-lint.php
  *   (in CI: see .github/workflows/ci.yml, "Blade views compile")
  *
  * ⚠⚠ `php -l` ON A BLADE FILE PROVES NOTHING — the file is valid PHP either way,

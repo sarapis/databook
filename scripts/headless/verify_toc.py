@@ -7,13 +7,14 @@ there. Checked on a rich page, a sparse one, and one with no org.
 """
 from playwright.sync_api import sync_playwright
 import sys
+BASE=sys.argv[1] if len(sys.argv)>1 else "http://localhost:8580"
 ok=True
 CASES=["850GKOH15-01","037LN18ALELE","111PO111-17"]
 with sync_playwright() as p:
     b=p.chromium.launch(args=["--enable-unsafe-swiftshader","--use-gl=swiftshader"])
     for pid in CASES:
         pg=b.new_page(viewport={"width":1440,"height":900})
-        pg.goto(f"http://localhost:8580/p/{pid}",wait_until="load",timeout=60000)
+        pg.goto(f"{BASE}/p/{pid}",wait_until="load",timeout=60000)
         pg.wait_for_timeout(1500)
         r=pg.evaluate("""() => {
           const links=[...document.querySelectorAll('.db-toc a')];
@@ -31,14 +32,19 @@ with sync_playwright() as p:
         if r['orphan']: print(f"    FAIL sections missing from the TOC: {r['orphan']}"); ok=False
         if r['sticky']!='sticky': print(f"    FAIL .db-toc is not sticky"); ok=False
         pg.close()
-    # ⚠ Mobile: the TOC is d-none d-md-block, so it must NOT render at 390 —
-    # a sticky sidebar on a phone is 13 links of chrome above the content.
+    # ⚠ Mobile: the sidebar (.db-toc) must NOT render at 390 — a sticky sidebar on a
+    # phone is 13 links of chrome above the content. Since 2026-10-19 the component
+    # renders ONE closed line instead (.db-toc-mobile), which must be there and shut.
     pg=b.new_page(viewport={"width":390,"height":844})
-    pg.goto("http://localhost:8580/p/850GKOH15-01",wait_until="load",timeout=60000)
+    pg.goto(BASE+"/p/850GKOH15-01",wait_until="load",timeout=60000)
     pg.wait_for_timeout(1500)
-    vis=pg.evaluate("(()=>{const n=document.querySelector('.db-toc');"
-                    "return n? n.getBoundingClientRect().height>0 : false;})()")
-    print(f"  @390 TOC visible: {vis}")
-    if vis: print("    FAIL the TOC renders on mobile"); ok=False
+    m=pg.evaluate("""(()=>{const n=document.querySelector('.db-toc');
+                    const d=document.querySelector('.db-toc-mobile');
+                    return {side: n? n.getBoundingClientRect().height>0 : false,
+                            line: d? d.getBoundingClientRect().height : 0,
+                            open: d? d.open : null};})()""")
+    print(f"  @390 sidebar visible: {m['side']}, disclosure {m['line']:.0f}px open={m['open']}")
+    if m['side']: print("    FAIL the sidebar renders on mobile"); ok=False
+    if not m['line'] or m['open'] or m['line']>60: print("    FAIL the mobile contents is missing, open, or more than one line"); ok=False
     b.close()
 print("TOC OK" if ok else "TOC FAILED"); sys.exit(0 if ok else 1)

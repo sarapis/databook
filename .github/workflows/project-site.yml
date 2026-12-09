@@ -1,0 +1,80 @@
+# Project sites (docs/PROJECT-SITES-PLAN.md): the compiler copied from the
+# collab-site, its gate, and every project under projects/.
+#
+# Runs only when those paths change. It does not replace ci.yml: a PR touching
+# project-site/ or projects/ still runs the full CI too, because ci.yml's
+# docs-only filter covers prose and planning notes only, never anything that can
+# change behaviour (api/tests/test_ci_paths_ignore.py). Whether to add these paths
+# there is the owner's call.
+name: Project sites
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'project-site/**'
+      - 'projects/**'
+      - 'api/modules/sitecontent.py'
+      - 'scripts/site-content-roundtrip.py'
+      - '.github/workflows/project-site.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'project-site/**'
+      - 'projects/**'
+      - 'api/modules/sitecontent.py'
+      - 'scripts/site-content-roundtrip.py'
+      - '.github/workflows/project-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Compile and check project sites
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    defaults:
+      run:
+        working-directory: project-site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: project-site/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      # The pinned compiler's own tests and the conformance fixtures, the pin check, and the gate
+      # over every project (lock current, visibility audiences, no figures in
+      # sample content, no imports from outside project-site/).
+      - run: npm test
+      # The pin itself, against sarapis/collab-template: the tag still names the
+      # commit and every recorded hash is that commit's (project-site/SOURCE.md).
+      - name: Compiler pin matches the template
+        run: node scripts/template-pin.mjs verify --pin=compile.pin.json
+      # Belt and braces: the compiler's own --check refuses a stale lock.
+      - name: Compiler --check on every project
+        run: |
+          set -euo pipefail
+          for p in ../projects/*/; do
+            [ -f "$p/site.config.yml" ] || continue
+            node compile/src/cli.js "$p" --check --out=build
+          done
+      # The database model loses nothing (PROJECT-SITES-PLAN decision 37): each site,
+      # git -> rows -> files, compiles to the same digest a stored version carries.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install PyYAML==6.0.3
+      - name: Round trip through the database model
+        working-directory: .
+        run: python3 scripts/site-content-roundtrip.py
+
+  # ⚠ The publish job RETIRED 2026-10-13 (PROJECT-SITES-PLAN decision 37): site content
+  # lives in Postgres and is published from its rows (api/modules/sitebuild.py, the
+  # Workspace and api/site_content_publish.py). A merge to main publishing from git would
+  # overwrite edits made in the Workspace. This gate stays: the compiler's own tests and
+  # the round trip through the database model, on any change to the compiler or the
+  # model. projects/ is now the nightly export (site-content-export.yml), committed by
+  # GITHUB_TOKEN, which starts no workflow: that job runs its own compile check.

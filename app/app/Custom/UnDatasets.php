@@ -10,13 +10,13 @@ class UnDatasets
 			'hdrs' => ['Title Code', 'Title Description', 'Standard Hours', 'Assignment Level', 'Bargaining Unit', 'Union Description', 'Minimum Salary', 'Maximum Salary'],
 			'visible' => [true, true, true, true, false, true, true, true],
 			'flds' => [
-					'function (r) { return `<a href="/t/${r["Title Code"]}-${slug(r["Title Description"])}">${r["Title Code"]}</a>` }',
+					'function (r) { return `<a href="/t/${escHtml(r["Title Code"])}-${slug(r["Title Description"])}">${escHtml(r["Title Code"])}</a>` }',
 					'"Title Description"',
 					'"Standard Hours"',
 					'"Assignment Level"',
 					'function (r) { return r["wegov-org-id"] 
-									? `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}">${r["wegov-org-name"]}</a>` 
-									: `<a disabled>${r["Bargaining Unit Description"]}</a>` 
+									? `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}">${escHtml(r["wegov-org-name"])}</a>` 
+									: `<a disabled>${escHtml(r["Bargaining Unit Description"])}</a>` 
 					}',
 					'"Union Description"',
 					'function (r) { return toFin(r["Minimum Salary Rate"]) }',

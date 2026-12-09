@@ -48,10 +48,16 @@
     if (!filterParam || !filterValue) return;
 
     const apiBase = @json(config('apis.fapi_public_entry', 'https://api.databook.nyc'));
-    const url = `${apiBase}/oce/transactions?${filterParam}=${encodeURIComponent(filterValue)}&limit=10&sort=date&order=desc`;
+    // A vendor is asked by its EXACT name (`vendor_exact`): ~45x cheaper than the
+    // substring match, which the api falls back to only when the exact name finds
+    // nothing (2026-10-18; the widget was 62,000s of the api's time in 72h).
+    const param = filterParam === 'vendor' ? 'vendor_exact' : filterParam;
+    const url = `${apiBase}/oce/transactions?${param}=${encodeURIComponent(filterValue)}&limit=10&sort=date&order=desc`;
 
+    // ⚠ A non-200 (the api's 503 when a scan runs past its limit) is an ERROR, never
+    // "No transactions found": an error body has no `data`, so it used to read as zero.
     fetch(url)
-        .then(r => r.json())
+        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(data => {
             const rows = data.data || [];
             const tbody = document.getElementById('txTableBody');

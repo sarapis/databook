@@ -1,0 +1,77 @@
+version: 1
+metadata:
+  name: Databook - a person removes their own sign-in account
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# Delete your account (owner, 2026-12-04; databook.nyc's App\Identity\AccountDeletion).
+# databook.nyc deletes the person's Databook data and ends their grants first, then sends them
+# here, still signed in at the IdP, to remove the Authentik account itself. The person does it,
+# not databook.nyc: its service account may not change or delete users, by design
+# (test_the_service_account_may_mint_a_recovery_link_and_nothing_wider_than_it_had).
+#
+# ⚠ It deletes ONLY the signed-in user, and only after they type DELETE here: a link to this
+#   flow from anywhere else (a page, an email) deletes nothing by itself.
+# ⚠ A privileged account (in databook-admins or databook-reviewers) is NEVER deleted by it: the
+#   delete stage's policy fails, the stage is SKIPPED (Authentik's rule), and the flow ends with
+#   the account intact. databook.nyc ends an admin's grant (and so the group) before it sends
+#   anyone here, and refuses the last admin outright.
+entries:
+  - model: authentik_flows.flow
+    id: flow-account-delete
+    identifiers: {slug: databook-account-delete}
+    attrs:
+      name: Databook account delete
+      title: Remove your Databook sign-in
+      designation: unenrollment
+      authentication: require_authenticated
+  - model: authentik_stages_prompt.prompt
+    id: f-delete-text
+    identifiers: {name: databook-account-delete-text}
+    attrs:
+      field_key: delete_text
+      label: "Remove your sign-in"
+      type: static
+      required: false
+      order: 0
+      initial_value: "Your Databook account is deleted. To remove your sign-in account here too (your email address, name and ways to sign in), type DELETE below."
+  - model: authentik_stages_prompt.prompt
+    id: f-delete-confirm
+    identifiers: {name: databook-account-delete-confirm}
+    attrs: {field_key: confirm, label: "Type DELETE to confirm", type: text, required: true, placeholder: "DELETE", order: 1}
+  # ⚠ Checked HERE, not only by the browser: a request that sends anything else is refused.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-delete-typed
+    identifiers: {name: databook-account-delete-typed}
+    attrs:
+      expression: |
+        data = request.context.get("prompt_data", {})
+        if str(data.get("confirm") or "").strip() == "DELETE":
+            return True
+        ak_message("To remove your sign-in account, type DELETE in capitals.")
+        return False
+  - model: authentik_stages_prompt.promptstage
+    id: s-delete-prompt
+    identifiers: {name: databook-account-delete-prompt}
+    attrs:
+      fields: [!KeyOf f-delete-text, !KeyOf f-delete-confirm]
+      validation_policies: [!KeyOf p-delete-typed]
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-delete-not-privileged
+    identifiers: {name: databook-account-delete-not-privileged}
+    attrs:
+      expression: |
+        user = request.context.get("pending_user") or request.user
+        if not user or not user.pk or not user.is_active:
+            return False
+        return not ak_is_group_member(user, name__in=["databook-reviewers", "databook-admins"])
+  - model: authentik_stages_user_delete.userdeletestage
+    id: s-delete-user
+    identifiers: {name: databook-account-delete-user}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-account-delete, stage: !KeyOf s-delete-prompt, order: 10}
+  - model: authentik_flows.flowstagebinding
+    id: b-delete-user
+    identifiers: {target: !KeyOf flow-account-delete, stage: !KeyOf s-delete-user, order: 20}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-delete-user, policy: !KeyOf p-delete-not-privileged, order: 0}

@@ -184,6 +184,7 @@ INDEXES = [
     ("idx_capital_projects_in_plan", "in_current_plan"),
     ("idx_capital_projects_phase", "current_phase"),
     ("idx_capital_projects_agency", "agency_acro"),
+    ("idx_capital_projects_maprojid", "maprojid"),   # site search joins a project to its spine key (2026-12-03)
 ]
 
 # ⚠ GIN, not btree: these are arrays and the budget pages ask "which projects

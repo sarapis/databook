@@ -201,7 +201,9 @@ def test_the_sources_panel_names_every_publication_the_spine_is_built_from():
                      'capitalprojectscommitments')
     # Both district handlers build their own dataset list; a fix applied to one
     # and not the other is exactly how the scope note shipped on one page only.
-    lists = re.findall(r"\[\s*'nyccouncildiscretionaryfunding'.*?\]", ctrl, flags=re.S)
+    # Each list starts with the discretionary table (council_discretionary_public since
+    # 2026-10-19, FY2009-FY2027; it was the Open Data copy, nyccouncildiscretionaryfunding).
+    lists = re.findall(r"\[\s*'council_discretionary_public'.*?\]", ctrl, flags=re.S)
     assert len(lists) == 2, (
         'expected both district handlers to name their dataset list, found %d'
         % len(lists))

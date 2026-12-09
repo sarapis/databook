@@ -8,7 +8,7 @@
      was meant to end. If the analysis is ever unpublished, unpublish this too. --}}
 <style>
     .db-page-lead { max-width: none; }
-    .lic-note { background: var(--db-gray-050, #f8f9fb); border-left: 3px solid var(--db-brand, #d9730d);
+    .lic-note { background: var(--db-gray-050, #f8f9fb); border-left: 3px solid var(--db-border-strong);
                 padding: var(--db-space-3); margin-bottom: var(--db-space-4); font-size: var(--db-text-sm); }
     .lic-h2 { font-size: var(--db-text-lg); margin: 0; }
     .lic-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -25,18 +25,18 @@
 @php
     // ⚠ Plain text only — echoed through Blade escaping.
     $sum = $cap['summary'] ?? [];
-    $products = $cap['products'] ?? [];
-    $agencies = $cap['agencies'] ?? [];
+    // ⭐ Ranked by what the City paid in the last full FY once loaded, committed
+    // breaking ties (App\Custom\FamilyRank, the Products page's owner): Office
+    // productivity is one Microsoft agreement bought through master agreements, $0
+    // committed, so a committed ranking put it below its own resellers' tails.
+    $capPaid  = \App\Custom\FamilyRank::paidLoaded($sum['money'] ?? []);
+    $capFy    = $sum['money']['last_fy'] ?? null;
+    $products = \App\Custom\FamilyRank::rank($cap['products'] ?? [], $capPaid);
+    $agencies = \App\Custom\FamilyRank::rank($cap['agencies'] ?? [], $capPaid);
     $rows = $cap['contracts'] ?? [];
     $capKey = $cap['capability'] ?? '';
 
-    $fmtM = function ($v) {
-        $v = (float) $v;
-        if ($v >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-        if ($v >= 1000000)    return '$' . number_format($v / 1000000, 1) . 'M';
-        if ($v >= 1000)       return '$' . number_format($v / 1000, 0) . 'K';
-        return '$' . number_format($v, 0);
-    };
+    $fmtM = \App\Custom\Money::short(...);
     // ⚠ NO LABEL MAP HERE. The label is served by the API, which reads it from
     // api/seed/license_capability_vocab.csv. This file and the index page each
     // carried their own partial copy of that mapping and BOTH had fallen behind
@@ -88,9 +88,13 @@
                 <div class="db-stat-label">Agencies</div>
                 <div class="db-stat-value">{{ number_format($sum['agencies'] ?? 0) }}</div>
             </div>
+            @php $capLim = \App\Custom\AuthorizedLimit::limitText($fmtM, ($sum['money'] ?? [])['authorized_limit'] ?? 0, ($sum['money'] ?? [])['masters'] ?? 0); @endphp
             <div class="db-stat is-accent">
-                <div class="db-stat-label">Total value</div>
+                <div class="db-stat-label">Committed</div>
                 <div class="db-stat-value">{{ $fmtM($sum['value'] ?? 0) }}</div>
+                @if($capLim)
+                <div class="db-stat-sub">Not included: {{ $capLim }} <i class="bi bi-info-circle" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}"></i></div>
+                @endif
             </div>
             <div class="db-stat">
                 <div class="db-stat-label">Vendors</div>
@@ -104,24 +108,27 @@
             is there already a citywide agreement these should ride, or should there be?
             <i class="bi bi-exclamation-triangle"></i> Many products across many agencies is a consolidation question, not an answer &mdash;
             some of these will be genuinely different tools that happen to share a function label,
-            and the label itself is AI-assigned from contract text.
+            and the label itself is AI-assigned from contract text unless the product&rsquo;s
+            classification has been reviewed by hand.
         </div>
         @endif
 
         <div class="db-table-wrap mb-5">
             <div class="px-3 pt-3">
                 <h2 class="lic-h2"><i class="bi bi-box-seam"></i> The products</h2>
+                {{-- How old the master figures are: Checkbook's registered amounts and the order payments (audit M9 follow-up). --}}
+                <p class="lic-sub mb-0">{{ \App\Custom\MasterFigures::asOf($cap['as_of'] ?? []) }}</p>
             </div>
             <table class="db-table db-dt">
                 <thead>
-                    <tr><th>Product</th><th class="lic-num">Contracts</th><th class="lic-num">Agencies</th><th class="lic-num">Value</th><th>Purchase type</th></tr>
+                    <tr><th>Product</th><th class="lic-num">Contracts</th><th class="lic-num">Agencies</th>@if($capPaid)<th class="lic-num">Paid FY{{ $capFy }}</th>@endif<th class="lic-num">Committed</th><th>Purchase type</th></tr>
                 </thead>
                 <tbody>
                 @foreach($products as $p)
                     <tr>
                         <td>
                             @if(!empty($p['slug']))
-                                <a href="{{ route('research.digital-reform.product-family', ['slug' => $p['slug']]) }}"><strong>{{ $p['key'] }}</strong></a>
+                                <a @if ($famHref = \App\Custom\FamilyLink::href($p['slug'])) href="{{ $famHref }}" @endif><strong>{{ $p['key'] }}</strong></a>
                             @else
                                 <strong>{{ $p['key'] }}</strong>
                             @endif
@@ -131,6 +138,7 @@
                         </td>
                         <td class="lic-num">{{ number_format($p['contracts']) }}</td>
                         <td class="lic-num">{{ number_format($p['agencies']) }}</td>
+                        @if($capPaid)<td class="lic-num" data-order="{{ (float) ($p['paid_last_fy'] ?? 0) }}">{{ $fmtM($p['paid_last_fy'] ?? 0) }}</td>@endif
                         <td class="lic-num">{{ $fmtM($p['value']) }}</td>
                         <td class="lic-sub">{{ $p['purchase_class'] ?? '' }}</td>
                     </tr>
@@ -144,13 +152,14 @@
                 <h2 class="lic-h2"><i class="bi bi-building"></i> Agencies buying it</h2>
             </div>
             <table class="db-table db-dt">
-                <thead><tr><th>Agency</th><th class="lic-num">Contracts</th><th class="lic-num">Products</th><th class="lic-num">Value</th></tr></thead>
+                <thead><tr><th>Agency</th><th class="lic-num">Contracts</th><th class="lic-num">Products</th>@if($capPaid)<th class="lic-num">Paid FY{{ $capFy }}</th>@endif<th class="lic-num">Committed</th></tr></thead>
                 <tbody>
                 @foreach($agencies as $a)
                     <tr>
-                        <td><a href="{{ route('agency.procurement', ['name' => $a['key']]) }}">{{ $a['key'] }}</a></td>
+                        <td><a href="{{ \App\Custom\DigitalServicesScope::agencyHref($a['key'], route('agency.procurement', ['name' => $a['key']]), $a['org_id'] ?? null) }}">{{ $a['key'] }}</a></td>
                         <td class="lic-num">{{ number_format($a['contracts']) }}</td>
                         <td class="lic-num">{{ number_format($a['product_count'] ?? count($a['products'] ?? [])) }}</td>
+                        @if($capPaid)<td class="lic-num" data-order="{{ (float) ($a['paid_last_fy'] ?? 0) }}">{{ $fmtM($a['paid_last_fy'] ?? 0) }}</td>@endif
                         <td class="lic-num">{{ $fmtM($a['value']) }}</td>
                     </tr>
                 @endforeach
@@ -161,7 +170,8 @@
         <div class="lic-note">
             <strong><i class="bi bi-info-circle"></i> How this grouping is made</strong>
             Function tags are assigned by AI from the descriptions the City recorded on each
-            contract, against a fixed vocabulary, and are <strong>not human-reviewed</strong>. A
+            contract, against a fixed vocabulary. <strong>Most are not human-reviewed</strong>; a tag
+            is reviewed only where its publisher&rsquo;s classification was curated by hand. A
             wrong tag puts a product in the wrong comparison.
             <i class="bi bi-exclamation-triangle"></i> NYC already maintains a commodity taxonomy and applies it to about a quarter of all
             contracts &mdash; but <strong>none</strong> of the software licenses, because those codes

@@ -10,13 +10,7 @@
        $recExportPath — API export path (e.g. "/oce/nycha/budget/records/export")
        $recSearchPlaceholder, $recFyOpts, $section, $id, $orgslug --}}
 @php
-    $compactRT = function ($n) {
-        $n = (float) $n;
-        if (abs($n) >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if (abs($n) >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if (abs($n) >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compactRT = \App\Custom\Money::short(...);
     $rt      = $recFilters ?? [];
     $rtRows  = $records['data'] ?? [];
     $rtQ     = $rt['q'] ?? '';
@@ -77,7 +71,7 @@
                     @endforeach
                 </tr>
                 <tr class="db-row-detail" id="rtdet-{{ $i }}" style="display: none;">
-                    <td colspan="{{ $rtSpan }}" style="background: var(--db-gray-50);">
+                    <td colspan="{{ $rtSpan }}" style="background: var(--db-gray-050);">
                         <div class="row" style="font-size: var(--db-text-sm);">
                             @foreach($recDetail as $d)
                             @php $dv = $r[$d['key']] ?? null; $dv = ($d['money'] ?? false) ? $compactRT($dv ?? 0) : $dv; @endphp
@@ -87,7 +81,7 @@
                     </td>
                 </tr>
                 @empty
-                <tr><td colspan="{{ $rtSpan }}" class="text-muted text-center py-4">No records match your filters.</td></tr>
+                <tr><td colspan="{{ $rtSpan }}" class="text-muted text-center py-4">{{ !empty($records['read_failed']) ? 'The records could not be loaded just now. Try again in a minute.' : 'No records match your filters.' }}</td></tr>
                 @endforelse
             </tbody>
         </table>

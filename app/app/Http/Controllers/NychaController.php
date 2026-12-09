@@ -16,9 +16,9 @@ use Illuminate\Http\Request;
  */
 class NychaController extends Controller
 {
-    /** Canonical NYCHA org profile identifiers. */
-    private const ORG_ID   = 170020034;
-    private const ORG_SLUG = 'nyc-housing-authority';
+    /** Canonical NYCHA org profile identifiers (SiteNav lists NYCHA under Organizations by them). */
+    public const ORG_ID   = 170020034;
+    public const ORG_SLUG = 'nyc-housing-authority';
 
     /** Redirect helper preserving ?fiscal_year= (301 would be cached; use 302). */
     private function toOrg(string $section, Request $request)

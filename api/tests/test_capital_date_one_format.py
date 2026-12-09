@@ -1,7 +1,8 @@
 """One date format across the capital section, and the PHP half agrees with it.
 
 ⚠⚠ THE SECTION PUBLISHED TWO FORMATS AGAIN, ON ONE PAGE. The profile's redesign
-settled `23 Feb 2030` and implemented it at the endpoint; the facet pages were
+settled one format (`February 23, 2030` since the site-wide rule of 2026-12-04, datetext) and implemented it at
+the endpoint; the facet pages were
 never covered. Measured 2026-09-10 on the rendered pages, scoped to
 `.inner_container`:
 
@@ -38,6 +39,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 API = os.path.realpath(os.path.join(HERE, '..'))
 ROOT = os.path.realpath(os.path.join(API, '..'))
 PHP_FILE = os.path.join(ROOT, 'app', 'app', 'Custom', 'CapitalDate.php')
+PHP_DATETEXT = os.path.join(ROOT, 'app', 'app', 'Custom', 'DateText.php')   # CapitalDate writes through it
 CAPITAL = os.path.join(API, 'routers', 'capital.py')
 MAIN = os.path.join(API, 'main.py')
 
@@ -59,17 +61,18 @@ def _py_label():
     output would satisfy any assertion. This repo has paid for that twice.
     """
     src = _read(CAPITAL)
-    ns = {}
-    # take just the two functions, so nothing else in the router has to import
-    m = re.search(r'\n_MONTHS = \([^)]*\)\n', src)
-    assert m, '_MONTHS is gone from routers/capital.py'
-    exec(m.group(0), ns)
+    # take just the two functions, so nothing else in the router has to import; the date itself is
+    # modules/datetext's (the site's ONE format since 2026-12-04), loaded by path for the same reason
+    spec = importlib.util.spec_from_file_location('_datetext_for_capital', os.path.join(API, 'modules', 'datetext.py'))
+    datetext = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(datetext)
+    ns = {'datetext': datetext}
     for name in ('_mdy', '_mdy_label'):
         fm = re.search(r'\ndef %s\(value\):.*?(?=\n\ndef |\n\n@|\n\n_)' % name,
                        src, flags=re.S)
         assert fm, '%s is gone from routers/capital.py' % name
         exec(fm.group(0), ns)
-    assert ns['_mdy_label']('02/23/2030') == '23 Feb 2030', (
+    assert ns['_mdy_label']('02/23/2030') == 'February 23, 2030', (
         'the python formatter did not load as itself')
     return ns['_mdy_label']
 
@@ -81,9 +84,9 @@ def test_the_php_formatter_agrees_with_the_python_owner():
     source would be the "reimplements the thing it guards" defect."""
     py = _py_label()
     script = (
-        'require %r;'
+        'require %r; require %r;'
         'foreach (%s as $v) { echo App\\Custom\\CapitalDate::label($v), "\\n"; }'
-        % (PHP_FILE, 'json_decode(\'%s\')' % __import__('json').dumps(list(SHAPES))))
+        % (PHP_DATETEXT, PHP_FILE, 'json_decode(\'%s\')' % __import__('json').dumps(list(SHAPES))))
     out = subprocess.run(['php', '-r', script], capture_output=True, text=True)
     if out.returncode != 0:
         import pytest
@@ -137,7 +140,7 @@ def test_the_capital_sources_table_formats_its_last_updated_cell():
     assert m, 'the sources table no longer renders a Last Updated cell'
     assert 'CapitalDate::label(' in m.group(1), (
         'the capital sources table publishes a raw MM/DD/YYYY again, beside a '
-        'commitments table and a profile that both say `1 Jun 2026`')
+        'commitments table and a profile that both say `June 1, 2026`')
 
 
 def test_the_commitments_table_reads_the_label_and_falls_back():
@@ -203,7 +206,7 @@ def test_no_capital_view_publishes_a_raw_last_updated():
     went on rendering `explode(' ', $dataset['Last Updated'])[0]` — measured
     2026-09-11 on the rendered page as **`Last updated 05/16/2026`**, the single
     raw date left in the whole section, beside a commitments table already
-    saying `1 Jun 2026`.
+    saying `June 1, 2026`.
 
     ⭐ So this scans for the PATTERN. The same scan then found the identical line
     in `mProject` and `mProjects`, which render no date TODAY only because their

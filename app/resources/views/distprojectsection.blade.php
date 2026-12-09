@@ -1,24 +1,27 @@
 @php
 	$dpTypeLabel  = ['cd' => 'Community District', 'cc' => 'City Council District', 'nta' => 'Neighborhood', 'sd' => 'School District'][$type] ?? 'District';
-	$dpTypePlural = ['cd' => 'Community Districts', 'cc' => 'City Council', 'nta' => 'Neighborhoods (NTA)', 'sd' => 'School Districts'][$type] ?? 'Districts';
 @endphp
 
 <div class="db-profile-header">
 	<div class="inner_container">
 		<div class="container">
-			<nav class="db-breadcrumb" aria-label="breadcrumb">
-				<a href="{{ route('districts') }}">Districts</a>
-				<span class="db-breadcrumb-sep">/</span>
-				<a href="{{ route('districtsPresetType', ['type' => $type]) }}">{{ $dpTypePlural }}</a>
-			</nav>
 			<div class="db-profile-header-top">
 				<div class="db-profile-main">
 					<div class="db-profile-kicker">
 						<span class="db-type-label">{{ $dpTypeLabel }}</span>
 					</div>
 					<h1 class="db-profile-title" style="display:inline-block; margin-right: var(--db-space-2);"></h1>
+					@include('sub.district-map-link', ['type' => $type, 'id' => $id])
 					@if($altName)
 						<a class="dp-census" href="https://popfactfinder.planning.nyc.gov/explorer/cdtas/{{ $altName }}/" target="_blank" rel="nofollow">View District Census Data <i class="bi bi-box-arrow-up-right"></i></a>
+					@endif
+					{{-- Follow this district's capital projects (docs/FOLLOWING-EXPANSION-PLAN.md §4): council, community and
+					     school districts, the types the capital spine places projects in by number. --}}
+					@if(in_array($type, ['cc', 'cd', 'sd'], true) && ctype_digit((string) $id))
+						{{-- A school district has no weekly count line: none of the counted copies maps school districts. --}}
+						<x-db.follow kind="place_district" :target="$type . ':' . (int) $id" class="d-flex flex-wrap gap-2 mt-2"
+							:only="$type === 'sd' ? ['capital_new', 'capital_phase', 'capital_later', 'capital_budget'] : null"
+							:feed="route('feed.district', ['type' => $type, 'id' => (int) $id])" />
 					@endif
 					<h5 id="linked_agency" class="db-profile-subtitle mt-2 mb-0" style="font-size: var(--db-text-md);"></h5>
 					@if($member['NAME'] ?? null)
@@ -28,18 +31,20 @@
 					@endif
 				</div>
 			</div>
+			@include('sub.district-overlaps', ['type' => $type, 'id' => $id])
 		</div>
 	</div>
 </div>
 
+@include('partials.org-news.district', ['type' => $type, 'id' => $id])
 @include('sub.distheader', ['active' => $section])
 
 <script>
-		var datasets = {!! json_encode(array_values($datasets)) !!}
+		var datasets = {{ Js::from(array_values($datasets)) }}
 		function details(d) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
 			  @foreach ((array)($details['details'] ?? []) as $h=>$f)
-				(d["{{ $f }}"] ? '<tr><td>{{ $h }}:</td><td>'+d["{{ $f }}"]+'</td></tr>' : '') +
+				(d["{{ $f }}"] ? '<tr><td>{{ $h }}:</td><td>'+escHtml(d["{{ $f }}"])+'</td></tr>' : '') +
 			  @endforeach
 			'</table>';
 		}
@@ -49,12 +54,12 @@
 			loadFinStat();
 			datatable = $('#myTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq('{!! $url !!}', cb);
+					fapireq({{ Js::from($url) }}, cb);
 			    },
 					
 				/*	
 				ajax: {
-					url: '{!! $url !!}',
+					url: {{ Js::from($url) }},
 					dataSrc: 'rows'
 				},
 				*/
@@ -103,43 +108,17 @@
 				@if ($details['filters'])
 					,
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
 						});
 
 						@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -157,7 +136,7 @@
 						@if ($details['pubDateFilter'] ?? false)
 						/* custom pub_date filter on top-right */
 						this.api().columns([1]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
+							var delim = {{ Js::from($details['fltDelim']) }};
 							var column = this;
 							var select = $('<select class="filter mt-1" style="width:100%;" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
 								.appendTo($("#pub_date_filter"))
@@ -204,7 +183,7 @@
 
 				@if ($details['order'])
 					,
-					order: {!! json_encode($details['order']) !!}
+					order: {{ Js::from($details['order']) }}
 				@endif
 
 			});
@@ -319,13 +298,7 @@
 					foreach (($dCap['money']['measures'] ?? []) as $dm)
 						$dMoney[$dm['key'] ?? ''] = $dm;
 					$dFmtN = function ($v) { return is_numeric($v) ? number_format((float) $v) : '—'; };
-					$dFmtB = function ($v) {
-						if (!is_numeric($v)) return '—';
-						$v = (float) $v;
-						if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 1) . 'B';
-						if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-						return '$' . number_format($v);
-					};
+					$dFmtB = fn ($v) => \App\Custom\Money::short($v, '—');
 					// ⚠ Populations travel with the money, because no two of these
 					// measures are over the same set of projects.
 					$dPop = function ($k) use ($dMoney, $dFmtN) {
@@ -365,6 +338,13 @@
 					<div class="db-stat"><div class="db-stat-label">Capital programme</div><div class="db-stat-value">—</div><div class="db-stat-sub">figures not available right now</div></div>
 				@endif
 			</div>
+			{{-- ⚠ The not-a-funnel note, printed as served: the api serves the
+			     two-measure note for the tiles above (`capitalmoney.PANEL_NOTE`,
+			     Planned and Spent only), never the citywide sentence. Never typed here —
+			     test_capital_scoped_note.py. --}}
+			@if ($dCapOk && !empty($dCap['money']['panel_note']))
+				<p class="small text-muted mt-2">{{ $dCap['money']['panel_note'] }}</p>
+			@endif
 		</div>
 
 		<div class="db-table-wrap mt-3">

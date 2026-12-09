@@ -6,10 +6,18 @@ class Schema
 {
 	static function org($dd, $context=true)
 	{
-		preg_match_all('~^(.*?)(?:,?\s*(?:New York|NY)\s*)*([-\d]*)$~si', trim($dd['main_address'], '"'), $addr, PREG_SET_ORDER);
-		return  ($context ? ['@context' => 'https://schema.org'] : []) + [
+		// `address`: the api's one choice (modules/orgaddress), never the raw seed.
+		// ⚠ The district pages pass a community board or council row from
+		// /get/orgs/bycd|bycc, which carries no choice; the Green Book lists
+		// neither, so for those rows the seed IS the choice.
+		preg_match_all('~^(.*?)(?:,?\s*(?:New York|NY)\s*)*([-\d]*)$~si', trim($dd['address'] ?? $dd['main_address'] ?? '', '"'), $addr, PREG_SET_ORDER);
+		$shown = OrgName::shown($dd);
+		$alt = ($shown !== '' && $shown !== trim((string) ($dd['name'] ?? ''))) ? ['alternateName' => $dd['name']] : [];
+		return ($context ? ['@context' => 'https://schema.org'] : []) + [
 			'@type' => 'GovernmentOrganization',
-			'name' => $dd['name'],
+			// The name the page's <title> and heading show (OrgName::shown), the registry's beside it
+			// (SEO review 2026-12-03: 25 profiles' JSON-LD named the org one way and the title another).
+			'name' => $shown,
 			'address' => 
 				$addr[0][1] 
 					? [
@@ -28,7 +36,7 @@ class Schema
 			'faxNumber' => $dd['main_fax'],
 			'sameAs' => array_diff([$dd['url'], $dd['facebook'], $dd['twitter']], ['', null]),
 			'url' => route('orgProfile', ['id' => $dd['id'], 'orgslug' => Str::slug($dd['name'], '-')]),
-		];
+		] + $alt;
 	}
 	
 	
@@ -111,4 +119,36 @@ class Schema
 		] + ($org ? ['memberOf' => self::org($org, false)] : []);
 	}
 
+
+	/**
+	 * schema.org Occupation for a civil service title's Overview (SEO review, 2026-12-01). Honest:
+	 * the page describes the occupation, and its pay is the City's own salary band for the title
+	 * (title_summary band_min/band_max, the Overview's figures), never a posting: Databook hires
+	 * nobody, so no JobPosting. Null without a name, a band only when both ends are positive.
+	 * Tests\Feature\TitleOccupationSchemaTest.
+	 */
+	static function occupation(?array $summary, string $code, string $url): ?array
+	{
+		$name = trim((string) ($summary['title'] ?? ''));
+		if ($name === '')
+			return null;
+		$min = (float) ($summary['band_min'] ?? 0);
+		$max = (float) ($summary['band_max'] ?? 0);
+		return [
+			'@context' => 'https://schema.org',
+			'@type' => 'Occupation',
+			'name' => $name,
+			'identifier' => ['@type' => 'PropertyValue', 'propertyID' => 'NYC civil service title code', 'value' => $code],
+			'url' => $url,
+			'occupationLocation' => ['@type' => 'City', 'name' => 'New York, NY'],
+			'description' => "A New York City civil service title (code {$code}).",
+		] + ($min > 0 && $max >= $min ? ['estimatedSalary' => [
+			'@type' => 'MonetaryAmountDistribution',
+			'name' => "The City's salary band for this title",
+			'currency' => 'USD',
+			'duration' => 'P1Y',
+			'minValue' => round($min),
+			'maxValue' => round($max),
+		]] : []);
+	}
 }

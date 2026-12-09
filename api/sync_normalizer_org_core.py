@@ -41,6 +41,20 @@ Services Board`, a DOHMH body, -> our `Manhattan Community Board # 1`, sim
 which beats string similarity: `exact/alias` legitimately links `NYC & Company`
 -> `New York City Tourism + Conventions` at sim 0.25 (renamed 2023), and a
 blanket guard held that correct link on the first run ever taken.
+
+⚠⚠ THE REGISTER DECIDES, AND THIS JOB COMPARES ORGS, NOT SPELLINGS (2026-10-11).
+The org register is the definitive list of orgs and of every name each goes by
+(owner, 2026-10-09), and the org-names queue records answers there. This job
+writes its matches as `manual`, so a crosswalk link that disagreed with the
+register would silently overwrite a person's answer every Sunday. So:
+  - a source name the register names (a key of its dictionary, exactly or as
+    the one key equal to it ignoring case and spacing) is never pointed
+    anywhere else: a crosswalk link to a DIFFERENT org is HELD and listed;
+  - "already correct" means the current match resolves to the crosswalk's ORG.
+    Comparing core text rewrote the owner's two answers on 10-11 (alias
+    "Mayor's Office of Criminal Justice" -> name "Office of Criminal Justice",
+    the same org 170011021) and re-ran the dataset for nothing.
+`decide()` holds these rules without a database — test_org_sync_respects_register.py.
 """
 
 import argparse
@@ -56,8 +70,9 @@ sys.path.append(os.path.join(os.path.dirname(__file__), 'modules'))
 
 try:
     import dbcreds
+    import orgaliases
 except ImportError:
-    from modules import dbcreds
+    from modules import dbcreds, orgaliases
 
 
 NORMALIZER_BASE_URL = os.environ.get(
@@ -94,6 +109,38 @@ def sim(a: str, b: str) -> float:
     if na in nb or nb in na:
         return 1.0
     return SequenceMatcher(None, na, nb).ratio()
+
+
+def register_key(name: str, register: dict):
+    """The register's key for a source name: the name itself, or the ONE key
+    equal to it ignoring case and runs of spaces (as the normalizer's
+    Register.key_for reads it). None when the register does not name it."""
+    if name in register:
+        return name
+    same = [k for k in register if orgaliases.fold(k) == orgaliases.fold(name)]
+    return same[0] if len(same) == 1 else None
+
+
+def decide(name: str, current_core, org: dict, register: dict):
+    """What to do with one OTI name. `org` is the crosswalk's live org
+    ({id, name, match_tier}), `current_core` the dataset's current match,
+    `register` the dictionary {name: org id}. Returns (action, core_text, note):
+    action is 'same', 'write' or 'hold'."""
+    want_id = str(org["id"])
+    key = register_key(name, register)
+    if key is not None and str(register[key]) != want_id:
+        return ("hold", None, f"{name!r}: the register says org {register[key]}, the crosswalk "
+                              f"says {want_id} {org['name']!r}; change the register if it is wrong")
+    target = key if key is not None else org["name"]
+    cur_key = register_key(current_core, register) if current_core else None
+    if cur_key is not None and str(register[cur_key]) == want_id:
+        return ("same", None, "")
+    if key is None:
+        tier, s = org.get("match_tier") or "", sim(name, org["name"])
+        if tier in GUARDED_TIERS and s < NAME_SIM_MIN:
+            return ("hold", None, f"{name!r} -> {want_id} {org['name']!r} (tier {tier}, sim {s:.2f})"
+                                  " -- crosswalk link needs human review")
+    return ("write", target, "")
 
 
 class Normalizer:
@@ -144,36 +191,32 @@ async def fix_oti_dataset_matches(conn, nz, plan):
     current = {m["source_text"]: m.get("core_text") for m in cur.get("matches", [])}
     plan.append(f"ds {OTI_DATASET_ID}: {len(current)} existing org matches")
 
+    register = await orgaliases.dictionary(conn, create=False)
     entries, changed, same, unlinked, skipped = [], [], 0, 0, []
     for name, rec in sorted(oti_names.items()):
         org = by_record.get(rec)
         if not org:
             unlinked += 1
             continue
-        want = org["name"]           # the register name the feed always emits
-        if current.get(name) == want:
-            # Already pointing where the crosswalk says. The guard below is
-            # checked only on actual REWRITES — a legitimate token-set link
-            # can score badly forever (order inversions like `Office of the
-            # Borough President of Queens` <-> `Queens Borough President` sit
-            # at 0.48-0.65), and flagging a stable, already-correct match
-            # every weekly run is noise that trains people to ignore holds.
+        # ⚠ A guard is checked only on actual REWRITES: a legitimate token-set
+        # link can score badly forever (`Office of the Borough President of
+        # Queens` <-> `Queens Borough President`, 0.48-0.65), and flagging a
+        # stable, already-correct match every week trains people to ignore holds.
+        action, core_text, note = decide(name, current.get(name), org, register)
+        if action == "same":
             same += 1
-            continue
-        tier, s = org.get("match_tier") or "", sim(name, org["name"])
-        if tier in GUARDED_TIERS and s < NAME_SIM_MIN:
-            skipped.append(f"{name!r} -> {org['id']} {org['name']!r} "
-                           f"(tier {tier}, sim {s:.2f})")
-            continue
-        changed.append((name, current.get(name), want))
-        entries.append({"source_text": name, "core_text": want,
-                        "matched_by": "manual"})
+        elif action == "hold":
+            skipped.append(note)
+        else:
+            changed.append((name, current.get(name), core_text))
+            entries.append({"source_text": name, "core_text": core_text,
+                            "matched_by": "manual"})
 
     plan.append(f"ds {OTI_DATASET_ID}: {same} already correct, {len(changed)} to "
                 f"rewrite, {unlinked} OTI records with no crosswalk link, "
-                f"{len(skipped)} held by the token-set similarity guard")
+                f"{len(skipped)} held (the register disagrees, or the token-set guard)")
     for s in skipped:
-        plan.append(f"    HELD  {s} -- crosswalk link needs human review")
+        plan.append(f"    HELD  {s}")
     for name, was, now in changed[:25]:
         plan.append(f"    {name[:44]:<44} {str(was)[:30]:<30} -> {now[:34]}")
     if len(changed) > 25:
@@ -204,9 +247,8 @@ async def main():
             await fix_oti_dataset_matches(conn, nz, plan)
         for line in plan:
             print(f"[sync] {line}")
-        print("\n[sync] ⚠ the normalizer re-processes a dataset whenever the live "
-              "ETag differs from the stored one, so corrected matches take effect "
-              "on the table's next ingest.")
+        print("\n[sync] a rewrite marks dataset 328 dirty; the normalizer applies it at "
+              "05:45 UTC (cron POST /admin/process-dirty, normalizer #23) or on its next run.")
     finally:
         await conn.close()
 

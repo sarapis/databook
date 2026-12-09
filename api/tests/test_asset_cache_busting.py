@@ -31,7 +31,9 @@ import os
 import re
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..'))
-LAYOUT = os.path.join(ROOT, 'app', 'resources', 'views', 'layout.blade.php')
+# The page <head> lives in sub/head, shared by layout.blade.php and the
+# Workspace's layouts/workspace.blade.php (2026-10-06).
+LAYOUT = os.path.join(ROOT, 'app', 'resources', 'views', 'sub', 'head.blade.php')
 
 
 def _read(path):
@@ -50,7 +52,7 @@ def test_script_js_busts_its_cache_on_filemtime():
     """⚠ Asserts the TAG THE PAGE EMITS, not that the word appears in the file."""
     layout = _blade_code_only(_read(LAYOUT))
     tags = [l for l in layout.splitlines() if 'js/script.js' in l]
-    assert tags, 'layout.blade.php no longer references js/script.js'
+    assert tags, 'sub/head.blade.php no longer references js/script.js'
     for tag in tags:
         assert 'filemtime' in tag, (
             'script.js must be cache-busted with filemtime, or an edit never '

@@ -364,10 +364,11 @@ async def fetch(session: aiohttp.ClientSession):
             # content type. Read and parse explicitly rather than passing
             # content_type=None, which would also swallow an HTML error page as
             # if it were data.
-            body = await resp.text()
+            raw = await resp.read()             # the exact bytes, hashed before decoding
+            body = raw.decode(resp.charset or "utf-8")
         records = _records(json.loads(body))
         if records:
-            return records, "parks_json"
+            return records, "parks_json", await _digest(raw, FEED_URL)
         errors.append("parks_json returned 0 records")
     except Exception as exc:  # noqa: BLE001 - reported below, not swallowed
         errors.append(f"parks_json {type(exc).__name__}: {exc}")
@@ -376,15 +377,27 @@ async def fetch(session: aiohttp.ClientSession):
         async with session.get(SOCRATA_CSV_URL, timeout=timeout) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"socrata HTTP {resp.status}")
-            body = await resp.text()
+            raw = await resp.read()
+            body = raw.decode(resp.charset or "utf-8")
         records = _records_from_socrata_csv(body)
         if records:
-            return records, "parks_socrata"
+            return records, "parks_socrata", await _digest(raw, SOCRATA_CSV_URL)
         errors.append("parks_socrata returned 0 records")
     except Exception as exc:  # noqa: BLE001
         errors.append(f"parks_socrata {type(exc).__name__}: {exc}")
 
     raise RuntimeError("; ".join(errors))
+
+
+async def _digest(raw: bytes, url: str) -> dict:
+    """The fetch as provenance evidence (modules/provenance.digest), and the bytes
+    archived under their hash on the archive's own pool (this runs inside the api
+    process: a sync upload would stall the event loop). Imported lazily: tests load
+    this module without the `modules` package."""
+    from modules import provenance, rawarchive
+    d = provenance.digest(raw, url)
+    await rawarchive.archive_async(raw, d["sha256"], source_url=url, table=TABLE)
+    return d
 
 
 async def import_parks_tracker(conn, session: aiohttp.ClientSession) -> dict:
@@ -395,7 +408,7 @@ async def import_parks_tracker(conn, session: aiohttp.ClientSession) -> dict:
     silently replaces 2,244 real projects with nothing and reports success.
     """
     try:
-        records, source = await fetch(session)
+        records, source, fetched = await fetch(session)
     except Exception as exc:  # noqa: BLE001 - reported, not swallowed
         return {"status": "fail", "error": f"{type(exc).__name__}: {exc}"}
 
@@ -458,4 +471,6 @@ async def import_parks_tracker(conn, session: aiohttp.ClientSession) -> dict:
     return {"status": "success", "rows": len(rows),
             "locations": len(locs), "funding": len(funds),
             "boroughs": len(boros),
-            "source": source, "as_of": as_of}
+            # `source` is the fetch's provenance (modules/provenance.record reads it);
+            # `feed` names which of the two feeds answered.
+            "source": fetched, "feed": source, "as_of": as_of}

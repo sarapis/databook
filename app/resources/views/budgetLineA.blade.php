@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="NYC Capital Projects strategy | {{ $data[0]['Budget Line Title'] }}" />
-	<meta rel="canonical" href="{!! route('budgetLine', ['blcode' => $data[0]['Budget Line']]) !!}" />
 @endsection
 
 
@@ -24,7 +23,7 @@
 		{{-- ⚠ The map's scope, handed to the one owner. Built by the CONTROLLER
 		     from the same budget line the list request uses, so the two cannot
 		     answer differently. --}}
-		capMap.init('{!! $capGeojsonUrl !!}');
+		capMap.init({{ Js::from($capGeojsonUrl) }});
 
 		function details(r) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
@@ -46,29 +45,29 @@
 
 		function commDetails(d) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
-				(d["maprojid"] 		? '<tr><td>Mapped Project ID:</td><td>'+d["maprojid"]+'</td></tr>' : '') +
-				(d["typc"] 			? '<tr><td>Type Code:</td><td>'+d["typc"]+'</td></tr>' : '') +
-				(d["typcname"] 		? '<tr><td>Type Code Name:</td><td>'+d["typcname"]+'</td></tr>' : '') +
+				(d["maprojid"] 		? '<tr><td>Mapped Project ID:</td><td>'+escHtml(d["maprojid"])+'</td></tr>' : '') +
+				(d["typc"] 			? '<tr><td>Type Code:</td><td>'+escHtml(d["typc"])+'</td></tr>' : '') +
+				(d["typcname"] 		? '<tr><td>Type Code Name:</td><td>'+escHtml(d["typcname"])+'</td></tr>' : '') +
 				(d["ccnonexempt"] 	? '<tr><td>City Nonexempt:</td><td>'+toFin(d["ccnonexempt"])+'</td></tr>' : '') +
-				(d["ccexempt"] 		? '<tr><td>City Exempt:</td><td>'+d["ccexempt"]+'</td></tr>' : '') +
+				(d["ccexempt"] 		? '<tr><td>City Exempt:</td><td>'+escHtml(d["ccexempt"])+'</td></tr>' : '') +
 				(d["totalcityplannedcommit"] ? '<tr><td>Total City Planned:</td><td>'+toFin(d["totalcityplannedcommit"])+'</td></tr>' : '') +
-				(d["nccstate"] 		? '<tr><td>State Cost:</td><td>'+d["nccstate"]+'</td></tr>' : '') +
-				(d["nccfederal"] 	? '<tr><td>Federal Cost:</td><td>'+d["nccfederal"]+'</td></tr>' : '') +
-				(d["nccother"] 		? '<tr><td>Other Cost:</td><td>'+d["nccother"]+'</td></tr>' : '') +
+				(d["nccstate"] 		? '<tr><td>State Cost:</td><td>'+escHtml(d["nccstate"])+'</td></tr>' : '') +
+				(d["nccfederal"] 	? '<tr><td>Federal Cost:</td><td>'+escHtml(d["nccfederal"])+'</td></tr>' : '') +
+				(d["nccother"] 		? '<tr><td>Other Cost:</td><td>'+escHtml(d["nccother"])+'</td></tr>' : '') +
 				(d["totalnoncityplannedcommit"] ? '<tr><td>Total Noncity Planned:</td><td>'+toFin(d["totalnoncityplannedcommit"])+'</td></tr>' : '') +
 				(d["totalplannedcommit"] ? '<tr><td>Total Planned:</td><td>'+toFin(d["totalplannedcommit"])+'</td></tr>' : '') +
-				(d["sagencyname"] 	? '<tr><td>Agency Name:</td><td>'+d["sagencyname"]+'</td></tr>' : '') +
-				(d["ccpversion"] 	? '<tr><td>Version:</td><td>'+d["ccpversion"]+'</td></tr>' : '') +
+				(d["sagencyname"] 	? '<tr><td>Agency Name:</td><td>'+escHtml(d["sagencyname"])+'</td></tr>' : '') +
+				(d["ccpversion"] 	? '<tr><td>Version:</td><td>'+escHtml(d["ccpversion"])+'</td></tr>' : '') +
 			'</table>';
 		}
 
 		var datatable = null
 		var commdatatable = null
-		var bldata = {!! json_encode($data) !!}
+		var bldata = {{ Js::from($data) }}
 		var capcommdata = {}
 		var types = {'C': 'City Exempt', 'F': 'Federal', 'S': 'State', 'P': 'Private', 'E': 'City Not Exempt'}
 		var colors = ['#1f5673', '#759FBC', '#90C3C8', '#B9B8D3', '#463730']
-		var datasets = {!! json_encode(array_values($datasets)) !!}
+		var datasets = {{ Js::from(array_values($datasets)) }}
 		
 		$(document).ready(function() {
 
@@ -237,7 +236,7 @@
 			window.chart2 = new Chart(canvas2, config2);
 			
 			
-			fapireq("{!! $capCommUrl !!}", function (resp) {
+			fapireq({{ Js::from($capCommUrl) }}, function (resp) {
 				capcommdata = resp['data']
 				var tt = []
 				capcommdata.forEach(function (d, j) {
@@ -257,7 +256,7 @@
 			
 			commdatatable = $('#commDatatable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $commUrl !!}", cb);
+					fapireq({{ Js::from($commUrl) }}, cb);
 			    },
 				deferRender: true,
 				dom: '<"toolbar container-flex">rt',
@@ -312,7 +311,7 @@
 			
 			datatable = $('#myTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $prjsUrl !!}", cb);
+					fapireq({{ Js::from($prjsUrl) }}, cb);
 			    },
 				buttons: [{
                     extend: 'colvis',
@@ -385,38 +384,11 @@
 				@if ($details['filters'])
 					,
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							//$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
 						});
 
 
@@ -439,7 +411,7 @@
 						@if ($details['pubdate_filter'] ?? null)
 						/* pub_date filter */
 						this.api().columns([{{ array_keys($details['pubdate_filter'])[0] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
+							var delim = {{ Js::from($details['fltDelim']) }};
 							var column = this;
 							var select = $('<select class="filter mt-1" style="width:100%;" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
 								.appendTo($("#pub_date_prj_filter"))
@@ -488,7 +460,7 @@
 						@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -498,7 +470,7 @@
 
 				@if ($details['order'])
 					,
-					order: {!! json_encode($details['order']) !!}
+					order: {{ Js::from($details['order']) }}
 				@endif
 			});
 
@@ -596,7 +568,7 @@
 				// ⚠⚠ THIS REPLACES A BARE `setTimeout(…, 3000)`, which is a GUESS
 				// about the style load, not a synchronisation with it. `load` may
 				// already have fired by the time this binds, so `loaded()` covers
-				// that; mapbox no-ops a late `on('load')` handler.
+				// that; MapLibre no-ops a late `on('load')` handler.
 				if (typeof map !== 'undefined') {
 					if (map.loaded && map.loaded()) capMap.ready();
 					map.on('load', function () { capMap.ready(); });
@@ -638,7 +610,7 @@
 			$('#costStats tbody').html('')
 			bldata.forEach(function (d, i) {
 				if (d['Published Date'] == date) {
-					$('<tr><td>' + types[d['Funding Type']] + '</td><td>' + d['First Fiscal Year'] + '</td><td>' + toFin(parseInt(d['Fiscal Year 1 Amount']) + parseInt(d['Fiscal Year 2 Amount']) + parseInt(d['Fiscal Year 3 Amount']) + parseInt(d['Fiscal Year 4 Amount'])) + '</td></tr>').appendTo('#costStats tbody');
+					$('<tr><td>' + escHtml(types[d['Funding Type']]) + '</td><td>' + escHtml(d['First Fiscal Year']) + '</td><td>' + toFin(parseInt(d['Fiscal Year 1 Amount']) + parseInt(d['Fiscal Year 2 Amount']) + parseInt(d['Fiscal Year 3 Amount']) + parseInt(d['Fiscal Year 4 Amount'])) + '</td></tr>').appendTo('#costStats tbody');
 					
 					labels = [d['First Fiscal Year'], parseInt(d['First Fiscal Year']) + 1, parseInt(d['First Fiscal Year']) + 2, parseInt(d['First Fiscal Year']) + 3]
 				
@@ -682,7 +654,7 @@
 			$('#capCommStats tbody').html('')
 			capcommdata.forEach(function (d, i) {
 				if (d['Published Date'] == date) {
-					$('<tr><td>' + d['Funding Type'] + '</td><td>' + d['comm_no'] + '</td><td>' + d['First Fiscal Year'] + '</td><td>' + toFin((d['yr1amount'] + d['yr2amount'] + d['yr3amount'] + d['yr4amount'] + d['yr5amount']) * 1000) + '</td></tr>').appendTo('#capCommStats tbody');
+					$('<tr><td>' + escHtml(d['Funding Type']) + '</td><td>' + escHtml(d['comm_no']) + '</td><td>' + escHtml(d['First Fiscal Year']) + '</td><td>' + toFin((d['yr1amount'] + d['yr2amount'] + d['yr3amount'] + d['yr4amount'] + d['yr5amount']) * 1000) + '</td></tr>').appendTo('#capCommStats tbody');
 					
 					labels = [d['First Fiscal Year'], parseInt(d['First Fiscal Year']) + 1, parseInt(d['First Fiscal Year']) + 2, parseInt(d['First Fiscal Year']) + 3, parseInt(d['First Fiscal Year']) + 4]
 				
@@ -953,13 +925,7 @@
 						foreach (($bCap['money']['measures'] ?? []) as $bm)
 							$bMoney[$bm['key'] ?? ''] = $bm;
 						$bFmtN = function ($v) { return is_numeric($v) ? number_format((float) $v) : '—'; };
-						$bFmtB = function ($v) {
-							if (!is_numeric($v)) return '—';
-							$v = (float) $v;
-							if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 1) . 'B';
-							if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-							return '$' . number_format($v);
-						};
+						$bFmtB = fn ($v) => \App\Custom\Money::short($v, '—');
 						// ⚠ Populations travel with the money (⚑ F). On EP-0007 the planned
 						// total is over 46 projects and the spent total over 48 — no two of
 						// the six measures are over the same set, so a bare total beside
@@ -1019,7 +985,7 @@
 						These figures come from Databook&rsquo;s capital project spine, and
 						so does the table below &mdash; one row per project, on the same
 						{{ $bFmtN($bTracked) }} projects.
-						<a href="{!! route('projects') !!}?budget_line={{ urlencode($blCode ?? '') }}">See them in the citywide project index</a>,
+						<a href="{{ route('projects') }}?budget_line={{ urlencode($blCode ?? '') }}">See them in the citywide project index</a>,
 						where they can be compared with every other capital project.
 					</p>
 				@endif
@@ -1122,7 +1088,7 @@
 							     applied, and this prints its `note`. It stays empty until the
 							     map is opened, which is when the fetch runs. --}}
 							<p id="mapCoverageNote" class="db-text-muted mb-2" style="font-size:var(--db-text-2xs)"></p>
-							<p><a href="{!! route('projects') !!}?budget_line={{ urlencode($blCode ?? '') }}" class="learn_more">See every project on this line, with its location coverage</a></p>
+							<p><a href="{{ route('projects') }}?budget_line={{ urlencode($blCode ?? '') }}" class="learn_more">See every project on this line, with its location coverage</a></p>
 						</div>
 					</div>
 				@endif

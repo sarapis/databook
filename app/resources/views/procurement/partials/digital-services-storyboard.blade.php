@@ -33,16 +33,28 @@
     // a measurement, and this page's whole claim on a reader is that it measures.
     $sbStats = $stats ?? [];
     $sbCount = (int) ($sbStats['count'] ?? 0);
-    $sbTotal = (float) ($sbStats['total'] ?? 0);
+    // ⚠⚠ COMMITTED MONEY, never `total`: that sums master-agreement CEILINGS
+    // into money agreed to be paid (#294) — it read $10.38B locally on 2026-09-25,
+    // $3.20B of it ceiling. The ceiling is stated where it matters (the bracket
+    // note below) and never added.
+    $sbTotal = (float) ($sbStats['committed_total'] ?? 0);
+    $sbCeil  = (float) ($sbStats['ceiling_total'] ?? 0);
+    $sbMast  = (int) ($sbStats['master_count'] ?? 0);
     $sbVendors = (int) ($sbStats['vendor_count'] ?? 0);
     // ⭐ ONE money spelling for the whole partial, so two beats cannot round the
     // same figure differently — which is how "$13.3M" and "$13.30M" came to sit
     // on one page describing one contract set.
-    $sbB = function ($v, $dp = 1) {
-        return $v >= 1e9 ? '$' . number_format($v / 1e9, $dp) . 'B'
-                         : '$' . number_format($v / 1e6, 0) . 'M';
-    };
-    $sbQueue = ($calendar ?? [])['in_queue_window'] ?? [];
+    $sbB = fn ($v, $dp = 1) => \App\Custom\Money::short($v);
+    // ⚠ The Contracts page's OWN summary, the figure Home's Contracts band states and the
+    // sentence below links to: never the calendar's `in_queue_window`, a second count of
+    // the same window over another scope (602 vs 603 in one cached payload, 2026-10-13;
+    // scripts/headless/verify_story_figures.py compares the two pages).
+    $sbExp = ($expiring ?? [])['summary'] ?? [];
+    // ⚠ Count and money from ONE set (audit H7): committed contracts, their committed money.
+    $sbQSplit = \App\Custom\CommittedCount::split($sbExp);
+    $sbQueue = $sbQSplit
+        ? ['contracts' => $sbQSplit['count'], 'committed' => $sbQSplit['committed'], 'masters' => $sbQSplit['masters']]
+        : [];
 
     // The master-agreement figures come from `award_by_start_year.reconciles`,
     // which the Overview already has — not a second API call, and not a second
@@ -61,15 +73,38 @@
     // the beat rendered a blank <p> — indistinguishable from a page with nothing
     // to say. Found by rendering against a stack where that endpoint 500s, which
     // is the only reason the branch was exercised at all.
-    $sbMaLine = 'Most master agreements show no payment under their own id at all — they are '
-        . 'ceilings, and the buying happens under separate purchase-order ids.';
+    // ⚠⚠ Audit M2/H2/H3 (2026-10-20): this read "Only 747 of the City's 1,167 master agreements
+    // show any payment under their own id … the rest are ceilings with nothing visible drawn
+    // against them". None carries a payment under its own id (the 747 counted Checkbook's
+    // spent-to-date, which adds up the orders placed under it), and order tracing had found
+    // payments through "the rest". Served counts, named for what they are; the universe says
+    // which masters it counts.
+    $sbMaLine = 'No payment is filed under a master agreement\'s own id: the buying happens under '
+        . 'separate purchase-order ids.';
+    $sbMaUniverse = '';
     if ($maStory && $sbMasters > 0) {
-        $sbMaLine = 'Only ' . number_format($maStory['with_payment']) . ' of the City\'s '
-            . number_format($sbMasters) . ' master agreements show any payment under their own id at all, and only '
-            . number_format($maStory['with_record']) . ' carry a spending record of any kind — the rest are '
-            . 'ceilings with nothing visible drawn against them.';
+        $sbMaUniverse = ' (' . number_format($maStory['passport_count'] ?? 0) . ' in PASSPort, '
+            . number_format($maStory['checkbook_only'] ?? 0) . ' registered only in Checkbook NYC)';
+        $sbMaLine = 'Checkbook NYC reports ' . $sbB($maStory['cb_spent_total'] ?? 0) . ' spent through '
+            . number_format($maStory['cb_with_spending'] ?? 0) . ' of these ' . number_format($sbMasters)
+            . ' agreements, yet none of it is filed under an agreement\'s own id: it sits on the purchase '
+            . 'orders agencies raised against them. '
+            . \App\Custom\MasterFigures::checkbookAsOf($maStory['as_of'] ?? []);
     }
+    // Beat 07's worked example, the masters payload's own row (ProcurementController::
+    // _maWorkedExample). It typed "$573.8M", "$0" and "Dell $1.86B across 29,822 ids".
+    $sbEx = $maStory['example'] ?? null;
     $sbArc       = $licStory['arcgis'] ?? null;
+    // Beat 09's substitute. It typed "69 government bodies already run QGIS — the highest
+    // count in the catalogue": govoss.cat counted 55, and four entries more (2026-10-17).
+    $sbQgis      = $licStory['qgis'] ?? null;
+    $sbQgisLines = [
+        ($sbQgis && $sbQgis['adopters']) ? number_format($sbQgis['adopters']) . ' government bodies already run QGIS, by'
+                                           : 'Government bodies already run QGIS, by',
+        'the govoss.cat catalogue. It is free under the ' . (($sbQgis['licence'] ?? '') ?: 'GPL'),
+        'licence, and both ArcGIS Desktop and ArcGIS Pro map',
+        'onto it at ' . (($sbQgis['confidence'] ?? '') ?: 'strong') . ' confidence.',
+    ];
     // ⚠⚠ A MISSING FAMILY MUST NOT LEAVE A HOLE IN A SENTENCE. With `$sbArc`
     // null the inline version rendered "bought on separate contracts by
     // different agencies" — grammatical wreckage, not a degraded state. Composed
@@ -122,6 +157,9 @@
     $sbQueueLine = $sbQueue
         ? number_format($sbQueue['contracts'] ?? 0) . ' contracts ('
           . $sbB((float) ($sbQueue['committed'] ?? 0)) . ' committed) expire before 2030'
+          . (($sbQueue['masters'] ?? 0) > 0
+              ? ', as do ' . number_format($sbQueue['masters']) . ' master ' . ($sbQueue['masters'] === 1 ? 'agreement' : 'agreements')
+              : '')
         : 'Contracts expiring before 2030';
 
     // ⚠ The top-10 share is OMITTED rather than guessed when the controller could
@@ -129,50 +167,43 @@
     // is honest; one that prints a share of an unknown denominator is not.
     if ($licStory) {
         $sbLicLine = 'Software licenses alone come to <strong style="color: #162e51;">'
-            . $sbB($licStory['total_value']) . '</strong> across <strong style="color: #162e51;">'
-            . number_format($licStory['contracts']) . ' contracts</strong> covering <strong style="color: #162e51;">'
+            . $sbB($licStory['committed']) . '</strong> across <strong style="color: #162e51;">'
+            . number_format($licStory['committed_contracts']) . ' contracts</strong> covering <strong style="color: #162e51;">'
             . number_format($licStory['families']) . ' different products</strong>.';
         if ($licStory['top10_share'] !== null) {
-            $sbLicLine .= ' Ten products account for ' . number_format($licStory['top10_share'], 0) . '% of the money.';
+            // The basis is named: FY paid, as the Products strip, or committed while cold.
+            $sbLicLine .= ' Ten products account for ' . number_format($licStory['top10_share'], 0) . '% of '
+                . (!empty($licStory['top10_paid'])
+                    ? 'what the City paid for licenses in FY' . $licStory['top10_fy'] . '. '
+                        . \App\Custom\MasterFigures::ordersAsOf($licStory['as_of'] ?? [])
+                    : 'the committed money.');
         }
     } else {
         $sbLicLine = 'Software licenses are a large share of this, spread over hundreds of separate products.';
+    }
+
+    // Beat 09. Both figures used to be typed ("1,995" entries, "$19.06M" from an
+    // August run over UNREVIEWED auto matches). Owner, 2026-10-02: only reviewed
+    // alternatives rated a strong match are totalled; a missing figure removes
+    // its clause rather than printing a stale one.
+    $sbCat = $licStory['catalogue_entries'] ?? null;
+    $sbOssLine = 'Databook checks every product the city licenses against a catalogue of '
+        . ($sbCat ? '<strong style="color: #162e51;">' . number_format($sbCat) . '</strong> ' : '')
+        . 'free, open-source projects already used by governments.';
+    if (($licStory['oss_strong'] ?? null) !== null && ($licStory['oss_strong_families'] ?? 0) > 0) {
+        $sbOssLine .= ' Reviewed alternatives rated a strong match cover <strong style="color: #162e51;">'
+            . $sbB($licStory['oss_strong']) . '</strong> of licence spending across '
+            . number_format($licStory['oss_strong_families']) . ' products.';
     }
 @endphp
 
     {{-- ⚠⚠ THE ONLY RULES IN THIS FILE THAT ARE NOT INLINE, AND THEY HAVE TO BE.
          Every layout here is an inline `style=` attribute transcribed from the
-         design handoff, which no media query can reach — so this partial had
-         ZERO responsive rules in 928 lines, and beat 07's "Ways in" panels laid
-         out two desktop columns with a 76px indent on a phone. Measured at 390:
-         27 elements of the four illustrative tables sat past the right edge
-         with no scrollable ancestor, i.e. unreachable — "Ceiling", "Paid under
-         this id", "Contracts", "Sells" and every value under them.
-
-         `!important` is not a shortcut here, it is the only weight that beats an
-         inline style. Scoped to `[data-x7-panel]` so it cannot reach anything
-         else, and the mini-tables get `overflow-x: auto` rather than a narrower
-         grid because one of the four needs 354px of minimum column even after
-         the indent goes — the site's own rule for a table wider than its box. --}}
+         design handoff, which no media query can reach; `!important` is the only
+         weight that beats one. (The "Ways in" panels' rules went with that beat,
+         2026-10-12.) --}}
     <style>
         @media (max-width: 767.98px) {
-            [data-x7-panel] > div {
-                grid-template-columns: minmax(0, 1fr) !important;
-                gap: 18px !important;
-                padding-left: 0 !important;
-            }
-            /* The bordered mini-table: its own `overflow: hidden` is what makes
-               the far columns unreachable rather than merely off-screen. */
-            [data-x7-panel] > div > div[style*="border-radius: 8px"] {
-                overflow-x: auto !important;
-            }
-            /* A pill that wraps draws its rounded border around each fragment,
-               so "Sole source" rendered as two half-pills. The cell it sits in
-               scrolls now, so keeping it on one line costs nothing. */
-            [data-x7-panel] span[style*="border-radius: 999px"] {
-                white-space: nowrap;
-            }
-
             /* ⚠ THE BAR ROW OVERFLOWED BY ITS LABELS, NOT ITS BARS. Nine
                columns at `flex: 1` cannot shrink below their own min-content
                width, and that is the money label — "$1.20B" is 47px at 13px
@@ -194,27 +225,9 @@
         }
     </style>
 
-    {{-- Returning-visitor collapsed state. Shown instead of the full story
-         when localStorage remembers a previous "Collapse story" click. A uniform
-         "Show story" control in the SAME spot as "Collapse story" below, with
-         identical styling, so the two are one toggle occupying one location
-         rather than two different controls. A down chevron marks it as the
-         "expand" action, mirroring the up chevron on "Collapse story" below.
-
-         Normal document flow, NOT position:fixed -- reads as one more row of
-         the site's own nav (which is itself position:static, not sticky) and
-         scrolls away with the page exactly the same way, rather than
-         floating over the content and having to be explicitly hidden/shown
-         past some scroll distance. No background -- just the text, dark navy
-         since it always sits on this wrapper's own white (data-ds-collapsed
-         carries no background of its own, so it's whatever's behind it: the
-         page's white). --}}
-    <div data-ds-collapsed hidden>
-        <button type="button" data-ds-replay hidden style="display: flex; width: 100%; align-items: center; justify-content: center; gap: 6px; background: none; border: 0; padding: 10px 16px; font: 700 13px 'Public Sans', sans-serif; color: #162e51; cursor: pointer;">
-            Show story
-            <svg viewBox="0 0 16 16" style="width: 12px; height: 12px;" aria-hidden="true"><path d="M4 6 L8 10 L12 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-        </button>
-    </div>
+    {{-- No "Collapse story" / "Show story" controls since 2026-10-12: the story is a
+         page of its own (the site's Story), so there is nothing to collapse it out of
+         the way of. Without [data-ds-collapsed] the script's initSkip() does nothing. --}}
 
     {{-- ⚠ No overflow here. Setting only overflow-x makes browsers compute
          overflow-y as auto too, which turns this wrapper into a scroll
@@ -230,43 +243,14 @@
          horizontal scrollbar). --}}
     <div data-ds-full style="position: relative; font-family: 'Public Sans', system-ui, sans-serif; color: #162e51; background: #ffffff; margin: 0 calc(50% - 50vw);">
 
-        {{-- Normal document flow (no position:fixed, no absolute), same
-             reasoning as "Show story" above: reads as a plain row, not a
-             floating control.
-
-             Deliberately a SIBLING before beat 01's <section>, not nested
-             inside it -- that section is display:flex; align-items:center
-             with min-height:100vh, so anything inside its content column is
-             vertically CENTERED in the viewport rather than anchored to the
-             section's own top edge. A first attempt nested the button there
-             and tried to cancel that with a negative margin; it measured
-             correctly (gap:0) in this session's own small test viewport by
-             coincidence, then showed a real gap on an actual, taller browser
-             window, because centering (not a fixed offset) is what actually
-             governs the column's position and a margin on one item inside it
-             doesn't change that. Sitting BEFORE the section avoids the
-             centering math entirely -- normal flow, immediately after
-             whatever precedes it, unaffected by viewport height.
-
-             Explicit background: #12294a (beat 01's own navy), not
-             transparent -- since it's no longer nested inside that section,
-             it can't rely on the section's background showing through
-             behind it (that was the original white-strip bug, from sitting
-             on data-ds-full's white before this fix existed). Painting the
-             same navy directly on the button is what makes it blend
-             seamlessly with beat 01 immediately below, regardless of DOM
-             nesting. --}}
-        <button type="button" data-ds-skip style="display: flex; width: 100%; align-items: center; justify-content: center; gap: 6px; background: #12294a; border: 0; padding: 10px 16px; font: 700 13px 'Public Sans', sans-serif; color: #ffffff; cursor: pointer;">
-            Collapse story
-            <svg viewBox="0 0 16 16" style="width: 12px; height: 12px;" aria-hidden="true"><path d="M4 10 L8 6 L12 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-        </button>
-
         {{-- Starts HIDDEN and is placed by initRail(). It is position:fixed, so
              nothing in the flow can push it aside, and it was measured painting
              over the Overview's own data cards at every width below 1600 -- so
              the failing-open state (no JS, JS error) must be "no rail", never
-             "a rail over the data". --}}
-        <nav style="position: fixed; left: 26px; top: 50%; transform: translateY(-50%); z-index: 40; display: none; flex-direction: column; gap: 13px; align-items: center;">
+             "a rail over the data". On the RIGHT since 2026-10-11: inside a project
+             site the left is the Tools box, which the dots sat on (owner); initRail()
+             keeps them inside the story band's right edge. --}}
+        <nav style="position: fixed; right: 26px; top: 50%; transform: translateY(-50%); z-index: 40; display: none; flex-direction: column; gap: 13px; align-items: center;">
             <div data-rail-dot="0" style="width: 9px; height: 9px; border-radius: 999px; background: #ff941f; transition: all .3s ease;"></div>
             <div data-rail-dot="1" style="width: 7px; height: 7px; border-radius: 999px; background: #c9ced3; transition: all .3s ease;"></div>
             <div data-rail-dot="2" style="width: 7px; height: 7px; border-radius: 999px; background: #c9ced3; transition: all .3s ease;"></div>
@@ -338,7 +322,7 @@
                             <rect x="714" y="160" width="12" height="46" rx="1.5" fill="#ff941f"><animate attributeName="height" from="0" to="46" dur="0.7s" begin="1.5s" fill="freeze"></animate><animate attributeName="y" from="206" to="160" dur="0.7s" begin="1.5s" fill="freeze"></animate></rect>
                             <text x="630" y="150" style="font: 700 10.5px 'Public Sans', sans-serif; letter-spacing: .06em; fill: #a9aeb1;">SPEND BY YEAR</text>
                             <path d="M748 142 V208" stroke="#dfe1e2" stroke-width="1.2"></path>
-                            <text x="768" y="150" style="font: 700 10.5px 'Public Sans', sans-serif; letter-spacing: .06em; fill: #a9aeb1;">TRACKED NOW</text>
+                            <text x="768" y="150" style="font: 700 10.5px 'Public Sans', sans-serif; letter-spacing: .06em; fill: #a9aeb1;">COMMITTED</text>
                             <text x="768" y="176" style="font: 700 19px 'Roboto Mono', monospace; fill: #162e51;">{{ $sbB($sbTotal) }}<animate attributeName="opacity" from="0" to="1" dur="0.5s" begin="1.5s" fill="freeze"></animate></text>
                             <text x="768" y="200" style="font: 400 12.5px 'Public Sans', sans-serif; fill: #71767a;">{{ number_format($sbCount) }} contracts<animate attributeName="opacity" from="0" to="1" dur="0.5s" begin="1.7s" fill="freeze"></animate></text>
                         </g>
@@ -351,7 +335,7 @@
         <section data-beat="1" data-screen-label="02 Introduction" style="min-height: 100vh; display: flex; align-items: center; background: #f9fafb; padding: 96px 0;">
             <div style="width: min(1080px, 86vw); margin: 0 auto;">
                 <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">Digital services analysis · an introduction</div>
-                <h1 data-reveal data-delay="80" style="font: 700 clamp(34px, 4.4vw, 60px)/1.1 'Public Sans', sans-serif; letter-spacing: -0.015em; color: #162e51; margin: 18px 0 0; max-width: 18ch;">Since 2018, the city's technology spending has grown sharply.</h1>
+                <h1 data-reveal data-delay="80" style="font: 700 clamp(34px, 4.4vw, 60px)/1.1 'Public Sans', sans-serif; letter-spacing: -0.015em; color: #162e51; margin: 18px 0 0; max-width: 18ch;">What the city has committed to technology contracts, year by year since 2018.</h1>
                 @php
                     // ⚠⚠ THESE NINE BARS USED TO BE TYPED, AND THEY WERE COMMITTED
                     // MONEY PLUS MASTER-AGREEMENT CEILINGS ADDED TOGETHER. Measured
@@ -389,7 +373,7 @@
                     $abyPeak = $abyMax > 0 ? ($abyRows->firstWhere('committed', $abyMax)['year'] ?? null) : null;
                     $abyCeil = $abyRows->sum('ceiling');
                 @endphp
-                <p data-reveal data-delay="160" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 20px 0 0; max-width: 62ch;">Each bar is the money <strong style="color: #162e51;">committed</strong> under technology contracts that started in that year. Most are evergreen or renewable, so the city is billed for them annually.@if ($abyCeil > 0) A further <strong style="color: #162e51;">{{ $sbB($abyCeil, 2) }}</strong> sits in master-agreement ceilings over the same years — headroom that may be bought against, not money committed, so it is not in these bars.@endif</p>
+                <p data-reveal data-delay="160" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 20px 0 0; max-width: 62ch;">Each bar is the money <strong style="color: #162e51;">committed</strong> under technology contracts that started in that year. Most are evergreen or renewable, so the city is billed for them annually. Earlier years are less fully recorded in the data, so the bars show what is on record, not a growth rate.@if ($abyCeil > 0) A further <strong style="color: #162e51;">{{ $sbB($abyCeil, 2) }}</strong> sits in registered amounts on master agreements in PASSPort over the same years — amounts registered for agencies to order against, not money committed, so it is not in these bars.@endif</p>
 
                 @if ($abyRows->isNotEmpty())
                 <div data-sb-bars style="display: flex; align-items: flex-end; gap: clamp(8px, 1.6vw, 22px); height: 320px; margin: 56px 0 0; border-bottom: 1px solid #dfe1e2;">
@@ -423,7 +407,8 @@
             <div style="width: min(1140px, 88vw); margin: 0 auto;">
                 <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">BUT WHAT EXACTLY IS 'TECHNOLOGY'?</div>
                 <h2 data-reveal data-delay="80" style="font: 700 clamp(30px, 3.6vw, 48px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #162e51; margin: 16px 0 0; max-width: 24ch;">Mostly licenses, people, wires, and machines.</h2>
-                <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 18px 0 0; max-width: 66ch;">Databook has found <b>{{ number_format($sbCount) }}</b> technology contracts worth <b>{{ $sbB($sbTotal) }}</b> in total. Sorted by what the money actually buys, four kinds account for most of it.</p>
+                <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 18px 0 0; max-width: 66ch;">Databook has found <b>{{ number_format($sbCount) }}</b> technology contracts with <b>{{ $sbB($sbTotal) }}</b> committed{{ $sbCeil > 0 ? ', plus ' . $sbB($sbCeil) . ' in registered amounts on the ' . number_format($sbMast) . ' master agreements among them in PASSPort, which are not spend' : '' }}. Sorted by what the committed money actually buys, four kinds account for most of it.</p>
+                <p data-reveal data-delay="200" style="margin: 18px 0 0; font: 700 15px/1.4 'Public Sans', sans-serif;"><a href="{{ route('research.digital-reform.contracts') }}" style="color: #1a4480; text-decoration: none;">See every technology contract <span aria-hidden="true">&rarr;</span></a></p>
 
                 <div style="margin-top: 40px; display: flex; justify-content: center;">
                     <svg viewBox="0 0 700 470" style="width: min(100%, 820px); height: auto; overflow: visible;">
@@ -470,7 +455,7 @@
                         </g>
                         <g data-reveal data-delay="560">
                             <path data-draw data-delay="660" d="M26 86 h-12 v334 h12" fill="none" stroke="#ff941f" stroke-width="2" stroke-linecap="round"></path>
-                            <text x="8" y="253" text-anchor="middle" transform="rotate(-90 8 253)" style="font: 700 14px 'Public Sans', sans-serif; letter-spacing: .04em; fill: #a15c00;">{{ $sbB($sbTotal) }} · {{ number_format($sbCount) }} contracts</text>
+                            <text x="8" y="253" text-anchor="middle" transform="rotate(-90 8 253)" style="font: 700 14px 'Public Sans', sans-serif; letter-spacing: .04em; fill: #a15c00;">{{ $sbB($sbTotal) }} committed · {{ number_format($sbCount) }} contracts</text>
                         </g>
                     </svg>
                 </div>
@@ -482,6 +467,7 @@
             <div style="width: min(1080px, 86vw); margin: 0 auto;">
                 <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff8a7a;">What the public record does not say</div>
                 <h2 data-reveal data-delay="80" style="font: 700 clamp(30px, 3.6vw, 48px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #ffffff; margin: 16px 0 0; max-width: 24ch;">The data NYC publishes on its technology spending is incomplete.</h2>
+                <p data-reveal data-delay="200" style="margin: 18px 0 0; font: 700 15px/1.4 'Public Sans', sans-serif;"><a href="{{ route('project-site.about', ['project' => \App\Custom\WorkspaceNav::DS_PROJECT]) . '#limits' }}" style="color: #ff941f; text-decoration: none;">What the analysis cannot tell you <span aria-hidden="true">&rarr;</span></a></p>
 
                 <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 56px; align-items: center; margin-top: 44px;">
                     <div style="display: flex; flex-direction: column; gap: 28px;">
@@ -537,6 +523,7 @@
                 <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">The same job, bought many times</div>
                 <h2 data-reveal data-delay="80" style="font: 700 clamp(30px, 3.6vw, 48px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #162e51; margin: 16px 0 0; max-width: 24ch;">Dozens of agencies license the same kinds of software, each on its own contract.</h2>
                 <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 18px 0 0; max-width: 66ch;">{!! $sbLicLine !!} Because this data is not easily searchable and vendor products are purchased per-seat, each agency is buying separately for the same purpose, each negotiating its own price.</p>
+                <p data-reveal data-delay="200" style="margin: 18px 0 0; font: 700 15px/1.4 'Public Sans', sans-serif;"><a href="{{ route('research.digital-reform.products') }}" style="color: #1a4480; text-decoration: none;">See the publishers <span aria-hidden="true">&rarr;</span></a></p>
 
                 <svg viewBox="0 0 1020 330" style="width: 100%; height: auto; margin-top: 36px; overflow: visible;">
                     <line x1="0" y1="250" x2="1020" y2="250" stroke="#dfe1e2" stroke-width="1.5"></line>
@@ -641,24 +628,24 @@
 
         {{-- ============ BEAT 07 — Ceilings, not purchases — navy ============
              The consequence of the structure beat 06 just defined. Uses the
-             same worked example as the Master Agreements page (docs: 186
-             masters / $3,337.4M ceiling; Dell Marketing $1.86B / 29,822 ids
-             vs the $573.8M Microsoft ELA's own $0), so this beat cannot
-             disagree with the page it is teaching a reader to read. --}}
-        <section data-beat="6" data-screen-label="07 Ceilings, not purchases" style="min-height: 100vh; display: flex; align-items: center; background: #12294a; padding: 110px 0;">
+             same worked example as the Master Agreements page, from the same
+             payload row ($sbEx), so this beat cannot disagree with the page it
+             is teaching a reader to read. --}}
+        <section data-beat="6" data-screen-label="07 Registered amounts, not purchases" style="min-height: 100vh; display: flex; align-items: center; background: #12294a; padding: 110px 0;">
             <div style="width: min(1080px, 86vw); margin: 0 auto;">
                 <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">This Creates Visibility Problems</div>
-                <h2 data-reveal data-delay="80" style="font: 700 clamp(30px, 3.6vw, 48px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #ffffff; margin: 16px 0 0; max-width: 26ch;">Some of the biggest price tags are ceilings, not purchases.</h2>
-                <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #c8d6e8; margin: 20px 0 0; max-width: 74ch;">New York City holds {{ number_format($sbMasters) }} master agreements worth a combined <strong style="color: #ffffff;">{{ $sbB($sbMaCeiling) }}</strong> in buying power &mdash; the most that may be bought under them, not what has been spent. Agencies draw against a master through their own purchase orders, which carry their own contract IDs, so the master's own record can show nothing while the buying happens somewhere else entirely.</p>
+                <h2 data-reveal data-delay="80" style="font: 700 clamp(30px, 3.6vw, 48px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #ffffff; margin: 16px 0 0; max-width: 26ch;">Some of the biggest price tags are registered amounts, not purchases.</h2>
+                <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #c8d6e8; margin: 20px 0 0; max-width: 74ch;">Databook counts {{ number_format($sbMasters) }} registered technology master agreements{{ $sbMaUniverse }} with a combined <strong style="color: #ffffff;">{{ $sbB($sbMaCeiling) }}</strong> in registered amounts &mdash; for most of them, requirements contracts, an estimate of what agencies will order rather than a cap, and not what has been spent. Agencies draw against a master through their own purchase orders, which carry their own contract IDs, so the master's own record can show nothing while the buying happens somewhere else entirely.</p>
+                <p data-reveal data-delay="200" style="margin: 18px 0 0; font: 700 15px/1.4 'Public Sans', sans-serif;"><a href="{{ route('research.digital-reform.agreements') }}" style="color: #ff941f; text-decoration: none;">See the master agreements <span aria-hidden="true">&rarr;</span></a></p>
 
                 <svg viewBox="0 0 1020 240" style="width: 100%; height: auto; margin-top: 40px; overflow: visible;">
                     <g data-reveal data-delay="180">
                         <rect x="10" y="16" width="380" height="200" rx="8" fill="none" stroke="#5b7ea8" stroke-width="2" stroke-dasharray="7 6"></rect>
                         <text x="34" y="48" style="font: 700 12px 'Public Sans', sans-serif; letter-spacing: .06em; fill: #8fb4e0;">MASTER AGREEMENT</text>
                         <text x="34" y="82" style="font: 700 21px 'Public Sans', sans-serif; fill: #ffffff;">Citywide Microsoft ELA</text>
-                        <text x="34" y="112" style="font: 700 16px 'Roboto Mono', monospace; fill: #ffffff;">$573.8M ceiling</text>
+                        <text x="34" y="112" style="font: 700 16px 'Roboto Mono', monospace; fill: #ffffff;">{{ $sbEx ? $sbB($sbEx['registered']) . ' registered amount' : 'A registered amount' }}</text>
                         <path d="M34 132 H366" stroke="#3a5a83" stroke-width="1.5"></path>
-                        <text x="34" y="176" style="font: 700 32px 'Roboto Mono', monospace; fill: #e8998f;">$0</text>
+                        <text x="34" y="176" style="font: 700 32px 'Roboto Mono', monospace; fill: #e8998f;">{{ ($sbEx['own_paid'] ?? 0) > 0 ? $sbB($sbEx['own_paid']) : 'Nothing' }}</text>
                         <text x="34" y="200" style="font: 400 13px 'Public Sans', sans-serif; fill: #c8d6e8;">paid under this agreement's own id</text>
                     </g>
                     <g data-reveal data-delay="340">
@@ -668,11 +655,11 @@
                     <g data-reveal data-delay="460">
                         <rect x="630" y="16" width="380" height="200" rx="8" fill="#ffffff" stroke="#8fb4e0" stroke-width="2"></rect>
                         <text x="654" y="48" style="font: 700 12px 'Public Sans', sans-serif; letter-spacing: .06em; fill: #71767a;">WHERE THE MONEY ACTUALLY IS</text>
-                        <text x="654" y="82" style="font: 700 21px 'Public Sans', sans-serif; fill: #162e51;">Dell Marketing L.P.</text>
-                        <text x="654" y="112" style="font: 700 16px 'Roboto Mono', monospace; fill: #162e51;">$1.86B paid</text>
+                        <text x="654" y="82" style="font: 700 21px 'Public Sans', sans-serif; fill: #162e51;">The orders traced to it</text>
+                        <text x="654" y="112" style="font: 700 16px 'Roboto Mono', monospace; fill: #162e51;">{{ ($sbEx['orders_paid'] ?? 0) > 0 ? $sbB($sbEx['orders_paid']) . ' paid' : 'Paid elsewhere' }}</text>
                         <path d="M654 132 H986" stroke="#dfe1e2" stroke-width="1.5"></path>
-                        <text x="654" y="160" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">Across 29,822 separate contract IDs &mdash;</text>
-                        <text x="654" y="182" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">each its own purchase order, none of</text>
+                        <text x="654" y="160" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">Across separate purchase orders &mdash;</text>
+                        <text x="654" y="182" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">each with its own contract ID, none of</text>
                         <text x="654" y="204" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">them the master agreement itself.</text>
                     </g>
                 </svg>
@@ -706,7 +693,7 @@
                     </div>
                     <div data-reveal data-delay="300" style="padding-top: 20px; border-top: 3px solid #d9524a;">
                         <div style="font: 700 19px/1.3 'Public Sans', sans-serif; color: #162e51;">Billions with little visible oversight</div>
-                        <p style="font: 400 15px/1.6 'Public Sans', sans-serif; color: #3d4551; margin: 8px 0 0;">Master agreements set a ceiling on what can be bought, not a record of what was. {{ $sbB($sbMaCeiling) }} in buying power exists citywide under these agreements, and most of it moves through purchase orders that leave the agreement's own record showing nothing.</p>
+                        <p style="font: 400 15px/1.6 'Public Sans', sans-serif; color: #3d4551; margin: 8px 0 0;">Each master agreement has a registered amount: for most, an estimate of what agencies will order rather than a cap, and not a record of what was bought. {{ $sbB($sbMaCeiling) }} in registered amounts sits on the {{ number_format($sbMasters) }} technology master agreements Databook counts, and most of it moves through purchase orders that leave the agreement's own record showing nothing.</p>
                     </div>
                 </div>
             </div>
@@ -717,7 +704,8 @@
             <div style="width: min(1080px, 86vw); margin: 0 auto;">
                 <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">CONSIDERING ALTERNATIVE OPTIONS GIVES THE CITY LEVERAGE</div>
                 <h2 data-reveal data-delay="80" style="font: 700 clamp(30px, 3.6vw, 48px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #162e51; margin: 16px 0 0; max-width: 24ch;">Open source software solutions keep the records public.</h2>
-                <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 18px 0 0; max-width: 66ch;">Databook checks every product the city licenses automatically against a catalogue of <strong style="color: #162e51;">1,995</strong> free, open-source projects already used by governments, turning up close matches covering <strong style="color: #162e51;">$19.06M</strong> of spending. These solutions are built once and kept open so other agencies can reuse them, with no renewing of contracts.</p>
+                <p data-reveal data-delay="140" style="font: 400 17px/1.65 'Public Sans', sans-serif; color: #3d4551; margin: 18px 0 0; max-width: 66ch;">{!! $sbOssLine !!} These solutions are built once and kept open so other agencies can reuse them, with no renewing of contracts.</p>
+                <p data-reveal data-delay="200" style="margin: 18px 0 0; font: 700 15px/1.4 'Public Sans', sans-serif;"><a href="{{ route('research.digital-reform.products') . '#open-source' }}" style="color: #1a4480; text-decoration: none;">See the reviewed alternatives <span aria-hidden="true">&rarr;</span></a></p>
 
                 <svg viewBox="0 0 1020 220" style="width: 100%; height: auto; margin-top: 40px; overflow: visible;">
                     <g data-reveal data-delay="140">
@@ -738,10 +726,9 @@
                         <text x="620" y="42" style="font: 700 12px 'Public Sans', sans-serif; letter-spacing: .06em; fill: #2e8540;">IN THE CATALOGUE</text>
                         <text x="620" y="80" style="font: 700 30px 'Public Sans', sans-serif; fill: #162e51;">QGIS</text>
                         <text x="620" y="112" style="font: 700 15px 'Roboto Mono', monospace; fill: #2e8540;">free and open source</text>
-                        <text x="620" y="140" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">69 government bodies already run QGIS — the highest</text>
-                        <text x="620" y="160" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">count in the catalogue. It is free under the GPL-2.0</text>
-                        <text x="620" y="180" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">licence, and both ArcGIS Desktop and ArcGIS Pro map</text>
-                        <text x="620" y="200" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">onto it at strong confidence.</text>
+                        @foreach ($sbQgisLines as $sbQi => $sbQl)
+                        <text x="620" y="{{ 140 + 20 * $sbQi }}" style="font: 400 14px 'Public Sans', sans-serif; fill: #71767a;">{{ $sbQl }}</text>
+                        @endforeach
                     </g>
                 </svg>
 
@@ -778,206 +765,44 @@
             </div>
         </section>
 
-        {{-- ============ BEAT 10 — Ways in — navy (the interactive beat) ============
-             The prototype pins this beat's stage inside its own scrollport
-             because the design tool's html/body never scroll. Here the window
-             scrolls, so the stage is a plain page-level `position: sticky`
-             element and public/js/digital-services-storyboard.js resolves the
-             active row against window.innerHeight instead of a port's
-             scrollTop. --}}
-        <section data-beat="9" data-screen-label="10 Ways in" style="background: #0f2340;">
-            <div data-x7 style="height: 560vh; position: relative;">
-                <div aria-hidden="true" style="position: absolute; inset: 0; display: flex; flex-direction: column; pointer-events: none;">
-                    <div data-x7-cue="-1" style="flex: 5;"></div>
-                    <div data-x7-cue="0" style="flex: 18.75;"></div>
-                    <div data-x7-cue="-1" style="flex: 5;"></div>
-                    <div data-x7-cue="1" style="flex: 18.75;"></div>
-                    <div data-x7-cue="-1" style="flex: 5;"></div>
-                    <div data-x7-cue="2" style="flex: 18.75;"></div>
-                    <div data-x7-cue="-1" style="flex: 5;"></div>
-                    <div data-x7-cue="3" style="flex: 18.75;"></div>
-                    <div data-x7-cue="-1" style="flex: 5;"></div>
-                </div>
-                <div data-x7-stage style="position: sticky; top: 0; height: 100vh; display: flex; align-items: center; overflow: hidden;">
-                    <div data-x7-inner style="width: min(1080px, 86vw); margin: 0 auto; padding: 24px 0;">
-
-                        <div style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">How to use Databook</div>
-                        <h2 style="font: 700 clamp(24px, 2.8vw, 34px)/1.2 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #ffffff; margin: 12px 0 0; font-size: 30px;">Check Out These Tabs</h2>
-
-                        <div style="position: relative; margin-top: 20px; border-top: 1px solid rgba(255,255,255,.18);">
-                            <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; right: -26px; width: 4px; border-radius: 999px; background: rgba(255,255,255,.13);">
-                                <div data-x7-thumb style="position: absolute; left: 0; width: 4px; border-radius: 999px; background: #ff941f; height: 24%; top: 0; transition: transform .12s linear;"></div>
-                            </div>
-
-                            <div data-x7-row="0" style="border-bottom: 1px solid rgba(255,255,255,.14); overflow: hidden; transition: opacity .4s ease, max-height .6s cubic-bezier(.22,.8,.3,1);">
-                                <div style="display: grid; grid-template-columns: 56px minmax(0, 1fr) 26px; align-items: baseline; gap: 0 20px; padding: 15px 0;">
-                                    <div style="font: 400 13px/1.4 'Roboto Mono', monospace; letter-spacing: .08em; color: #ff941f;">01</div>
-                                    <div>
-                                        <div style="font: 700 22px/1.25 'Public Sans', sans-serif; letter-spacing: -0.01em; color: #ffffff;">Contracts</div>
-                                        <p data-x7-sub style="font: 400 15px/1.6 'Public Sans', sans-serif; color: #c8d6e8; margin: 6px 0 0; max-width: 62ch; overflow: hidden; transition: max-height .45s ease, opacity .35s ease, margin .45s ease;">{{ $sbQueueLine }} — plus the searchable index of every technology contract.</p>
-                                    </div>
-                                    <a href="{{ route('research.digital-reform.contracts') }}" aria-label="Go to Contracts" style="align-self: center;">
-                                        <svg viewBox="0 0 24 24" style="width: 22px; height: 22px;" aria-hidden="true">
-                                            <path d="M4 12 H19 M13 6 L19 12 L13 18" fill="none" stroke="#7f9dc2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-                                        </svg>
-                                    </a>
-                                </div>
-                                <div data-x7-panel style="max-height: 0; opacity: 0; transition: max-height .6s cubic-bezier(.22,.8,.3,1), opacity .45s ease;">
-                                    <div style="display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 40px; padding: 2px 0 22px 76px; align-items: start;">
-                                        <div>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #dce7f4; margin: 0;">Start here when you want to know what is coming up. A contract that ends is a contract someone has to decide about, and the queue is sorted by when that decision arrives.</p>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #a9c0dc; margin: 14px 0 0;">Flags mark the rows worth a second look. They are prompts to investigate, not determinations, and each one says why it was raised.</p>
-                                        </div>
-                                        <div style="border: 1px solid rgba(255,255,255,.16); border-radius: 8px; overflow: hidden;">
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(84px, 108px) minmax(70px, 92px); gap: 12px; padding: 9px 16px; background: rgba(255,255,255,.06); font: 700 12px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #a9c0dc;">
-                                                <div>Contract</div><div>Ends</div><div>Flag</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(84px, 108px) minmax(70px, 92px); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>Enterprise mapping licences</div><div style="font-family: 'Roboto Mono', monospace; color: #ffb056;">2027-06-30</div><div><span style="font: 700 11px/1 'Public Sans', sans-serif; letter-spacing: .04em; color: #ffd8a8; border: 1px solid rgba(255,148,31,.5); border-radius: 999px; padding: 4px 8px;">Alternative</span></div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(84px, 108px) minmax(70px, 92px); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>Network equipment maintenance</div><div style="font-family: 'Roboto Mono', monospace; color: #ffb056;">2028-01-14</div><div style="color: #7f9dc2;">—</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(84px, 108px) minmax(70px, 92px); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>Case management system</div><div style="font-family: 'Roboto Mono', monospace; color: #ffb056;">2029-09-30</div><div><span style="font: 700 11px/1 'Public Sans', sans-serif; letter-spacing: .04em; color: #ffd8a8; border: 1px solid rgba(255,148,31,.5); border-radius: 999px; padding: 4px 8px;">Sole source</span></div>
-                                            </div>
-                                            <div style="padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 13px/1.5 'Public Sans', sans-serif; color: #a9c0dc; background: rgba(255,255,255,.04);">Illustrative rows. Sorted by end date — the nearest decision is first.</div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div data-x7-row="1" style="border-bottom: 1px solid rgba(255,255,255,.14); overflow: hidden; transition: opacity .4s ease, max-height .6s cubic-bezier(.22,.8,.3,1);">
-                                <div style="display: grid; grid-template-columns: 56px minmax(0, 1fr) 26px; align-items: baseline; gap: 0 20px; padding: 15px 0;">
-                                    <div style="font: 400 13px/1.4 'Roboto Mono', monospace; letter-spacing: .08em; color: #ff941f;">02</div>
-                                    <div>
-                                        <div style="font: 700 22px/1.25 'Public Sans', sans-serif; letter-spacing: -0.01em; color: #ffffff;">Products</div>
-                                        <p data-x7-sub style="font: 400 15px/1.6 'Public Sans', sans-serif; color: #c8d6e8; margin: 6px 0 0; max-width: 62ch; overflow: hidden; transition: max-height .45s ease, opacity .35s ease, margin .45s ease;">238 of those expiring contracts are licences, analysed product family by product family.</p>
-                                    </div>
-                                    <a href="{{ route('research.digital-reform.products') }}" aria-label="Go to Products" style="align-self: center;">
-                                        <svg viewBox="0 0 24 24" style="width: 22px; height: 22px;" aria-hidden="true">
-                                            <path d="M4 12 H19 M13 6 L19 12 L13 18" fill="none" stroke="#7f9dc2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-                                        </svg>
-                                    </a>
-                                </div>
-                                <div data-x7-panel style="max-height: 0; opacity: 0; transition: max-height .6s cubic-bezier(.22,.8,.3,1), opacity .45s ease;">
-                                    <div style="display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 40px; padding: 2px 0 22px 76px; align-items: start;">
-                                        <div>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #dce7f4; margin: 0;">Contracts name vendors, not products. This page reads what each licence contract actually buys and groups the separate purchases of the same thing into one product family.</p>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #a9c0dc; margin: 14px 0 0;">Once the purchases are grouped, an alternative can be attached to the family rather than argued contract by contract.</p>
-                                        </div>
-                                        <div style="display: grid; gap: 12px;">
-                                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                                <span style="font: 400 13px/1 'Public Sans', sans-serif; color: #a9c0dc; border: 1px dashed rgba(255,255,255,.28); border-radius: 6px; padding: 8px 10px;">DCP contract</span>
-                                                <span style="font: 400 13px/1 'Public Sans', sans-serif; color: #a9c0dc; border: 1px dashed rgba(255,255,255,.28); border-radius: 6px; padding: 8px 10px;">DOT contract</span>
-                                                <span style="font: 400 13px/1 'Public Sans', sans-serif; color: #a9c0dc; border: 1px dashed rgba(255,255,255,.28); border-radius: 6px; padding: 8px 10px;">DEP contract</span>
-                                                <span style="font: 400 13px/1 'Public Sans', sans-serif; color: #a9c0dc; border: 1px dashed rgba(255,255,255,.28); border-radius: 6px; padding: 8px 10px;">+21 more</span>
-                                            </div>
-                                            <svg viewBox="0 0 300 26" style="width: 100%; height: 26px;" aria-hidden="true">
-                                                <path d="M150 2 V22 M142 15 L150 22 L158 15" fill="none" stroke="#ff941f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
-                                            </svg>
-                                            <div style="border: 1px solid rgba(255,148,31,.45); border-radius: 8px; padding: 14px 18px; background: rgba(255,148,31,.07);">
-                                                <div style="font: 700 12px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ffb056;">Product family</div>
-                                                <div style="font: 700 20px/1.3 'Public Sans', sans-serif; color: #ffffff; margin-top: 8px;">Desktop GIS — ArcGIS</div>
-                                                <div style="font: 400 14px/1.6 'Public Sans', sans-serif; color: #c8d6e8; margin-top: 6px;">{{ $sbArcLine }}</div>
-                                                <div style="display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.14); font: 400 14px/1.5 'Public Sans', sans-serif; color: #c8d6e8;">
-                                                    <span style="font: 700 11px/1 'Public Sans', sans-serif; letter-spacing: .04em; color: #b8e8c4; border: 1px solid rgba(46,133,64,.6); border-radius: 999px; padding: 4px 8px;">Alternative</span>
-                                                    QGIS · 69 government adopters · GPL-2.0
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div data-x7-row="2" style="border-bottom: 1px solid rgba(255,255,255,.14); overflow: hidden; transition: opacity .4s ease, max-height .6s cubic-bezier(.22,.8,.3,1);">
-                                <div style="display: grid; grid-template-columns: 56px minmax(0, 1fr) 26px; align-items: baseline; gap: 0 20px; padding: 15px 0;">
-                                    <div style="font: 400 13px/1.4 'Roboto Mono', monospace; letter-spacing: .08em; color: #ff941f;">03</div>
-                                    <div>
-                                        <div style="font: 700 22px/1.25 'Public Sans', sans-serif; letter-spacing: -0.01em; color: #ffffff;">Agreements</div>
-                                        <p data-x7-sub style="font: 400 15px/1.6 'Public Sans', sans-serif; color: #c8d6e8; margin: 6px 0 0; max-width: 62ch; overflow: hidden; transition: max-height .45s ease, opacity .35s ease, margin .45s ease;">The instruments agencies buy against. Their figures are ceilings, not spend.</p>
-                                    </div>
-                                    <a href="{{ route('research.digital-reform.agreements') }}" aria-label="Go to Agreements" style="align-self: center;">
-                                        <svg viewBox="0 0 24 24" style="width: 22px; height: 22px;" aria-hidden="true">
-                                            <path d="M4 12 H19 M13 6 L19 12 L13 18" fill="none" stroke="#7f9dc2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-                                        </svg>
-                                    </a>
-                                </div>
-                                <div data-x7-panel style="max-height: 0; opacity: 0; transition: max-height .6s cubic-bezier(.22,.8,.3,1), opacity .45s ease;">
-                                    <div style="display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 40px; padding: 2px 0 22px 76px; align-items: start;">
-                                        <div>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #dce7f4; margin: 0;">A master agreement is headroom, not a purchase. It sets the most that may be spent, and any agency may buy against it.</p>
-                                            <svg viewBox="0 0 320 132" style="width: 100%; max-width: 250px; height: auto; margin-top: 10px;" aria-hidden="true">
-                                                <rect x="2" y="10" width="316" height="34" rx="6" fill="rgba(255,148,31,.10)" stroke="#ff941f" stroke-width="1.4"></rect>
-                                                <text x="14" y="31" fill="#ffb056" style="font: 700 12px 'Public Sans', sans-serif; letter-spacing: .06em;">CEILING $480M</text>
-                                                <path d="M60 44 V70 M160 44 V70 M260 44 V70" stroke="#7f9dc2" stroke-width="1.3" stroke-dasharray="3 4"></path>
-                                                <rect x="20" y="72" width="80" height="30" rx="5" fill="rgba(255,255,255,.07)" stroke="rgba(255,255,255,.28)" stroke-width="1"></rect>
-                                                <text x="34" y="91" fill="#dce7f4" style="font: 400 11px 'Public Sans', sans-serif;">Order id A</text>
-                                                <rect x="120" y="72" width="80" height="30" rx="5" fill="rgba(255,255,255,.07)" stroke="rgba(255,255,255,.28)" stroke-width="1"></rect>
-                                                <text x="134" y="91" fill="#dce7f4" style="font: 400 11px 'Public Sans', sans-serif;">Order id B</text>
-                                                <rect x="220" y="72" width="80" height="30" rx="5" fill="rgba(255,255,255,.07)" stroke="rgba(255,255,255,.28)" stroke-width="1"></rect>
-                                                <text x="234" y="91" fill="#dce7f4" style="font: 400 11px 'Public Sans', sans-serif;">Order id C</text>
-                                                <text x="20" y="122" fill="#a9c0dc" style="font: 400 11px 'Public Sans', sans-serif;">Payments are filed here, under their own ids</text>
-                                            </svg>
-                                        </div>
-                                        <div style="border: 1px solid rgba(255,255,255,.16); border-radius: 8px; overflow: hidden;">
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(72px, 104px) minmax(84px, 128px); gap: 12px; padding: 9px 16px; background: rgba(255,255,255,.06); font: 700 12px/1.3 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #a9c0dc;">
-                                                <div>Agreement</div><div style="color: #ffb056;">Ceiling</div><div>Paid under this id</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(72px, 104px) minmax(84px, 128px); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>Citywide software reseller</div><div style="font-family: 'Roboto Mono', monospace; color: #ffb056; background: rgba(255,148,31,.14); border-radius: 4px; padding: 3px 6px;">$480M</div><div style="color: #7f9dc2;">—</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(72px, 104px) minmax(84px, 128px); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>Hardware supply, multi-agency</div><div style="font-family: 'Roboto Mono', monospace; color: #ffb056; background: rgba(255,148,31,.14); border-radius: 4px; padding: 3px 6px;">$215M</div><div style="color: #7f9dc2;">—</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) minmax(72px, 104px) minmax(84px, 128px); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>Single-agency support renewal</div><div style="font-family: 'Roboto Mono', monospace; color: #7f9dc2;">—</div><div style="font-family: 'Roboto Mono', monospace;">$4.2M</div>
-                                            </div>
-                                            <div style="padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); background: rgba(255,148,31,.08); font: 400 13px/1.6 'Public Sans', sans-serif; color: #dce7f4;">Illustrative rows. Only the third is an ordinary contract, so only it shows a payment. The first two are masters: the money spent against them is filed under separate order ids, which is why a $480M agreement can read zero.</div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div data-x7-row="3" style="border-bottom: 1px solid rgba(255,255,255,.14); overflow: hidden; transition: opacity .4s ease, max-height .6s cubic-bezier(.22,.8,.3,1);">
-                                <div style="display: grid; grid-template-columns: 56px minmax(0, 1fr) 26px; align-items: baseline; gap: 0 20px; padding: 15px 0;">
-                                    <div style="font: 400 13px/1.4 'Roboto Mono', monospace; letter-spacing: .08em; color: #ff941f;">04</div>
-                                    <div>
-                                        <div style="font: 700 22px/1.25 'Public Sans', sans-serif; letter-spacing: -0.01em; color: #ffffff;">Vendors</div>
-                                        <p data-x7-sub style="font: 400 15px/1.6 'Public Sans', sans-serif; color: #c8d6e8; margin: 6px 0 0; max-width: 62ch; overflow: hidden; transition: max-height .45s ease, opacity .35s ease, margin .45s ease;">{{ number_format($sbVendors) }} vendors hold at least one confirmed technology contract.</p>
-                                    </div>
-                                    <a href="{{ route('research.digital-reform.vendors') }}" aria-label="Go to Vendors" style="align-self: center;">
-                                        <svg viewBox="0 0 24 24" style="width: 22px; height: 22px;" aria-hidden="true">
-                                            <path d="M4 12 H19 M13 6 L19 12 L13 18" fill="none" stroke="#7f9dc2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-                                        </svg>
-                                    </a>
-                                </div>
-                                <div data-x7-panel style="max-height: 0; opacity: 0; transition: max-height .6s cubic-bezier(.22,.8,.3,1), opacity .45s ease;">
-                                    <div style="display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 40px; padding: 2px 0 22px 76px; align-items: start;">
-                                        <div>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #dce7f4; margin: 0;">Counts here cover only the contracts the classification confirmed are technology — not a vendor's whole book of City business.</p>
-                                            <p style="font: 400 15px/1.65 'Public Sans', sans-serif; color: #a9c0dc; margin: 14px 0 0;">Where a vendor resells other companies' software, the product families it sells are listed. That column is what separates a reseller from a maker.</p>
-                                        </div>
-                                        <div style="border: 1px solid rgba(255,255,255,.16); border-radius: 8px; overflow: hidden;">
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) 84px minmax(104px, 1.05fr); gap: 12px; padding: 9px 16px; background: rgba(255,255,255,.06); font: 700 12px/1.3 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #a9c0dc;">
-                                                <div>Vendor</div><div>Contracts</div><div style="color: #ffb056;">Sells</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) 84px minmax(104px, 1.05fr); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>A reseller</div><div style="font-family: 'Roboto Mono', monospace;">37</div><div style="font-size: 13px; color: #ffd8a8;">9 product families</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) 84px minmax(104px, 1.05fr); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>A maker</div><div style="font-family: 'Roboto Mono', monospace;">12</div><div style="font-size: 13px; color: #ffd8a8;">1 product family</div>
-                                            </div>
-                                            <div style="display: grid; grid-template-columns: minmax(110px, 1fr) 84px minmax(104px, 1.05fr); gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 14px/1.35 'Public Sans', sans-serif; color: #ffffff; align-items: center;">
-                                                <div>A services firm</div><div style="font-family: 'Roboto Mono', monospace;">21</div><div style="font-size: 13px; color: #7f9dc2;">No licensed products</div>
-                                            </div>
-                                            <div style="padding: 10px 16px; border-top: 1px solid rgba(255,255,255,.1); font: 400 13px/1.5 'Public Sans', sans-serif; color: #a9c0dc; background: rgba(255,255,255,.04);">Illustrative rows. Same spend, three different kinds of company.</div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                        </div>
+        {{-- ============ BEAT 10 — Where to go next — navy ============
+             Until 2026-10-12 an animated tour of four pages ("Check Out These Tabs",
+             a 560vh sticky stage) that repeated the site's own top menu and typed three
+             figures. Now the way out of the story: the analysis pages, each in one
+             computed line, and the project itself. --}}
+        <section data-beat="9" data-screen-label="10 Where to go next" style="background: #0f2340; padding: 96px 0;">
+            <div style="width: min(1080px, 86vw); margin: 0 auto;">
+                <div data-reveal style="font: 700 20px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #ff941f;">Where to go next</div>
+                <h2 data-reveal data-delay="80" style="font: 700 clamp(28px, 3.2vw, 42px)/1.15 'Public Sans', sans-serif; letter-spacing: -0.012em; color: #ffffff; margin: 16px 0 0; max-width: 26ch;">Read the figures, then help check them.</h2>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 40px; margin-top: 40px;">
+                    <div data-reveal data-delay="140">
+                        <div style="font: 700 13px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #c8d6e8;">The analysis</div>
+                        @foreach([
+                            ['research.digital-reform.contracts', 'Contracts', $sbQueueLine . ', and the index of every technology contract.'],
+                            ['research.digital-reform.products', 'Products', 'What each licence buys, grouped by publisher, with the open-source alternatives a reviewer accepted.'],
+                            ['research.digital-reform.data', 'Data', 'The data and content the City rents, and the tools it buys to work with data.'],
+                            ['research.digital-reform.agreements', 'Master agreements', 'The agreements agencies buy against: registered amounts, not spending.'],
+                            ['research.digital-reform.agencies', 'Agencies', "Each agency's own slice of the analysis."],
+                            ['research.digital-reform.vendors', 'Vendors', number_format($sbVendors) . ' vendors hold at least one technology contract.'],
+                        ] as [$sbRoute, $sbName, $sbLine])
+                            <a href="{{ route($sbRoute) }}" style="display: block; padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,.14); text-decoration: none;">
+                                <span style="display: block; font: 700 18px/1.3 'Public Sans', sans-serif; color: #ffffff;">{{ $sbName }} <span aria-hidden="true" style="color: #ff941f;">&rarr;</span></span>
+                                <span style="display: block; font: 400 15px/1.55 'Public Sans', sans-serif; color: #c8d6e8; margin-top: 4px;">{{ $sbLine }}</span>
+                            </a>
+                        @endforeach
+                    </div>
+                    <div data-reveal data-delay="220">
+                        <div style="font: 700 13px/1 'Public Sans', sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #c8d6e8;">The project</div>
+                        @foreach([
+                            [route('project-site.about', ['project' => \App\Custom\WorkspaceNav::DS_PROJECT]), 'About this project', 'What it asks, how the analysis works, and what it cannot tell you.'],
+                            [route('project-site.questions', ['project' => \App\Custom\WorkspaceNav::DS_PROJECT]), 'Answer the open questions', 'Each one sits beside the passage that raised it. Anyone signed in can answer.'],
+                            [route('project-site.get-involved', ['project' => \App\Custom\WorkspaceNav::DS_PROJECT]), 'Get involved', 'Review a contract before it renews, or connect your AI assistant.'],
+                        ] as [$sbHref, $sbName, $sbLine])
+                            <a href="{{ $sbHref }}" style="display: block; padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,.14); text-decoration: none;">
+                                <span style="display: block; font: 700 18px/1.3 'Public Sans', sans-serif; color: #ffffff;">{{ $sbName }} <span aria-hidden="true" style="color: #ff941f;">&rarr;</span></span>
+                                <span style="display: block; font: 400 15px/1.55 'Public Sans', sans-serif; color: #c8d6e8; margin-top: 4px;">{{ $sbLine }}</span>
+                            </a>
+                        @endforeach
                     </div>
                 </div>
             </div>

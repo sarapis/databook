@@ -1,0 +1,208 @@
+{
+  "why": "Civil Service Reform's news feed (owner, 2026-12-06; docs/PROJECT-NEWS-PLAN.md): what the project follows. Each subject is written like a follow (kind, target, options) and checked by that follow's own rules (modules/projectfeed). New eligible lists are off on the every-title subject (owner, 2026-12-06): on prod they were 815 of 856 events in 90 days and buried everything else; each list stays on the titles explorer and on its title's own follow. Its City newsroom links (Stage 2, modules/citynews): DCAS's Exams category and EEPC are assigned (every item publishes); DCAS's whole newsroom, the Mayor, the Council and the Comptroller are broad (an item publishes only when its headline or the publisher's summary names one of the words or one of the subjects' agencies).",
+  "project": {
+    "feed": {
+      "subjects": [
+        {
+          "kind": "title",
+          "target": "*",
+          "label": "Every civil service title",
+          "options": {
+            "exam_window": true,
+            "list_established": false,
+            "certified": false,
+            "posting_new": false
+          }
+        },
+        {
+          "kind": "org",
+          "target": "170010856",
+          "label": "Department of Citywide Administrative Services",
+          "options": {
+            "org_news": false,
+            "org_contracts": false,
+            "org_solicitations": false,
+            "org_hearings": true,
+            "org_rules": true,
+            "org_notices_other": false,
+            "org_postings": false,
+            "org_budget": false,
+            "org_headcount": false,
+            "org_payroll": false,
+            "org_capital": false,
+            "org_mmr": false,
+            "org_datasets": false
+          }
+        },
+        {
+          "kind": "org",
+          "target": "170010134",
+          "label": "Civil Service Commission",
+          "options": {
+            "org_news": false,
+            "org_contracts": false,
+            "org_solicitations": false,
+            "org_hearings": true,
+            "org_rules": true,
+            "org_notices_other": false,
+            "org_postings": false,
+            "org_budget": false,
+            "org_headcount": false,
+            "org_payroll": false,
+            "org_capital": false,
+            "org_mmr": false,
+            "org_datasets": false
+          }
+        },
+        {
+          "kind": "org",
+          "target": "170011028",
+          "label": "Office of Labor Relations",
+          "options": {
+            "org_news": false,
+            "org_contracts": false,
+            "org_solicitations": false,
+            "org_hearings": true,
+            "org_rules": true,
+            "org_notices_other": false,
+            "org_postings": false,
+            "org_budget": false,
+            "org_headcount": false,
+            "org_payroll": false,
+            "org_capital": false,
+            "org_mmr": false,
+            "org_datasets": false
+          }
+        },
+        {
+          "kind": "org",
+          "target": "170010133",
+          "label": "Equal Employment Practices Commission",
+          "options": {
+            "org_news": false,
+            "org_contracts": false,
+            "org_solicitations": false,
+            "org_hearings": true,
+            "org_rules": true,
+            "org_notices_other": false,
+            "org_postings": false,
+            "org_budget": false,
+            "org_headcount": false,
+            "org_payroll": false,
+            "org_capital": false,
+            "org_mmr": false,
+            "org_datasets": false
+          }
+        },
+        {
+          "kind": "council_committee",
+          "target": "Committee on Civil Service and Labor",
+          "label": "Council Committee on Civil Service and Labor"
+        },
+        {
+          "kind": "council_topic",
+          "params": {
+            "q": "civil service"
+          },
+          "label": "Council bills about civil service"
+        }
+      ],
+      "sources": [
+        {
+          "source": "dcas-exams"
+        },
+        {
+          "source": "eepc"
+        },
+        {
+          "source": "dcas",
+          "words": [
+            "civil service",
+            "civil servants",
+            "civil service exam",
+            "civil service exams",
+            "city workforce",
+            "municipal workforce",
+            "public workforce",
+            "municipal workers",
+            "city workers",
+            "public employees",
+            "Jobs NYC",
+            "DCAS",
+            "hiring freeze",
+            "provisional employees",
+            "collective bargaining",
+            "labor agreement",
+            "labor contract"
+          ]
+        },
+        {
+          "source": "mayor",
+          "words": [
+            "civil service",
+            "civil servants",
+            "civil service exam",
+            "civil service exams",
+            "city workforce",
+            "municipal workforce",
+            "public workforce",
+            "municipal workers",
+            "city workers",
+            "public employees",
+            "Jobs NYC",
+            "DCAS",
+            "hiring freeze",
+            "provisional employees",
+            "collective bargaining",
+            "labor agreement",
+            "labor contract"
+          ]
+        },
+        {
+          "source": "council",
+          "words": [
+            "civil service",
+            "civil servants",
+            "civil service exam",
+            "civil service exams",
+            "city workforce",
+            "municipal workforce",
+            "public workforce",
+            "municipal workers",
+            "city workers",
+            "public employees",
+            "Jobs NYC",
+            "DCAS",
+            "hiring freeze",
+            "provisional employees",
+            "collective bargaining",
+            "labor agreement",
+            "labor contract"
+          ]
+        },
+        {
+          "source": "comptroller",
+          "words": [
+            "civil service",
+            "civil servants",
+            "civil service exam",
+            "civil service exams",
+            "city workforce",
+            "municipal workforce",
+            "public workforce",
+            "municipal workers",
+            "city workers",
+            "public employees",
+            "Jobs NYC",
+            "DCAS",
+            "hiring freeze",
+            "provisional employees",
+            "collective bargaining",
+            "labor agreement",
+            "labor contract"
+          ]
+        }
+      ]
+    }
+  }
+}

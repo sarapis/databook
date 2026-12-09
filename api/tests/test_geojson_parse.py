@@ -38,6 +38,13 @@ back into scope and failed it (own-prose firing 25). `schools`,
 been measured, and `districts` applies a second, different replace
 (`.replaceAll('\\\\"', '"')`). They are left alone on purpose; extending the fix
 there needs its own measurement, not an assumption.
+
+⚠ MEASURED 2026-09-29, prod: `districts` maps the SAME 3,082 capital rows
+(`/get/capitalprojects/geojson`): all 3,082 parse as served, and its two replaces
+broke FIVE (names with an escaped quote: 6" sewers, 20" water main, Plaza "A"),
+each silently missing from every district map. It now calls `parseGeoJSON`.
+The schools feed (`/schoolsXHR/geojson`, 2,131 rows) parses under both replaces
+too, so `schools` and `schoolSection` stay as they are.
 """
 import os
 import re
@@ -241,10 +248,18 @@ def test_script_js_busts_its_cache_on_filemtime():
     does not work. Every other first-party asset in this layout already busts on
     filemtime.
     """
-    layout = _read(os.path.join(VIEWS, 'layout.blade.php'))
+    layout = _read(os.path.join(VIEWS, 'sub', 'head.blade.php'))   # every layout's <head>
     tags = [l for l in layout.splitlines() if 'js/script.js' in l]
-    assert tags, 'layout.blade.php no longer references js/script.js'
+    assert tags, 'sub/head.blade.php no longer references js/script.js'
     for tag in tags:
         assert 'filemtime' in tag, (
             'script.js must be cache-busted with filemtime, or an edit never '
             'reaches a cached browser; found: ' + tag.strip())
+
+
+def test_the_district_map_parses_geojson_as_served():
+    """5 of 3,082 capital projects vanished from every district map (2026-09-29)."""
+    text = _read(os.path.join(VIEWS, 'districts.blade.php'))
+    code = _code_only(text)
+    assert "parseGeoJSON(j['GEO_JSON'])" in code
+    assert not BANNED.search(code) and ".replaceAll('\\\\\"'" not in code

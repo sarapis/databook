@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import logging
 import os
 import secrets
+import time
 
 # Logging is configured FIRST, before the routers are imported, so that nothing
 # can log before there is a handler to receive it. uvicorn configures only its
@@ -12,6 +13,7 @@ import secrets
 # lines via `logging.lastResort`. See modules/applog.py — it carries the
 # measurements and the reason this is one owner rather than a call per module.
 from modules import applog
+from modules import jwtsecret
 # ⚠ The ONE owner of the capital budget-line spelling rule. Five sources
 # punctuate the same line five ways and a raw comparison joins nothing.
 from modules import budgetline
@@ -27,10 +29,11 @@ from modules import autoload
 import uvicorn
 from fastapi import Depends, FastAPI, Security, Query, Request, Path, HTTPException, Header
 import asyncpg
+from cachetools import TTLCache
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
-from typing import Optional, Set
+from typing import Annotated, Optional, Set
 from fastapi_login import LoginManager
 from fastapi_login.exceptions import InvalidCredentialsException
 from fastapi.security import OAuth2PasswordRequestForm
@@ -43,16 +46,38 @@ from postgrex import CsvDataset
 from postgrex import PostgresModelAsync
 from modules import duckpool
 from modules import orgcore
+from modules import orgsectionrows
 from modules import searchindexes
+from modules import titlenames
 from modules import orgfilter
+from modules import personindex
+from modules import orgprivate
+from modules import orgname  # an org's shown name: one owner
+from modules import orgtext  # literal \n in descriptions made real
+
+
+def _org_payload(out):
+    """An org-row payload as it leaves the api: the register's private columns removed
+    (modules/orgprivate) and each row's `shown_name` added (modules/orgname), which the
+    app's lists and district panels print, never `name` (owner, 2026-12-04)."""
+    return orgname.annotate(orgtext.clean(orgprivate.strip(out)))  # + free text's escapes made real (modules/orgtext)
+from modules import personid
+from modules import jointparents
+from modules import orgaddress
 from modules import sourcedupes
+from modules import schoolfigures
+from modules import schoolregister
+from modules import provenance
 # Credential resolution lives in one place — see modules/dbcreds.py.
 from modules import dbcreds
 # The shared machine-to-machine key check — see modules/apikey.py.
 from modules import apikey
+from modules.pgint import Int4Id
 from subprocess import Popen
 from routers.oce import router as oce_router
 from routers.budget_revenue import router as budget_revenue_router
+# The budget explorer: OMB's budget at each stage (build_budget_stages.py's tables).
+from routers.budget_stages import router as budget_stages_router
 from routers.payroll import router as payroll_router
 from routers.nycha import router as nycha_router
 from routers.capital import router as capital_router
@@ -62,32 +87,86 @@ from routers.capital import router as capital_router
 # a smell; the alternative was a fourth implementation, which is worse.
 from routers.capital import _mdy_label as _capital_mdy_label
 from routers.data_pipeline import router as pipeline_router
+from routers.answers import router as answers_router
+from routers.ask import router as ask_router
+from routers.ask_artifacts import router as ask_artifacts_router
+from routers.ask_stream import router as ask_stream_router
+from routers.artifact_share import router as artifact_share_router
+from routers.artifact_share import shared_router as artifact_shared_router
+from routers.ask_feedback import router as ask_feedback_router
+from routers.ask_feedback import public_router as ask_feedback_public_router
+from routers.ask_usage import router as ask_usage_router
+from routers.usage import router as usage_router
+from routers.mcp_usage import router as mcp_usage_router
+from routers.ask_tools import router as ask_tools_router, agent_router as ask_tools_agent_router
+from routers.mcp_keys import router as mcp_keys_router
 from routers.public_v1 import router as public_v1_router
 from routers.search import router as search_router
 from routers.org_admin import router as org_admin_router
 from routers.review import router as review_router
+from routers.evals import router as evals_router
+from routers.evals_public import router as evals_public_router
+from routers.org_news import router as org_news_router, city_router as city_news_router
+from routers.mcp_catalog import router as mcp_catalog_router
+from routers.site_reminders import router as site_reminders_router
+from routers.project_sites import router as project_sites_router
+from routers.site_connector import router as site_connector_router
+from routers.site_tasks import router as site_tasks_router
+from routers.site_questions import router as site_questions_router
+from routers.person_notices import router as person_notices_router
+from routers.vendor_hq_review import router as vendor_hq_review_router
+from routers.pipeline_admin import router as pipeline_admin_router
+from routers.annotations import router as annotations_router
+from routers.contract_review import router as contract_review_router
+from routers.solicitation_briefs import router as solicitation_briefs_router
+from routers.opportunity_contribute import router as opportunity_contribute_router
 from routers.licenses import router as licenses_router
+from routers.opportunities import router as opportunities_router
+from routers.web_estate_security import router as web_estate_security_router
+from routers.people_finding import router as people_finding_router
+from routers.page_reports import router as page_reports_router
+from routers.title_follow import router as title_follow_router
+from routers.title_payroll import router as title_payroll_router
+from routers.title_cards import router as title_cards_router
+from routers.helpers import router as helpers_router
+from routers.follows import router as follows_router
+from routers.account_delete import router as account_delete_router
+from routers.my_data import router as my_data_router
+from routers.turnstile_check import router as turnstile_check_router
+from routers.review_priority import router as review_priority_router
+from routers.districtdata import router as districtdata_router
+from routers.buildings import router as buildings_router, owner_router, management_router
+from routers.place import router as place_router  # Where I live, the app's /my/place (routers/place.py)
+from routers.work import router as work_router  # Where I work, the app's Work tab (routers/work.py)
+from routers.mapdata import router as mapdata_router  # the /map's point layers (routers/mapdata.py)
+from routers.facilities import router as facilities_router  # a facility's page (routers/facilities.py)
+from routers.council_calendar import router as council_calendar_router  # the Council's hearings as .ics
 from modules.errfmt import exc_str
 
 # Error tracking: enabled only when SENTRY_DSN is set in the environment,
 # so local dev and tests run without a Sentry account configured.
 if os.getenv('SENTRY_DSN'):
     import sentry_sdk
+    from modules.sentryscrub import before_send as _sentry_before_send
 
     sentry_sdk.init(
         dsn=os.getenv('SENTRY_DSN'),
         environment=os.getenv('SENTRY_ENVIRONMENT', 'production'),
         traces_sample_rate=float(os.getenv('SENTRY_TRACES_SAMPLE_RATE', '0.1')),
+        # A shared or preview link's key must never reach Sentry (modules/sentryscrub.py).
+        before_send=_sentry_before_send,
     )
 
 app = FastAPI(
-    title = 'WeGovNYC Databook API',
-    description = 'Access all normalized Databook data using our API documented below.',
+    title = 'Databook API',
+    description = ('Access all normalized Databook data using our API documented below. Databook '
+                   '(https://databook.nyc) is a nonprofit project of Sarapis, not affiliated with NYC '
+                   'government; Help: https://databook.nyc/help'),
     version="0.0.1",
-    contact={
-        'name': 'WeGovNYC Databook',
-        'url': 'https://databook.wegov.nyc/',
-        'email': 'dp@databook.wegov.nyc',
+    contact={   # docs/HELP-PLAN.md D2 (owner, 2026-11-24)
+        'name': 'Databook',
+        'url': 'https://databook.nyc/help',
+        'email': 'support@databook.nyc',
     },
 )
 '''license_info={
@@ -101,7 +180,7 @@ origins = [
     'http://localhost:8580',       # Local dev (docker-compose.local.yml)
     'http://localhost:8080',       # Alternative local dev
     'http://18.191.137.137:5539',
-    'http://devinbalkind',
+    'http://developer',
     'http://52.14.103.188',
     'http://databook.wegov.nyc',
     'https://databook.wegov.nyc',
@@ -163,7 +242,64 @@ async def add_read_api_cache_control(request: Request, call_next):
         response.headers["Cache-Control"] = f"public, max-age={API_EDGE_MAX_AGE}"
     return response
 
-manager = LoginManager(Config.fastapi['key'], '/login')
+# --- View as: read-only, enforced here too (owner, 2026-11-13) ---
+# An admin viewing Databook as one person (app: App\Identity\ViewAs) is a read-only view.
+# The app swaps only its own idea of who is signed in: every call it makes still carries
+# the ADMIN's token, so the api acts as the admin, never as the person, and no one's token
+# is forged. Each such call also carries `X-Databook-View-As: <person id>`. The app refuses
+# writes itself (ViewAsReadOnly); this refuses any that get past it, whatever the route,
+# so a forgotten app route cannot write while a view is in progress.
+# Inline here, not in modules/ (conftest mocks that package). test_view_as_api.py.
+VIEW_AS_HEADER = "X-Databook-View-As"
+VIEW_AS_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+@app.middleware("http")
+async def refuse_writes_while_viewing_as(request: Request, call_next):
+    viewing = request.headers.get(VIEW_AS_HEADER) is not None
+    if viewing and request.method not in VIEW_AS_SAFE_METHODS:
+        return JSONResponse({"detail": "read-only: an admin is viewing as someone, so nothing can be changed"},
+                            status_code=403)
+    # A GET that writes (a read receipt: routers/follows.py, routers/site_tasks.py) skips its write
+    # on this flag, so a view changes nothing (review 2026-11-14 M1). Only this file names the marker.
+    request.state.viewing_as = viewing
+    return await call_next(request)
+
+
+# --- One `[slow]` line for every request taking API_SLOW_REQUEST_S (default 1s) or more ---
+# Performance, 2026-10-31. uvicorn's access log names each request but not how long it took,
+# so slow endpoints were invisible until a page timed out: /master-orders cost ~1s on every
+# call for weeks (#1126, #1132) and nothing recorded it. Now a day's slow endpoints are one
+# grep away, and a sweep can rank them by count x time:
+#     [slow] GET /get/orgs/workforce/170010068 1.084s 200 route=/get/orgs/workforce/{org_id}
+# - The PATH only, never the query string: a query can carry a person's input.
+# - `route=` is the route's template, so lines group by endpoint.
+# - INFO under `routers.`: a log line, not a Sentry breadcrumb or event (modules/applog).
+# - Until the response STARTS: a streamed body's own duration is not included.
+# - A request that raises is logged with status 500, then re-raised.
+# Inline here, not in modules/: tests replace that package with a mock (conftest), and a
+# mocked middleware would turn every test request into a 500. Registered LAST, so it is
+# the outermost middleware and its time includes the others. test_slow_request_log.py.
+_slow_log = logging.getLogger("routers.slowlog")
+
+
+@app.middleware("http")
+async def log_slow_requests(request: Request, call_next):
+    t0 = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        secs = time.perf_counter() - t0
+        if secs >= float(os.getenv("API_SLOW_REQUEST_S", "1.0")):
+            route = getattr(request.scope.get("route"), "path", None) or "-"
+            _slow_log.info("[slow] %s %s %.3fs %d route=%s",
+                           request.method, request.url.path, secs, status, route)
+
+# ⚠ Signed with the JWT secret, NOT the machine API key (review 2026-11-14 L2): modules/jwtsecret.
+manager = LoginManager(jwtsecret.secret(Config.fastapi), '/login')
 
 
 # ── token scopes ─────────────────────────────────────────────────────────────
@@ -176,15 +312,15 @@ manager = LoginManager(Config.fastapi['key'], '/login')
 #
 # So the scopes are TIERED, and the tiers are the decision the exposure forced:
 #   read   every normal query
-#   write  ingest operations (`/upload`, `/log-ingestion`) — a data operator
+#   write  ingest operations (`/log-ingestion`; `/upload` is retired, 410) — a data operator
 #   admin  DESTRUCTIVE or privileged ops (`/delete`) — the owner only
 # A `write` user can load data but cannot drop a table; only a `full`/`admin`
 # user gets `admin`. `users.scope` on prod is a single row, `full`.
 #
 # ⚠⚠ NONE OF THIS MATTERS WHILE THE SIGNING SECRET IS GUESSABLE. Scopes gate a
 # token the server ISSUED; they do nothing against a token an attacker FORGED,
-# and the JWT is signed with `Config.fastapi['key']`. That key must be a strong
-# secret (rotation: scripts/rotate-fastapi-key.sh) or a forger simply writes
+# and the JWT is signed with the JWT secret (modules/jwtsecret; NOT the machine key
+# since 2026-11-14 L2). It must be a strong secret (rotation: scripts/rotate-jwt-secret.sh) or a forger simply writes
 # `scopes:['admin']` into their own token. The scope tiers are defence in depth
 # behind that, not a substitute for it.
 def scopes_for(user_scope):
@@ -200,8 +336,8 @@ select = PostgresModelAsync.select
 import re
 _VALID_TABLE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
-# ⚠⚠ A table name an IMPORT may create. /upload takes it from the CSV url's last
-# path segment and /import-csv from a form field; both reach DDL, a staging-table
+# ⚠⚠ A table name an IMPORT may create. /import-csv takes it from a form field
+# (the retired /upload took it from the CSV url's last path segment); it reaches DDL, a staging-table
 # name and a file path (`/tmp/import_<name>.csv`, `COPY … FROM '<path>'`). Before
 # 2026-09-24 neither was checked, so a credentialed caller could run arbitrary SQL
 # through either. Hyphens stay legal: `nyc-agencies-and-governance-organizations`
@@ -226,16 +362,84 @@ app.include_router(public_v1_router)
 app.include_router(search_router)
 app.include_router(oce_router)
 app.include_router(budget_revenue_router)
+app.include_router(budget_stages_router)
 app.include_router(payroll_router)
 app.include_router(nycha_router)
 app.include_router(capital_router)
 app.include_router(pipeline_router)
+app.include_router(answers_router)
+app.include_router(ask_artifacts_router)   # /ask/artifacts: saved chat artifacts (A3)
+app.include_router(ask_stream_router)      # /ask/stream, /ask/view: the one-chat view (docs/ONE-CHAT-PLAN.md S0)
+app.include_router(artifact_share_router)  # an artifact as others see it: preview, share, preview links (C)
+app.include_router(artifact_shared_router)  # /ask/shared: the app's read of a shared page; admin takedown (C2)
+app.include_router(ask_feedback_router)    # /ask/feedback: ratings of answers and artifacts (docs/ASK-FEEDBACK-PLAN.md F1)
+app.include_router(ask_feedback_public_router)  # /oce/ask-feedback/summary: the Ops summary, counts only (F5)
+app.include_router(ask_tools_router)       # /restricted/ask-tools: the chat's tool switches (admins; /admin/ask/tools)
+app.include_router(ask_tools_agent_router) # /ask/tools-off: the switched-off tools (chat service)
+app.include_router(usage_router)           # /restricted/usage: the public api, traffic, contributions (admins; /admin/usage)
+app.include_router(ask_usage_router)       # /restricted/ask-usage: who asks, cost, refusals (admins; /admin/usage/ask)
+app.include_router(mcp_usage_router)       # /restricted/mcp-usage: who calls the public MCP, which tools (admins; /admin/usage/mcp)
+app.include_router(ask_router)
+app.include_router(mcp_keys_router)
 # Phase 5 — the org register's editing surface. Every route is gated by
 # routers/org_admin.require_editor; see that module for why it authorises on the
 # user row's scope rather than the token's.
 app.include_router(org_admin_router)
 app.include_router(review_router)
+app.include_router(evals_router)  # Ask Databook eval runs: upload by the agent key; reads by evals reviewers (routers/evals.py)
+app.include_router(evals_public_router)  # the public evals: runs marked public, verdicts after review, no names (routers/evals_public.py)
+app.include_router(org_news_router)  # /oce/org-news: an org's own news on its profile (routers/org_news.py)
+app.include_router(city_news_router)  # /oce/city-news: News from the City on the home page (the same file)
+app.include_router(mcp_catalog_router)  # the MCP tools and chat sections, public: the server's registry + reviewed seeds (routers/mcp_catalog.py)
+app.include_router(site_reminders_router)  # BEFORE project_sites: /project-sites/_reminders is not a project (decision 48)
+app.include_router(site_questions_router)  # BEFORE project_sites (/project-sites/_recommendations is not a project): resolution, recommending someone (routers/site_questions.py; docs/QUESTIONS-ANSWER-FLOW-PLAN.md)
+app.include_router(project_sites_router)  # project sites: CI stores compiled versions by the publish key; the live one is public (routers/project_sites.py)
+app.include_router(site_tasks_router)  # a project site's tasks: signed in only, managers write (routers/site_tasks.py; docs/SITE-TASKS-PLAN.md)
+app.include_router(person_notices_router)  # what happened with a person's contributions: the app's digest, /my/notifications (docs/CONTRIBUTION-LOOP-PLAN.md)
+app.include_router(site_connector_router)  # a project site's connector for AI assistants: OAuth + MCP at /sites/{p}/mcp (decision 47; routers/site_connector.py)
+# Where a Digital Services vendor is headquartered: the review queue's writes. Same
+# gate as the org register (org_admin.gate, role `vendor-review`); under /admin/,
+# never /oce/ (edge-cached). See the module.
+app.include_router(vendor_hq_review_router)
+# The Data Health page's buttons: a signed-in admin, no legacy path, never the
+# machine key in the app (routers/pipeline_admin.py).
+app.include_router(pipeline_admin_router)
+app.include_router(annotations_router)
+app.include_router(contract_review_router)
+app.include_router(solicitation_briefs_router)
+app.include_router(opportunity_contribute_router)
 app.include_router(licenses_router)
+app.include_router(opportunities_router)  # /oce/opportunities: renewals + upcoming solicitations, one list (modules/opportunities.py)
+# Restricted: the web-estate security posture. Editor credential + its own
+# nginx basic-auth page; never under /oce/ (edge-cached). See the module.
+app.include_router(web_estate_security_router)
+app.include_router(people_finding_router)
+# Reports of a problem with any page (signed in) and messages about a contract page (anyone,
+# Turnstile + rate limits): one private store, triaged in the page-reports queue. routers/page_reports.py.
+app.include_router(page_reports_router)
+# Follow a civil-service title by email (owner, 2026-10-27): routers/title_follow.py.
+app.include_router(title_follow_router)
+app.include_router(title_payroll_router)  # /get/titles/{c}/payroll: BEFORE main's /get/titles/{id}/{tbl} (routers/title_payroll.py)
+app.include_router(title_cards_router)  # /get/titles/by-work, /get/titles/cards: BEFORE main's /get/titles/{id} (routers/title_cards.py)
+app.include_router(helpers_router)  # /helpers/{key}/ticket: the AI helpers (docs/AI-HELPERS-PLAN.md, routers/helpers.py)
+# Following anything, signed in or by email, its digest and feeds (docs/FOLLOWING-PLAN.md): routers/follows.py.
+app.include_router(follows_router)
+app.include_router(account_delete_router)  # POST /my-account/forget: account deletion, the api's half (routers/account_delete.py)
+app.include_router(my_data_router)  # /my-data/download: the Account page's "Download your data" (routers/my_data.py)
+app.include_router(turnstile_check_router)
+app.include_router(review_priority_router)
+# District pages' live panels (NYC Open Data tabs, census). Its own prefix,
+# /get/district-data, so the /get/districts/{type}/{id}/{tbl} catch-all below
+# cannot shadow it. See the module for the upstream-client rules.
+app.include_router(districtdata_router)
+app.include_router(buildings_router)
+app.include_router(owner_router)
+app.include_router(management_router)
+app.include_router(place_router)
+app.include_router(work_router)
+app.include_router(mapdata_router)
+app.include_router(facilities_router)
+app.include_router(council_calendar_router)
 
 
 @app.on_event("startup")
@@ -269,15 +473,26 @@ async def query_user(user_id: str):
 _WEAK_SIGNING_KEYS = {'supersecretkey', 'secret', 'changeme', 'test-secret-key'}
 
 
+def signing_key_problem(fastapi_cfg):
+    """The sentence to scream at boot, or None. Weak first: a published default is worse
+    than a shared one."""
+    cfg = fastapi_cfg or {}
+    if jwtsecret.secret(cfg) in _WEAK_SIGNING_KEYS or (cfg.get('key') or '') in _WEAK_SIGNING_KEYS:
+        return ("[SECURITY] a signing or API key is a PUBLISHED DEFAULT — anyone can forge an "
+                "admin token. Rotate: scripts/rotate-jwt-secret.sh and scripts/rotate-api-key.sh")
+    if not jwtsecret.is_split(cfg):
+        return ("[SECURITY] login tokens are signed with the machine API key, so whoever holds "
+                "that key can mint an admin token. Set the JWT secret: scripts/rotate-jwt-secret.sh --apply")
+    return None
+
+
 @app.on_event("startup")
 async def warn_on_weak_signing_key():
     # ⚠ Turns "silently forgeable" into "screams on every boot until rotated".
     # A WARNING, not a refusal: a refusal that misfires would brick the api, and
     # the point is to be impossible to ignore, not to be a new outage mode.
-    key = (Config.fastapi or {}).get('key', '')
-    if key in _WEAK_SIGNING_KEYS:
-        msg = ("[SECURITY] the JWT signing secret is a PUBLISHED DEFAULT — anyone "
-               "can forge an admin token. Rotate it: scripts/rotate-fastapi-key.sh")
+    msg = signing_key_problem(Config.fastapi)
+    if msg:
         print("=" * 78 + f"\n{msg}\n" + "=" * 78, flush=True)
         if os.getenv('SENTRY_DSN'):
             try:
@@ -293,6 +508,9 @@ async def startup():
     # path never calls getaddrinfo; see modules/postgrex/asyncmodel.py.
     await PostgresModelAsync.connect()
     print(f"[startup] Postgres pool warm: {PostgresModelAsync.pool_status()}", flush=True)
+    # Before any reader: LATEST_SQL reads columns this adds (modules/provenance).
+    from modules import provenance as _provenance
+    await _provenance.ensure_schema(PostgresModelAsync.execute)
     # DuckDB gets its OWN executor so Parquet scans can never starve DNS
     # resolution for new Postgres connections; see modules/duckpool.py.
     print(f"[startup] DuckDB executor: {duckpool.pool_status()}", flush=True)
@@ -308,6 +526,7 @@ async def startup():
     import asyncio
     from routers.oce import refresh_dashboard_cache, refresh_digital_reform_cache, prewarm_transactions_metadata
     from routers.data_pipeline import _build_briefing
+    from routers.nycha import prewarm_vendor_rollup, prewarm_tab_defaults
 
     async def _sequential_prewarm():
         warms = [
@@ -316,6 +535,10 @@ async def startup():
             ("transactions", prewarm_transactions_metadata),
             ("briefing", _build_briefing),
             ("projects-map", _load_projects_map_cache),
+            # Every vendor profile's NYCHA section reads it (~4 s, one lake scan; #1142).
+            ("nycha-vendor-rollup", prewarm_vendor_rollup),
+            # Each NYCHA tab's unfiltered view: the first reader after a restart paid 4-6s (#1516).
+            ("nycha-tabs", prewarm_tab_defaults),
         ]
         for label, fn in warms:
             try:
@@ -325,7 +548,7 @@ async def startup():
                 print(f"[startup] pre-warm failed ({label}): {exc_str(e)}", flush=True)
         print("[startup] Sequential cache pre-warm complete.", flush=True)
     asyncio.create_task(_sequential_prewarm())
-    print("[startup] Sequential cache pre-warm started (dashboard -> digital-reform -> transactions -> briefing -> projects-map).")
+    print("[startup] Sequential cache pre-warm started (dashboard -> digital-reform -> transactions -> briefing -> projects-map -> nycha-vendor-rollup -> nycha-tabs).")
 
     # Briefing rebuilds every 6h thereafter (the initial build runs in the
     # sequential pre-warm above; this loop sleeps FIRST so it never collides
@@ -371,6 +594,18 @@ async def ensure_people_indexes():
     except Exception as e:
         # Non-fatal: tables may not exist yet (first boot before data import)
         print(f"[startup] Skipped people indexes: {exc_str(e)}")
+
+
+@app.on_event("startup")
+async def ensure_notice_windows_table():
+    """examschedule.SQL reads `examschedule_dcas` beside the schedule (the windows DCAS's
+    notices state for exams its schedule leaves out: modules/noticewindows). Creating it
+    here, empty, means the UNION never meets a missing table before the job first runs."""
+    from modules import noticewindows
+    try:
+        await PostgresModelAsync.execute(noticewindows.DDL)
+    except Exception as e:
+        logging.getLogger("routers.titles").error("[startup] examschedule_dcas not ensured, every exam read will fail: %s", exc_str(e))
 
 
 @app.on_event("shutdown")
@@ -424,7 +659,12 @@ async def get_all_datasets_profiles():
                table_name || '.csv' AS "Output Path",
                table_name AS "Label",
                category AS "Core Dataset(s)",
-               id AS "_uid"
+               id AS "_uid",
+               -- The City's own date (sources and methods page): "Last Updated" is when
+               -- Databook loaded it, which says nothing about how old the City's file is.
+               to_char(last_source_updated_at, 'YYYY-MM-DD') AS "Source Updated",
+               socrata_id AS "Dataset ID",
+               source_type AS "Source Type"
         FROM dataset_registry
         WHERE display_name IS NOT NULL
         ORDER BY display_name
@@ -464,6 +704,37 @@ async def _orgs_live(prefix: str = 'AND') -> str:
     return await orgfilter.live_clause(select, prefix)
 
 
+async def _joint_parents():
+    """`(joint, parents)` for orgs NYC's registry lists under SEVERAL parents.
+
+    joint:   {org_id: [parent ids]} from modules/jointparents (registry-derived,
+             cached an hour); {} when the registry is unavailable.
+    parents: {parent id: {"id", "name", "display_name", "type"}} for every id in
+             `joint`, so a surface can name and link each parent.
+    Any failure returns ({}, {}): every surface then shows `parent_org_id`
+    exactly as before (owner decision 2026-10-13, "Show under every parent")."""
+    # ⚠ The whole helper is guarded: the org profile and the chart must never
+    # fail because this additive set could not be built.
+    try:
+        joint = await jointparents.load(PostgresModelAsync)
+        if not joint or not isinstance(joint, dict):
+            return {}, {}
+        ids = sorted({p for ps in joint.values() for p in ps})
+        rows = await PostgresModelAsync.select_safe(
+            "SELECT id, name, display_name, type FROM wegov_orgs "
+            "WHERE id = ANY($1::int[]) AND retired_at IS NULL", [ids])
+    except Exception as e:
+        logging.getLogger("routers.orgs").warning(
+            f"[orgs] joint parents unavailable, showing the stored parent: {exc_str(e)}")
+        return {}, {}
+    parents = {int(r['id']): {'id': int(r['id']), 'name': r.get('name'),
+                              'display_name': r.get('display_name'), 'type': r.get('type')}
+               for r in rows}
+    # A parent that is not a live org drops out; fewer than two left is not joint.
+    joint = {o: [p for p in ps if p in parents] for o, ps in joint.items()}
+    return {o: ps for o, ps in joint.items() if len(ps) >= 2}, parents
+
+
 @app.get('/get/orgs/chart', tags=['Organizations'])
 async def get_organizations_for_building_chart():
     """Candidates for the org chart, carrying BOTH on-chart opinions.
@@ -496,19 +767,31 @@ async def get_organizations_for_building_chart():
                 'in_org_chart', 'org.in_org_chart')
             + ' ORDER BY org.name')
     try:
-        return await select(base.format(
+        out = await select(base.format(
             enr=', enr.in_org_chart AS oti_in_org_chart',
             join=' LEFT JOIN nyc_org_enrichment enr ON enr.org_id = org.id'))
     except Exception:
         # A database without nyc_org_enrichment still gets a working chart —
         # it just cannot offer the NYC/OTI view.
-        return await select(base.format(enr='', join=''))
+        out = await select(base.format(enr='', join=''))
+    # ⚠ An org NYC's registry lists under SEVERAL parents is placed under EACH
+    # (owner decision 2026-10-13): every row carries `parent_org_ids` (the full
+    # set, or just its `parent_org_id`) and `joint_parents` ([{id, name}] when
+    # joint, else []). App\Custom\OrgChart attaches the node under every id in
+    # `parent_org_ids`. Without the registry it is the stored parent alone.
+    joint, parents = await _joint_parents()
+    for r in (out.get('rows') or []) if isinstance(out, dict) else []:
+        ids = jointparents.parent_ids(joint, r.get('id'), r.get('parent_org_id'))
+        r['parent_org_ids'] = ids
+        r['joint_parents'] = ([{'id': p, 'name': orgname.shown(parents[p])}
+                               for p in ids] if len(ids) > 1 else [])
+    return _org_payload(out)
 
 @app.get('/get/orgs/directory', tags=['Organizations'])
 async def get_organizations_directory():
-    return await select('SELECT * FROM wegov_orgs WHERE "type" IN ('
+    return _org_payload(await select('SELECT * FROM wegov_orgs WHERE "type" IN ('
                         + orgfilter.sql_type_list(orgfilter.DIRECTORY_TYPES) + ')'
-                        + await _orgs_live() + ' ORDER BY name')
+                        + await _orgs_live() + ' ORDER BY name'))
 
 @app.get('/get/orgs/agencies', tags=['Organizations'])
 async def get_city_agencies():
@@ -519,9 +802,9 @@ async def get_city_agencies():
     when the OTI adoption retyped 240 orgs (167 -> 27). The type vocabulary
     belongs in exactly one place — see modules/orgfilter.py.
     """
-    return await select('SELECT * FROM wegov_orgs WHERE "type" IN ('
+    return _org_payload(await select('SELECT * FROM wegov_orgs WHERE "type" IN ('
                         + orgfilter.sql_type_list(orgfilter.CITY_AGENCY_TYPES) + ')'
-                        + await _orgs_live() + ' ORDER BY name')
+                        + await _orgs_live() + ' ORDER BY name'))
 
 
 @app.get('/get/orgs/core', tags=['Organizations'])
@@ -558,10 +841,37 @@ async def get_orgs_core_feed(report: int = 0):
 
 @app.get('/get/orgs/all', tags=['Organizations'])
 async def get_organizations_full_list():
-    return await select('SELECT * FROM wegov_orgs WHERE "type" NOT IN (\'Classification\', \'Official\', \'Public Figure\')' + await _orgs_live() + ' ORDER BY name')
+    # The register's private columns never leave the api (modules/orgprivate, 2026-11-14).
+    return _org_payload(await select('SELECT * FROM wegov_orgs WHERE "type" NOT IN ('
+                        + orgfilter.sql_type_list(orgfilter.ALL_EXCLUDED_TYPES) + ')'
+                        + await _orgs_live() + ' ORDER BY name'))
+
+
+@app.get('/get/orgs/overview', tags=['Organizations'])
+async def get_organizations_overview():
+    """The Organizations overview (/organizations): how many records All Organizations
+    and City Agencies list, and All Organizations' records by kind. One count per type
+    over /get/orgs/all's own predicate; orgfilter.overview owns the arithmetic."""
+    rows = (await select('SELECT "type", count(*)::int AS n FROM wegov_orgs WHERE "type" NOT IN ('
+                         + orgfilter.sql_type_list(orgfilter.ALL_EXCLUDED_TYPES) + ')'
+                         + await _orgs_live() + ' GROUP BY "type"'))['rows']
+    return orgfilter.overview(rows)
+
+
+@app.get('/get/glossary/review', tags=['Glossary'])
+async def get_review_glossary():
+    """The Workspace's review terms, for the one glossary (/glossary, docs/ONE-MENU-PLAN.md
+    step 3). Served from where they are owned (reviewqueue.glossary: the review protocol,
+    and the classifier's KIND definitions verbatim), never copied into the page. Reference
+    text only, no record and no evidence, so it needs no sign-in."""
+    from modules import reviewqueue
+    return {"terms": reviewqueue.glossary()}
 
 @app.get('/get/orgs/profile/{id}', tags=['Organizations'])
-async def get_organization_profile(id: int):
+async def get_organization_profile(id: Int4Id):
+    # ⚠ Int4Id, not int: wegov_orgs.id is an `integer`, and an id past its range
+    # (a crawler's 2800000000) failed to ENCODE in asyncpg — a 500 and a Sentry
+    # ERROR (DATABOOK-API-3F). Bounded, it is a 422 that never reaches the DB.
     # `parent_id` / `parent_name` / `parent_type` are COMPUTED aliases over the
     # joined parent row, not table columns — the table columns of those names
     # were 0% populated and are dropped in Phase 3. The alias names are load
@@ -574,7 +884,7 @@ async def get_organization_profile(id: int):
     # Guarded so environments that haven't built the enrichment tables yet fall
     # back to the plain profile instead of 500ing every org page.
     try:
-        return await select(
+        out = await select(
             _base
             + ", ahe.head_name AS derived_head_name, ahe.head_title AS derived_head_title"
             + ", ahe.confidence AS derived_head_confidence"
@@ -584,26 +894,158 @@ async def get_organization_profile(id: int):
             + " LEFT JOIN agency_contact_enrichment ace ON ace.org_id = org.id"
             + " WHERE org.id = $1", (id,))
     except asyncpg.exceptions.UndefinedTableError:
-        return await select(_base + _joins + " WHERE org.id = $1", (id,))
+        out = await select(_base + _joins + " WHERE org.id = $1", (id,))
+    # `joint_parents`: [{id, name, type}] when NYC's registry lists this org under
+    # SEVERAL parents (the Special Narcotics Prosecutor under all five District
+    # Attorneys), else []. sub/orgheader.blade.php then reads "Jointly overseen by
+    # A, B, C" instead of the one stored `parent_name` (owner decision 2026-10-13).
+    rows = (out.get('rows') or []) if isinstance(out, dict) else []
+    if rows:
+        joint, parents = await _joint_parents()
+        for r in rows:
+            ids = jointparents.parent_ids(joint, r.get('id'), r.get('parent_id'))
+            r['joint_parents'] = ([{'id': p, 'name': parents[p]['name'], 'type': parents[p]['type']}
+                                   for p in ids] if len(ids) > 1 else [])
+            # The one address every surface shows (modules/orgaddress): a register
+            # edit, else the Green Book, else the seed. Never `main_address` itself.
+            # ⚠ Guarded like the joint parents above: the profile must never fail
+            # because the address could not be chosen; it then shows none.
+            try:
+                r['address'], r['address_source'] = orgaddress.choose(
+                    r.get('main_address'), r.get('derived_address'),
+                    await orgaddress.edited(PostgresModelAsync, r.get('id')))
+            except Exception as e:
+                logging.getLogger("routers.orgs").warning(
+                    f"[orgs] address could not be chosen, showing none: {exc_str(e)}")
+                r['address'], r['address_source'] = '', None
+            # An unreviewed parent is not stated on the org's own page (orgfilter.PARENT_UNREVIEWED_TYPES).
+            if r.get('type') in orgfilter.PARENT_UNREVIEWED_TYPES:
+                r['parent_id'] = r['parent_name'] = r['parent_type'] = None
+                r['joint_parents'] = []
+    return _org_payload(out)
+
+# One page of an org tab's generic table; see get_subdataset_related_to_organization.
+_ORG_SECTION_PAGE = 10000
+_ORG_SECTION_OFFSET = Query(0, ge=0, le=10_000_000)
+# The tables whose rows carry a year: page 1 is the newest. Literal SQL, keyed
+# by table name; every other table pages in ctid (physical) order.
+_ORG_SECTION_ORDER = {
+    'civillist': '"CALENDAR YEAR" DESC NULLS LAST, ',
+    'payrolldata': '"Fiscal Year" DESC NULLS LAST, ',
+    # text, but always four digits ("2027"), so text order is year order
+    'council_discretionary_public': '"Fiscal Year" DESC NULLS LAST, ',
+}
+_ORG_SECTION_ORDER_LABEL = {
+    'civillist': 'calendar year, newest first',
+    'payrolldata': 'fiscal year, newest first',
+    'council_discretionary_public': 'fiscal year, newest first',
+}
 
 @app.get('/get/orgs/section/{id}/{tbl}', tags=['Organizations'])
-async def get_subdataset_related_to_organization(id: str, tbl: str):
+async def get_subdataset_related_to_organization(id: str, tbl: str, offset: int = _ORG_SECTION_OFFSET):
     # Cap rows: large agencies map to hundreds of thousands of civillist /
     # payrolldata rows (payrolldata is ~6.8M total). SELECT * with no LIMIT
     # materialized the whole set into a Python list of dicts (~660 MB for the
     # worst title equivalent) — concurrent hits OOM-killed the container. Twin of
     # the /get/titles/{id}/{tbl} cap. The client-side DataTable can't render that
     # many rows anyway; org stats/charts use the separate aggregated endpoints.
-    _ROW_CAP = 10000
+    #
+    # ⚠⚠ AND THE CAP WAS SILENT AND UNORDERED until 2026-10-12: `LIMIT 10000`
+    # with no ORDER BY served an arbitrary 10,000 of Sanitation's Civil List rows
+    # (any years, in plan order) as if they were all of them. Now it is a PAGE:
+    # newest first where the table has a year, ending in ctid so OFFSET pages
+    # neither repeat nor skip, with `total` (counted only when the page is full
+    # or not the first) so the tab says "showing X-Y of M" and links the rest.
+    # Guarded by test_org_notice_tabs_are_paged.py.
+    _ROW_CAP = _ORG_SECTION_PAGE
+    order = _ORG_SECTION_ORDER.get(tbl, '') + 'ctid'
     # civillist's employee-name column is already trimmed to "EMPLOYEE NAME"
-    if tbl == 'civillist':
-        return await select('SELECT * FROM civillist WHERE "wegov-org-id"=$1 LIMIT {}'.format(_ROW_CAP), (id,))
     # Some tables (e.g. ll18payanddemo, civillistactive) lack the wegov-org-id
     # mapping column — return empty rather than 500 (resilient fallback).
+    rel = 'civillist' if tbl == 'civillist' else _safe_table(tbl)
     try:
-        return await select("SELECT * FROM {} WHERE \"wegov-org-id\"=$1 LIMIT {}".format(_safe_table(tbl), _ROW_CAP), (id,))
+        out = await select('SELECT * FROM {} WHERE "wegov-org-id"=$1 ORDER BY {} LIMIT {} OFFSET {}'.format(
+            rel, order, _ROW_CAP, int(offset)), (id,))
+        n = len(out['rows'])
+        total = (await select('SELECT count(*) AS n FROM {} WHERE "wegov-org-id"=$1'.format(rel), (id,))
+                 )['rows'][0]['n'] if (n >= _ROW_CAP or offset) else n
     except (asyncpg.exceptions.UndefinedColumnError, asyncpg.exceptions.UndefinedTableError):
         return []
+    out.update({'total': int(total), 'limit': _ROW_CAP, 'offset': int(offset),
+                'order': _ORG_SECTION_ORDER_LABEL.get(tbl, 'source order')})
+    return out
+
+# ── Server-side pages for the large org tabs (performance #1142; modules/orgsectionrows) ──────────────
+# The browser asks for one page at a time; sort, search and filters run here over ALL the org's rows.
+# Caches are bounded and short: a table reloads at most daily, a count or a filter's choices for an
+# org is the same between readers, and Payroll's choices for its largest org took 2.4s uncached.
+_OSR_COLUMNS: TTLCache = TTLCache(maxsize=32, ttl=3600)
+_OSR_COUNTS: TTLCache = TTLCache(maxsize=4096, ttl=600)
+_OSR_VALUES: TTLCache = TTLCache(maxsize=2048, ttl=6 * 3600)
+
+
+async def _osr_columns(tbl: str) -> set:
+    cols = _OSR_COLUMNS.get(tbl)
+    if cols is None:
+        rows = (await select("SELECT column_name FROM information_schema.columns "
+                             "WHERE table_schema = 'public' AND table_name = $1", (tbl,)))['rows']
+        cols = {r['column_name'] for r in rows}
+        if 'wegov-org-id' not in cols:
+            raise HTTPException(status_code=404, detail='Unknown table')
+        _OSR_COLUMNS[tbl] = cols
+    return cols
+
+
+@app.get('/get/orgs/section-rows/{id}/{tbl}', tags=['Organizations'])
+async def get_org_section_rows(request: Request, id: str, tbl: str, draw: int = 0, start: int = 0,
+                               length: int = 25, order: Optional[str] = None, order_as: str = 'text',
+                               dir: str = 'asc', q: str = '', qcols: str = ''):
+    """One page of an org's rows in a large section table, for a DataTables `serverSide` table.
+    Filters: `f[<column>]=<exact value>`; `qcols` names the searched columns, `|`-separated."""
+    if tbl not in orgsectionrows.TABLES:
+        raise HTTPException(status_code=404, detail='Unknown table')
+    cols = await _osr_columns(tbl)
+    filters = orgsectionrows.filters_from_query(request.query_params.multi_items())
+    try:
+        page, count, params = orgsectionrows.page_sql(
+            tbl, cols, id, start=start, length=length, order=order or None, order_as=order_as,
+            direction=dir, q=q, qcols=[c for c in qcols.split('|') if c], filters=filters)
+    except orgsectionrows.BadRequest as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    rows = (await select(page, tuple(params)))['rows']
+    total = _OSR_COUNTS.get((tbl, id))
+    if total is None:
+        total = (await select(f'SELECT count(*) AS n FROM "{tbl}" WHERE "wegov-org-id" = $1', (id,)))['rows'][0]['n']
+        _OSR_COUNTS[(tbl, id)] = total
+    if not filters and not q.strip():
+        matched = total
+    else:
+        key = (tbl, id, tuple(sorted(filters.items())), q.strip().lower(), qcols)
+        matched = _OSR_COUNTS.get(key)
+        if matched is None:
+            matched = (await select(count, tuple(params)))['rows'][0]['n']
+            _OSR_COUNTS[key] = matched
+    # `rows`, the key script.js's fapireq reads (it hands the rest back as `meta`).
+    return {'draw': int(draw), 'recordsTotal': int(total), 'recordsFiltered': int(matched), 'rows': rows}
+
+
+@app.get('/get/orgs/section-values/{id}/{tbl}', tags=['Organizations'])
+async def get_org_section_values(id: str, tbl: str, col: str):
+    """A filter's choices: one column's distinct values for the org (capped)."""
+    if tbl not in orgsectionrows.TABLES:
+        raise HTTPException(status_code=404, detail='Unknown table')
+    cols = await _osr_columns(tbl)
+    try:
+        sql = orgsectionrows.values_sql(tbl, cols, col)
+    except orgsectionrows.BadRequest as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    key = (tbl, id, col)
+    vals = _OSR_VALUES.get(key)
+    if vals is None:
+        vals = [r['v'] for r in (await select(sql, (id,)))['rows']]
+        _OSR_VALUES[key] = vals
+    return {'values': vals}
+
 
 @app.get('/get/orgs/section-coverage/{tbl}', tags=['Organizations'])
 async def get_section_org_coverage(tbl: str):
@@ -740,7 +1182,8 @@ async def get_org_capital_projects_via_text(id: str):
                  btrim(coalesce(ccpversion, '')) AS ccpversion,
                  btrim(coalesce("wegov-org-id", '')) AS org_id,
                  CASE WHEN btrim(coalesce(plannedcommit_total, '')) ~ '^[0-9.]+$'
-                      THEN btrim(plannedcommit_total)::numeric END AS planned_commit_usd
+                      THEN btrim(plannedcommit_total)::numeric END AS planned_commit_usd,
+                 ctid AS row_key
           FROM capitalprojectslist
           WHERE description ~* $1
         ), ret AS (
@@ -827,7 +1270,8 @@ async def get_org_capital_projects_via_text(id: str):
         -- planned commitment would order rows by a figure no column displays. It
         -- stays as the tiebreak, which is all it can be for the rows that appear
         -- only in the 2026 plan and therefore carry no cost at all.
-        ORDER BY coalesce(r.budget_usd, 0) DESC, coalesce(c.planned_commit_usd, 0) DESC
+        ORDER BY coalesce(r.budget_usd, 0) DESC, coalesce(c.planned_commit_usd, 0) DESC,
+                 coalesce(c.pid, r.pid), c.row_key
         LIMIT 10000
     """, (pattern,))
     out = (rows or {}).get("rows", [])
@@ -876,14 +1320,9 @@ async def get_org_current_capital_plan(id: str):
         WHERE "wegov-org-id"::text = $1
         ORDER BY
           CASE WHEN plannedcommit_total ~ '^[0-9.]+$'
-               THEN plannedcommit_total::numeric ELSE 0 END DESC
+               THEN plannedcommit_total::numeric ELSE 0 END DESC, ctid
         LIMIT 10000
     """, (str(id),))
-
-
-@app.get('/get/orgs/ccmember/{id}', tags=['Organizations'])
-async def get_city_council_member_related_to_organization(id: str):
-    return await select("SELECT * FROM ccmembers WHERE \"wegov-org-id\"=$1", (id,))
 
 
 # ---- stats --------
@@ -992,7 +1431,7 @@ async def organization_projects_union_stats(id: str):
 # COMMENT in `app/` saying the URL was removed, and a GUARD asserting it is
 # absent (`test_district_capital_tab.py` bans `pstats-orig_cost` from the view).
 # Neither is a consumer. Nothing in `app/`, `mcp_server.py`, `routers/`,
-# `chatbot.py`, `public_v1.py` or `scripts/` builds one.
+# `public_v1.py` or `scripts/` builds one.
 #
 # ⚠ THE POINT IS NOT TIDINESS — it is `over_budg_am`. That measure is `Amount
 # Over Budget`, the label this section retired for carrying two definitions, and
@@ -1012,6 +1451,220 @@ async def organization_headcount_timeseries(id: str):
 async def organization_past_headcount_timeseries(id: str):
     return await select("SELECT \"CALENDAR YEAR\" as year, count(*) as v FROM civillist WHERE \"wegov-org-id\"=$1 GROUP BY \"CALENDAR YEAR\" ORDER BY \"CALENDAR YEAR\"", (id,))
 
+# The payroll tab's yearly chart. ⚠ Until 2026-10-19 the browser summed the
+# tab's TABLE, which is one 10,000-row page, newest fiscal year first, of TEXT
+# amounts: Sanitation's chart showed one partial year (10,000 of FY2025's 11,144
+# records) and `0.0 + "76096.13"` concatenates rather than adds. This is every
+# year of the org's payroll, summed in SQL — test_org_people_tabs.py.
+# The amounts are TEXT: a value that is not a number counts as NULL rather than
+# failing the whole query (all 6.8M parse today). pg_input_is_valid (Postgres
+# 16+) over a regex: measured on prod 10-19, Education (3.5M rows) took 1.45 s
+# against 2.85 s, Sanitation 0.2 s; /get/ is edge-cached 600s, like the other
+# stats routes here.
+_PAYROLL_AMOUNT = "CASE WHEN pg_input_is_valid({c}, 'numeric') THEN {c}::numeric END"
+
+@app.get('/get/orgs/stats-payroll/{id}', tags=['Organizations'])
+async def organization_payroll_by_year(id: str):
+    gross, ot, other = (_PAYROLL_AMOUNT.format(c=c) for c in
+                        ('"Regular Gross Paid"', '"Total OT Paid"', '"Total Other Pay"'))
+    return await select(
+        f'SELECT "Fiscal Year" AS year, count(*) AS records, '
+        f'round(sum({gross}), 2) AS gross, round(sum({ot}), 2) AS ot, round(sum({other}), 2) AS other '
+        f'FROM payrolldata WHERE "wegov-org-id"=$1 GROUP BY "Fiscal Year" ORDER BY "Fiscal Year"', (id,))
+
+# The Workforce tab (handoff 2026-10-19 §7 A2): what build_org_workforce computed
+# after load, plus the org's newest Local Law 18 snapshot, which is small enough to
+# read per request (20-80 ms). test_org_workforce.py.
+_LL18_COUNT = """CASE WHEN "Number of Employees" ~ '^\\d+$' THEN "Number of Employees"::int END"""
+
+@app.get('/get/orgs/workforce/{id}', tags=['Organizations'])
+async def organization_workforce(id: str):
+    try:
+        # named_by_number: records matched to the org by Payroll Number (the City published
+        # FY2026 without agency names; build_org_workforce). Read through to_jsonb so a
+        # table built before the column existed reads 0, never an error.
+        fy = (await select('SELECT fiscal_year, records, people, starts, ceased, gross, ot, other, built_at, '
+                           "coalesce((to_jsonb(a) ->> 'named_by_number')::int, 0) AS named_by_number "
+                           'FROM org_workforce_fy a WHERE org_id = $1 ORDER BY fiscal_year', (id,)))['rows']
+        titles = (await select('SELECT fiscal_year, rank, title, people, median_annual_base, annual_records, gross '
+                               'FROM org_workforce_titles WHERE org_id = $1 ORDER BY rank', (id,)))['rows']
+        cl = (await select('SELECT calendar_year, people FROM org_workforce_cl WHERE org_id = $1 '
+                           'ORDER BY calendar_year', (id,)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'available': False}
+    # LL18: one snapshot a year; small groups are published as "<5", so a sum is a
+    # FLOOR. The groups withheld are counted and returned with it, never hidden.
+    year = (await select('SELECT max("Data Year") AS y FROM ll18payanddemo WHERE "wegov-org-id" = $1', (id,)))['rows']
+    year = year[0]['y'] if year else None
+    demo = None
+    if year:
+        tot = (await select(f'SELECT sum({_LL18_COUNT}) AS counted, count(*) FILTER (WHERE {_LL18_COUNT} IS NULL) AS withheld_groups, '
+                            f'count(*) AS groups FROM ll18payanddemo WHERE "wegov-org-id" = $1 AND "Data Year" = $2', (id, year)))['rows'][0]
+        def _by(col):
+            return f'SELECT {col} AS k, sum({_LL18_COUNT}) AS counted, count(*) FILTER (WHERE {_LL18_COUNT} IS NULL) AS withheld_groups ' \
+                   f'FROM ll18payanddemo WHERE "wegov-org-id" = $1 AND "Data Year" = $2 GROUP BY 1 ORDER BY 2 DESC NULLS LAST, 1'
+        demo = {'year': year, **tot,
+                'gender': (await select(_by('"Gender"'), (id, year)))['rows'],
+                'race_ethnicity': (await select(_by('concat_ws(\' · \', "Race", "Ethnicity")'), (id, year)))['rows']}
+    return {'available': True, 'fiscal_years': fy, 'titles': titles, 'civil_list': cl, 'demographics': demo,
+            'civil_service_titles': await _org_title_lens(id),
+            'provisionals': await _org_provisionals(id),
+            'vacancies': await _org_vacancies(id),
+            'eepc_audits': await _org_eepc_audits(id),
+            'built_at': str(fy[-1]['built_at']) if fy else None}
+
+
+async def _org_title_lens(id: str, top: int = 25):
+    """The civil service titles this organisation uses, from the title rollups
+    (modules/titleanalysis.AGENCY_LENS_SQL; test_agency_title_lens.py): its own people,
+    positions and budgeted pay in each, the title's people City-wide and how many
+    agencies share it. None when the rollups are not built or the id is not an org's."""
+    from modules import titleanalysis as ta
+    if not (id or '').isdigit():
+        return None
+    try:
+        # ⚠ An int: the SQL casts $1 to bigint, and asyncpg refuses a str for it (every
+        # Workforce tab 500'd on 2026-10-22 until this; a captured payload hid it locally).
+        oid = int(id)
+        tot = (await select(ta.AGENCY_LENS_TOTALS_SQL, (oid,)))['rows'][0]
+        rows = (await select(ta.AGENCY_LENS_SQL, (oid, top)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return None
+    return {**tot, 'rows': rows} if tot.get('titles') else None
+
+
+# EEPC's audit documents, by the agency each is about (modules/eepcaudits,
+# api/seed/eepc_audited_agencies.csv; test_eepc_audits.py). Resolved here rather
+# than in a post-ingest hook because govpublist can arrive through /import-csv,
+# which runs no hooks for it; 717 rows resolve in milliseconds, so the index is
+# rebuilt when the cached one is 6 hours old.
+_EEPC_ORG = '170010133'
+_eepc_index = {'at': 0.0, 'by_org': None, 'unresolved': 0, 'documents': 0}
+
+
+async def _eepc_audit_index():
+    import csv as _csv
+    import time as _time
+    from modules import eepcaudits
+    if _eepc_index['by_org'] is not None and _time.time() - _eepc_index['at'] < 6 * 3600:
+        return _eepc_index
+    rows = (await select('SELECT "Title" AS title, "Sub-Title" AS sub_title, "Description" AS description, '
+                         '"Date Published" AS published FROM govpublist '
+                         'WHERE "wegov-org-id" = $1 AND "Report Type" = \'Audit Report\'', (_EEPC_ORG,)))['rows']
+    boards = {r['name']: str(r['id']) for r in (await select(
+        "SELECT id, name FROM wegov_orgs WHERE name LIKE '% Community Board # %'", []))['rows']}
+    seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seed', 'eepc_audited_agencies.csv')
+    with open(seed_path, encoding='utf-8') as fh:
+        seed = {eepcaudits.norm(r['name']): r['org_id'] for r in _csv.DictReader(fh)}
+    by_org, unresolved = {}, 0
+    for r in rows:
+        kind, value = eepcaudits.audited(r['title'], r['description'])
+        oid = boards.get(value) if kind == 'cb' else seed.get(value) if kind == 'name' else None
+        if not oid:
+            unresolved += 1
+            continue
+        m = re.match(r'^(\d{2})/(\d{2})/(\d{4})$', (r['published'] or '').strip())
+        by_org.setdefault(oid, []).append({
+            'date': f'{m.group(3)}-{m.group(1)}-{m.group(2)}' if m else None,
+            'title': r['title'], 'step': eepcaudits.step(r['title'], r['sub_title'])})
+    for docs in by_org.values():
+        docs.sort(key=lambda d: (d['date'] or '', d['title']), reverse=True)
+    _eepc_index.update(at=_time.time(), by_org=by_org, unresolved=unresolved, documents=len(rows))
+    return _eepc_index
+
+
+# The EEPC's own index of its reports (build_eepc_reports, modules/eepcreports), each with
+# the text pdf-ocr read from its PDF where it has one (read_pdf_text.py eepc).
+_EEPC_REPORTS_SQL = """SELECT r.report_key, r.name, r.report_type, r.subject, r.report_year, r.period_start,
+    r.period_end, r.link, r.host, r.status, r.sha256, t.pages, t.scanned, coalesce(t.kind = 'derived', false) AS has_text
+    FROM eepc_report r LEFT JOIN pdf_text t ON t.sha256 = r.sha256 WHERE r.org_id = $1"""
+
+
+async def _org_eepc_reports(id: str):
+    from modules import eepcreports
+    try:
+        reports = (await select(_EEPC_REPORTS_SQL, (str(id),)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return None
+    except Exception as e:                       # a broken read costs this block, never the tab
+        logging.getLogger("routers.orgs").warning("eepc reports unavailable: %s", exc_str(e))
+        return None
+    if not reports:
+        return None
+    for rep in reports:
+        for k in ('period_start', 'period_end'):
+            rep[k] = str(rep[k]) if rep.get(k) else None
+        rep['subject_label'] = eepcreports.LABELS.get(rep.get('subject') or '', None)
+    return eepcreports.summary(reports)
+
+
+async def _org_eepc_audits(id: str):
+    """The org's EEPC audits: `reports` from the EEPC's own index (with text), and the
+    filing steps (`documents`) from the Government Publications Listing, through March 2020."""
+    reports = await _org_eepc_reports(id)
+    docs, idx = None, None
+    try:
+        idx = await _eepc_audit_index()
+        docs = idx['by_org'].get(str(id))
+    except Exception as e:                       # a missing table or seed costs this block, never the tab
+        logging.getLogger("routers.orgs").warning("eepc audit index unavailable: %s", exc_str(e))
+    if not docs and not (reports and reports['count']):
+        return None
+    docs = docs or []
+    years = sorted({d['date'][:4] for d in docs if d['date']})
+    return {'reports': reports, 'documents': docs, 'count': len(docs), 'years': years,
+            'citywide_documents': idx['documents'] if idx else None,
+            'citywide_unresolved': idx['unresolved'] if idx else None}
+
+
+async def _org_provisionals(id: str):
+    """The org's provisional employees from DCAS's quarterly report
+    (build_provisionals, test_provisionals.py): the newest report date's counts by
+    months served, the last twelve report dates' totals, and its ten titles with the
+    most. None when the table is not built or the org is not in the report."""
+    try:
+        quarters = (await select(
+            'SELECT report_date, sum(total) AS total, sum(pure_total) AS pure, sum(step_total) AS step '
+            'FROM provisionals_by_title WHERE org_id = $1 GROUP BY report_date ORDER BY report_date DESC LIMIT 12',
+            (id,)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return None
+    if not quarters:
+        return None
+    newest = quarters[0]['report_date']
+    by_months = (await select(
+        'SELECT sum(pure_0_9 + step_0_9) AS m0_9, sum(pure_10_24 + step_10_24) AS m10_24, '
+        'sum(pure_25 + step_25) AS m25 FROM provisionals_by_title WHERE org_id = $1 AND report_date = $2::text::date',
+        (id, newest)))['rows'][0]
+    titles = (await select(
+        'SELECT title_code, max(title_description) AS title, sum(total) AS total, sum(pure_25 + step_25) AS m25 '
+        'FROM provisionals_by_title WHERE org_id = $1 AND report_date = $2::text::date '
+        'GROUP BY title_code ORDER BY total DESC, title_code LIMIT 10', (id, newest)))['rows']
+    return {'report_date': newest, 'by_months': by_months, 'quarters': list(reversed(quarters)), 'titles': titles}
+
+async def _org_vacancies(id: str):
+    """The org's full-time vacancies, OMB's authorized full-time positions against its year-end
+    actual headcount (modules/agencyvacancy, the one owner; test_agency_vacancy.py). `years`
+    holds the years with both; `plan` the newest plan's authorized positions, shown alone for
+    an agency OMB publishes no actuals for. None when the tables are not loaded or the org is
+    not an agency OMB plans."""
+    from modules import agencyvacancy as av
+    try:
+        codes = [r['code'] for r in (await select(av.CODES_SQL, (id,)))['rows'] if r['code']]
+        if not codes:
+            return None
+        auth = (await select(av.AUTHORIZED_SQL, (codes,)))['rows']
+        plan = (await select(av.NEWEST_PLAN_SQL, (codes,)))['rows']
+        actual = (await select(av.ACTUAL_SQL, (codes,)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return None
+    if not auth and not plan:
+        return None
+    import datetime as _dt
+    return {'agency_codes': sorted(codes), 'years': av.years(auth, actual), 'plan': plan,
+            'current': av.plan_for(plan, av.current_fiscal_year(_dt.date.today())),
+            'actuals_published': bool(actual)}
+
 @app.get('/get/orgs/stats-as/{id}', tags=['Organizations'])
 async def organization_actual_spending_timeseries(id: str):
     return await select("SELECT \"FISCAL YEAR\" as year, sum(\"AMOUNT\"::numeric * 1000) as v FROM expenseactualsfunding WHERE \"wegov-org-id\"=$1 GROUP BY \"FISCAL YEAR\" ORDER BY \"FISCAL YEAR\"", (id,))
@@ -1028,7 +1681,15 @@ async def organization_project_stats_timeseries(id: str):
 async def organization_civillist_aggregated(id: str):
     # civillist has ~3.2M rows with text SALARY RATE (e.g. "$ 81,184.00") — needs
     # regexp_replace + SUM which exceeds the 15s global statement_timeout.
-    sql = 'SELECT "TITLE CODE" as title, SUM(cast(regexp_replace("SALARY RATE", \'[$,]\', \'\', \'g\') as numeric)) as sum FROM civillist WHERE "wegov-org-id"=$1 GROUP BY "TITLE CODE" ORDER BY sum DESC LIMIT 10'
+    # ⚠ The Civil List is one row per person per CALENDAR YEAR. Until 2026-10-19
+    # this summed every year on file (Sanitation: 12, 2014-2025), so title 70112
+    # read $5.65B against $573M for its 7,653 people in 2025. It is now the org's
+    # newest year, returned with each row so the page can say which —
+    # test_org_civillist_aggregate_is_one_calendar_year.
+    sql = ('SELECT "TITLE CODE" as title, SUM(cast(regexp_replace("SALARY RATE", \'[$,]\', \'\', \'g\') as numeric)) as sum, '
+           'count(*) AS people, "CALENDAR YEAR" AS year FROM civillist WHERE "wegov-org-id"=$1 '
+           'AND "CALENDAR YEAR" = (SELECT max("CALENDAR YEAR") FROM civillist WHERE "wegov-org-id"=$1) '
+           'GROUP BY "TITLE CODE", "CALENDAR YEAR" ORDER BY sum DESC, title LIMIT 10')
     rr = await PostgresModelAsync.select_safe_with_timeout(sql, [id], timeout_seconds=60)
     return {'rows': json.loads(PostgresModelAsync.jsonsafe(rr))}
 
@@ -1036,51 +1697,113 @@ async def organization_civillist_aggregated(id: str):
 
 @app.get('/get/orgs/frontnews/{id}', tags=['Organizations'])
 async def organization_future_news(id: str):
-    return await select("SELECT \"StartDate\", \"EndDate\", \"SectionName\", \"ShortTitle\", \"RequestID\", \"TypeOfNoticeDescription\", \"wegov-org-name\", \"wegov-org-id\" FROM crol WHERE \"wegov-org-id\" = $1 AND \"EventDate\" = '' ORDER BY \"StartDate\" DESC LIMIT 9", (id,))
+    return await select("SELECT \"StartDate\", \"EndDate\", \"SectionName\", \"ShortTitle\", \"RequestID\", \"TypeOfNoticeDescription\", \"wegov-org-name\", \"wegov-org-id\" FROM crol WHERE \"wegov-org-id\" = $1 AND \"EventDate\" = '' ORDER BY \"StartDate\" DESC, ctid LIMIT 9", (id,))
             
 @app.get('/get/orgs/frontevents/{id}', tags=['Organizations'])
 async def organization_future_events(id: str):
-    return await select("SELECT \"StartDate\", \"EndDate\", \"SectionName\", \"ShortTitle\", \"RequestID\" FROM crol WHERE \"wegov-org-id\" = $1 AND \"EventDate\" <> '' ORDER BY \"EventDate\" DESC LIMIT 9", (id,))
+    return await select("SELECT \"StartDate\", \"EndDate\", \"SectionName\", \"ShortTitle\", \"RequestID\" FROM crol WHERE \"wegov-org-id\" = $1 AND \"EventDate\" <> '' ORDER BY \"EventDate\" DESC, ctid LIMIT 9", (id,))
+
+# ⚠⚠ THE ORG NOTICE TABS SERVE ONE PAGE AND THE TOTAL, NEVER EVERY ROW. Until
+# 2026-10-12 each of these ten routes was `SELECT * FROM crol WHERE org = $1`
+# with no LIMIT. Measured on the live api for Sanitation (170010827):
+# `/notices/` returned 42,403 rows, 47.1 MB, 8.7 s and `/changeofpersonnel/`
+# 40,910 rows, 43.8 MB, 6.8 s, to any anonymous client. A whole table
+# materialized as a Python list of dicts is the shape that has run this api out
+# of memory before (#100/#101 civillist, #103 the spend map). The tab now pages:
+# the newest `_ORG_NOTICE_PAGE` rows from `offset`, plus `total`, so the page
+# says "showing X-Y of M" and links the other pages instead of truncating
+# silently. The order ends in ctid so OFFSET pages neither repeat nor skip a row
+# (test_pg_and_socrata_results_are_deterministic.py). Guarded by
+# test_org_notice_tabs_are_paged.py.
+_ORG_NOTICE_PAGE = 1000
+# An offset past an org's notices is an empty page, never a scan; the bound
+# only keeps the integer sane.
+_ORG_NOTICE_MAX_OFFSET = 10_000_000
+
+# route -> (extra predicate, order column). Every predicate is a literal: no
+# request value reaches the SQL text.
+_ORG_NOTICE_TABS = {
+    'notices': ('', 'start_date_parsed'),
+    'changeofpersonnel': (' AND "SectionName"=\'Changes in Personnel\'', 'start_date_parsed'),
+    'publichearings': (' AND "SectionName"=\'Public Hearings and Meetings\'', 'start_date_parsed'),
+    'contractawards': (' AND "SectionName"=\'Contract Award Hearings\'', 'start_date_parsed'),
+    'specialmaterials': (' AND "SectionName"=\'Special Materials\'', 'start_date_parsed'),
+    'agencyrules': (' AND "SectionName"=\'Agency Rules\'', 'start_date_parsed'),
+    'propertydisposition': (' AND "SectionName"=\'Property Disposition\'', 'start_date_parsed'),
+    'courtnotices': (' AND "SectionName"=\'Court Notices\'', 'start_date_parsed'),
+    'procurement': (' AND "SectionName"=\'Procurement\'', 'start_date_parsed'),
+    'events': (' AND NOT "EventDate"=\'\'', 'event_date_parsed'),
+}
+# The Procurement tab has always served only the columns it renders.
+_ORG_NOTICE_PROCUREMENT_COLS = (
+    '"RequestID", "StartDate", "wegov-org-name", "TypeOfNoticeDescription", "CategoryDescription", '
+    '"ShortTitle", "SelectionMethodDescription", "AdditionalDescription1", "SpecialCaseReasonDescription", '
+    '"PIN", "DueDate", "EndDate", "AddressToRequest", "ContactName", "ContactPhone", "Email", '
+    '"ContractAmount", "ContactFax", "OtherInfo1", "VendorName", "VendorAddress", "Printout1", '
+    '"DocumentLinks", "EventBuildingName", "EventStreetAddress1"')
+
+
+async def _org_notice_page(tab: str, id: str, offset: int):
+    """One page of an org's City Record notices, newest first, and the total."""
+    predicate, order_col = _ORG_NOTICE_TABS[tab]
+    cols = _ORG_NOTICE_PROCUREMENT_COLS if tab == 'procurement' else '*'
+    where = '"wegov-org-id"=$1' + predicate
+    counted = await select('SELECT count(*) AS n FROM crol WHERE ' + where, (id,))
+    out = await select(
+        'SELECT {} FROM crol WHERE {} ORDER BY {} DESC NULLS LAST, ctid LIMIT {} OFFSET {}'.format(
+            cols, where, order_col, _ORG_NOTICE_PAGE, int(offset)),
+        (id,))
+    out.update({
+        'total': int(counted['rows'][0]['n']),
+        'limit': _ORG_NOTICE_PAGE,
+        'offset': int(offset),
+        'order': ('event date' if order_col == 'event_date_parsed' else 'publication date') + ', newest first',
+    })
+    return out
+
+
+_ORG_NOTICE_OFFSET = Query(0, ge=0, le=_ORG_NOTICE_MAX_OFFSET)
+
 
 @app.get('/get/orgs/notices/{id}', tags=['Organizations'])
-async def organization_all_notices(id: str):
-    return await select("SELECT * FROM crol WHERE \"wegov-org-id\"=$1 ORDER BY date(\"StartDate\")", (id,))
-            
+async def organization_all_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('notices', id, offset)
+
 @app.get('/get/orgs/changeofpersonnel/{id}', tags=['Organizations'])
-async def organization_change_of_personnel_notices(id: str):
-    return await select("SELECT * FROM crol WHERE \"wegov-org-id\"=$1 AND \"SectionName\"='Changes in Personnel' ORDER BY date(\"StartDate\")", (id,))
-            
+async def organization_change_of_personnel_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('changeofpersonnel', id, offset)
+
 @app.get('/get/orgs/publichearings/{id}', tags=['Organizations'])
-async def organization_public_hearings_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Public Hearings and Meetings\'', (id,))
-            
+async def organization_public_hearings_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('publichearings', id, offset)
+
 @app.get('/get/orgs/contractawards/{id}', tags=['Organizations'])
-async def organization_contract_awards_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Contract Award Hearings\'', (id,))
-            
+async def organization_contract_awards_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('contractawards', id, offset)
+
 @app.get('/get/orgs/specialmaterials/{id}', tags=['Organizations'])
-async def organization_special_materials_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Special Materials\'', (id,))
-            
+async def organization_special_materials_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('specialmaterials', id, offset)
+
 @app.get('/get/orgs/agencyrules/{id}', tags=['Organizations'])
-async def organization_agency_rules_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Agency Rules\'', (id,))
-            
+async def organization_agency_rules_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('agencyrules', id, offset)
+
 @app.get('/get/orgs/propertydisposition/{id}', tags=['Organizations'])
-async def organization_property_disposition_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Property Disposition\'', (id,))
-            
+async def organization_property_disposition_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('propertydisposition', id, offset)
+
 @app.get('/get/orgs/courtnotices/{id}', tags=['Organizations'])
-async def organization_court_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Court Notices\'', (id,))
-            
+async def organization_court_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('courtnotices', id, offset)
+
 @app.get('/get/orgs/procurement/{id}', tags=['Organizations'])
-async def organization_procurement_notices(id: str):
-    return await select('SELECT "RequestID", "StartDate", "wegov-org-name", "TypeOfNoticeDescription", "CategoryDescription", "ShortTitle", "SelectionMethodDescription", "AdditionalDescription1", "SpecialCaseReasonDescription", "PIN", "DueDate", "EndDate", "AddressToRequest", "ContactName", "ContactPhone", "Email", "ContractAmount", "ContactFax", "OtherInfo1", "VendorName", "VendorAddress", "Printout1", "DocumentLinks", "EventBuildingName", "EventStreetAddress1" FROM crol WHERE "wegov-org-id"=$1 AND "SectionName" = \'Procurement\'', (id,))
-            
+async def organization_procurement_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('procurement', id, offset)
+
 @app.get('/get/orgs/events/{id}', tags=['Organizations'])
-async def organization_events_notices(id: str):
-    return await select('SELECT * FROM crol WHERE "wegov-org-id"=$1 AND NOT "EventDate" = \'\' ORDER BY date("EventDate") DESC', (id,))
+async def organization_events_notices(id: str, offset: int = _ORG_NOTICE_OFFSET):
+    return await _org_notice_page('events', id, offset)
 
 @app.get('/get/orgs/icalevents/{id}', tags=['Event Feeds'])
 async def organization_ical_events_feed(id: str):
@@ -1275,45 +1998,493 @@ async def get_minor_capital_project_core(id: str):
 
 
 
+# ================ Exams =======================
+# DCAS's exam schedule from Postgres, in Socrata's field names: the exam pages read
+# 4ptz-hmtc live from Socrata until 2026-10-19 (modules/examschedule, test_exam_schedule.py).
+
+async def _exam_windows():
+    from modules import examschedule
+    rows = (await select(examschedule.SQL, []))['rows']
+    return examschedule, rows, examschedule.windows(rows)
+
+@app.get('/get/exams', tags=['Titles'])
+async def get_exam_windows():
+    """Every application window on DCAS's exam schedule: one row per (exam number
+    padded to 4 digits, open date, close date), the newest snapshot winning."""
+    es, rows, wins = await _exam_windows()
+    # Each window's Notice of Examination as an AI model read it (modules/examnotices,
+    # build_exam_notices): fee, test, job, requirements, each with its tier. None until
+    # the job has run, and for a window whose notice is not posted.
+    from modules import examnotices
+    try:
+        notices = (await select(examnotices.READ_SQL, []))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        notices = []
+    # Each notice's check against its own text (read_pdf_text.py): a value the notice does
+    # not carry is held. Apart from the notices, so no checks table still serves them all.
+    try:
+        checks = (await select(examnotices.CHECKS_SQL, []))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        checks = []
+    # Beside each window, its title's last offering, active list and budgeted positions
+    # (modules/examcontext, an agency user's report, 2026-11-14): title_summary's figures.
+    from modules import examcontext
+    try:
+        summary = (await select(examcontext.SQL, []))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        summary = []
+    wins = examcontext.attach(wins, summary)
+    return {'rows': examnotices.attach(wins, notices, checks), 'as_of': es.latest_as_of(rows), 'source_rows': len(rows),
+            'source': 'DCAS Annual Examination Schedule, NYC Open Data 4ptz-hmtc',
+            'notice_source': 'DCAS Notices of Examination, read by an AI model (marked AI) and checked against '
+                             'each notice\'s own text where it has been read'}
+
+@app.get('/get/exams/notice-text/{sha256}', tags=['Titles'])
+async def get_exam_notice_text(sha256: str, format: str = ''):
+    """A Notice of Examination's own text, read from the PDF by pdf-ocr (modules/pdftext):
+    plain paragraphs with a link to each page from page 2 on. Only for notices on the exam
+    schedule. Machine-read (Calculated): the notice PDF is the authority."""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+        raise HTTPException(status_code=404, detail="no such notice")
+    try:
+        rows = (await select("""SELECT t.text, t.pages, t.scanned, t.reader, t.reader_commit, t.read_at
+            FROM pdf_text t WHERE t.sha256 = $1 AND t.kind = 'derived'
+              AND EXISTS (SELECT 1 FROM exam_notice n WHERE n.sha256 = t.sha256 AND n.status = 'ok')""", [sha256]))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        rows = []
+    if not rows:
+        raise HTTPException(status_code=404, detail="no such notice")
+    # ⚠ Not `r = rows[0]`: test_committed_money_sums tracks names file-wide, and a new
+    # assignment to the common `r` spread its "money" taint to an unrelated payroll SUM.
+    notice_text = rows[0]
+    if format == 'text':
+        # For a reader (the exam-notices review queue links here): the text alone, as
+        # plain text, headed by where it came from. JSON escapes every line break.
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(
+            "DCAS Notice of Examination, read from the PDF by pdf-ocr (Symbiosis Lab). Machine-read: "
+            "the notice PDF is the authority.\n\n" + (notice_text['text'] or ''))
+    return {'sha256': sha256, 'text': notice_text['text'], 'pages': notice_text['pages'], 'scanned': notice_text['scanned'],
+            'provenance': {'tier': 'derived', 'reader': notice_text['reader'], 'reader_commit': notice_text['reader_commit'],
+                           'read_at': str(notice_text['read_at'] or '')[:10],
+                           'source': 'DCAS Notice of Examination, read from the PDF by pdf-ocr (Symbiosis Lab)'}}
+
+@app.get('/get/eepc/report-text/{sha256}', tags=['Organizations'])
+async def get_eepc_report_text(sha256: str, format: str = ''):
+    """An EEPC report's own text, read from its PDF by pdf-ocr (modules/pdftext): plain
+    paragraphs with a link to each page from page 2 on. Only for reports in the EEPC's own
+    index. Machine-read (Calculated): the EEPC's PDF is the authority."""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
+        raise HTTPException(status_code=404, detail="no such report")
+    try:
+        rows = (await select("""SELECT t.text, t.pages, t.scanned, t.reader, t.reader_commit, t.read_at
+            FROM pdf_text t WHERE t.sha256 = $1 AND t.kind = 'derived'
+              AND EXISTS (SELECT 1 FROM eepc_report e WHERE e.sha256 = t.sha256 AND e.status = 'ok')""", [sha256]))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        rows = []
+    if not rows:
+        raise HTTPException(status_code=404, detail="no such report")
+    # ⚠ Not `r = rows[0]` (test_committed_money_sums: names are tracked file-wide).
+    report_text = rows[0]
+    source = 'Equal Employment Practices Commission report, read from the PDF by pdf-ocr (Symbiosis Lab)'
+    if format == 'text':
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(source + ". Machine-read: the EEPC's PDF is the authority.\n\n" + (report_text['text'] or ''))
+    return {'sha256': sha256, 'text': report_text['text'], 'pages': report_text['pages'], 'scanned': report_text['scanned'],
+            'provenance': {'tier': 'derived', 'reader': report_text['reader'], 'reader_commit': report_text['reader_commit'],
+                           'read_at': str(report_text['read_at'] or '')[:10], 'source': source}}
+
+# The City's day, not the container's (modules/cityday): the api image sets no TZ, so
+# date.today() is UTC and a window closing today left "open now" from about 7 pm New York
+# (review 2026-11-20 L22).
+from modules import cityday  # noqa: E402
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _ny_today() -> datetime.date:
+    """Today in New York, the day every exam window and application deadline is stated in."""
+    return cityday.today(_utcnow())
+
+
+@app.get('/get/exams/now', tags=['Titles'])
+async def get_exams_now(ahead: int = 6):
+    """The home page's civil-service band (owner, 2026-10-27): the windows accepting
+    applications today (closing soonest first) and the next `ahead` to open, from the
+    same windows /get/exams serves (with each one's notice, where read)."""
+    full = await get_exam_windows()
+    today = _ny_today().isoformat()
+    day = lambda r, f: (r.get(f) or '')[:10]                     # noqa: E731
+    open_now = sorted((r for r in full['rows'] if day(r, 'application_period_start') <= today <= day(r, 'application_period_end_date')),
+                      key=lambda r: (day(r, 'application_period_end_date'), r.get('exam_key') or ''))
+    soon = sorted((r for r in full['rows'] if day(r, 'application_period_start') > today),
+                  key=lambda r: (day(r, 'application_period_start'), r.get('exam_key') or ''))
+    return {'open': open_now, 'ahead': soon[:max(0, min(ahead, 20))], 'ahead_total': len(soon),
+            'as_of': full['as_of'], 'today': today, 'source': full['source']}
+
+
+@app.get('/get/exams/calendar.ics', tags=['Titles'])
+async def get_exam_calendar():
+    """The application windows as an iCalendar feed (subscribe from any calendar app)."""
+    from fastapi.responses import Response
+    es, _rows, wins = await _exam_windows()
+    now = _utcnow()
+    base = (os.environ.get("SITE_PUBLIC_BASE") or "https://databook.nyc").rstrip("/")
+    body = es.calendar(wins, today=_ny_today(), stamp=now, page_url=f"{base}/jobs-exams")
+    return Response(body, media_type='text/calendar; charset=utf-8',
+                    headers={'Content-Disposition': 'inline; filename="nyc-exams.ics"'})
+
+
 # ================ Titles =======================
+
+async def _full_title_names(res):
+    """The titles dataset cuts names at 30 characters: put the full name (modules/titlenames,
+    built nightly into title_name) in "Title Description", the published one beside it."""
+    names = await titlenames.full_names(lambda sql: PostgresModelAsync.select_safe(sql, []))
+    for r in (res.get("rows") if isinstance(res, dict) else None) or []:
+        full = names.get(titlenames.pad(r.get("Title Code")))
+        if full:
+            r["Title Description (published)"] = r.get("Title Description")
+            r["Title Description"] = full
+    return res
+
 
 @app.get('/get/titles', tags=['Titles'])
 async def get_all_civil_titles():
-    return await select('SELECT * FROM nyccivilservicetitles ORDER BY "Title Code"', [])
+    return await _full_title_names(await select('SELECT * FROM nyccivilservicetitles ORDER BY "Title Code"', []))
+
+def _title_code(id: str) -> str:
+    """A title code as the City's tables store it: 5 characters, leading zeros kept
+    (CLAUDE.md "Title codes"; `4905` and `04905` are one title). Every title route
+    pads its INPUT, never the column, so the title-code indexes still serve the query."""
+    return (id or '').strip().upper().rjust(5, '0')
+
+# ⚠ Declared BEFORE /get/titles/{id}, which would take "agencies" as a title code.
+@app.get('/get/titles/agencies', tags=['Titles'])
+async def get_titles_agencies():
+    """The organisations using any title (people or budgeted positions), for the /titles
+    explorer's agency picker (modules/titleanalysis.AGENCY_OPTIONS_SQL)."""
+    from modules import titleanalysis as ta
+    try:
+        return await select(ta.AGENCY_OPTIONS_SQL, ())
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'rows': []}
+
+# ⚠ Declared BEFORE /get/titles/{id}, which would take "analysis" as a title code.
+@app.get('/get/titles/promotion-alone', tags=['Titles'])
+async def get_promotion_exams_alone():
+    """Promotion exams given on their own dates, with no open-competitive twin (Civil Service
+    Reform T3; modules/titleanalysis.PROMOTION_ALONE_SQL): each window that closed in the last
+    five years or is open now in which every exam given was a promotion exam."""
+    from modules import titleanalysis as ta
+    today = _ny_today()
+    five = today.replace(year=today.year - 5, day=min(today.day, 28))
+    # The windows table is built by build_time_to_list: before its first run there is no list.
+    built = (await select("SELECT to_regclass('public.exam_time_to_list') IS NOT NULL AS ok", ()))['rows']
+    if not (built and built[0].get('ok')):
+        return {'available': False, 'windows': []}
+    rows = (await select(ta.PROMOTION_ALONE_SQL, (five,)))['rows']
+    return {'available': True, 'since': five.isoformat(),
+            'windows': [{**r, 'opened': str(r['opened']) if r.get('opened') else None,
+                         'closed': str(r['closed']) if r.get('closed') else None,
+                         'exam_keys': list(r.get('exam_keys') or [])} for r in rows]}
+
+
+@app.get('/get/titles/analysis', tags=['Titles'])
+async def get_titles_analysis(request: Request):
+    """Titles filtered by how the City uses them, from the rollups (modules/titleanalysis:
+    the ONE query behind /titles, the Civil Service Reform site's Low-paying titles Page
+    and MCP find_titles; test_title_analysis.py). Query string: q, agency (org id),
+    not_at_agency, union, staff (salaried, the default: people on an annual rate; or all:
+    everyone on the Civil List), min_people, max_people (of that staff), min_pay, max_pay
+    (BUDGETED mean pay of full-time positions), min_agencies, single_agency, has_postings, has_list,
+    no_exam_5y, examined (any list, exam window, ended list or certification on record), listed, in_use
+    (default 1), sort, dir, limit, offset, format=csv."""
+    from modules import titleanalysis as ta
+    args = dict(request.query_params)
+    try:
+        f = ta.parse(args)
+    except ta.FilterError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    csv_out = (args.get('format') or '').lower() == 'csv'
+    try:
+        if csv_out:          # the whole filtered list, from the first row
+            f['offset'] = 0
+        sql, params = ta.rows_sql(f, limit=ta.CSV_LIMIT if csv_out else min(f['limit'], ta.MAX_LIMIT))
+        rows = (await select(sql, tuple(params)))['rows']
+        tsql, tparams = ta.totals_sql(f)
+        totals = (await select(tsql, tuple(tparams)))['rows'][0]
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'available': False}
+    if csv_out:
+        import csv as _csv
+        import io
+        from fastapi.responses import Response
+        buf = io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow(list(ta.COLUMNS) + ['share_of_people_pct'])
+        for r in rows:
+            w.writerow([r.get(c) for c in ta.COLUMNS] + [ta.share(r.get(ta.STAFF[f['staff']]) or 0, totals['all_people'])])
+        return Response(buf.getvalue(), media_type='text/csv; charset=utf-8',
+                        headers={'Content-Disposition': 'attachment; filename="nyc-civil-service-titles.csv"'})
+    asql, aparams = ta.agencies_sql(f)
+    agencies = (await select(asql, tuple(aparams)))['rows']
+    totals['share_of_people_pct'] = ta.share(totals['people'], totals['all_people'])
+    for r in rows:
+        r['share_of_people_pct'] = ta.share(r.get(ta.STAFF[f['staff']]) or 0, totals['all_people'])
+    return {'available': True, 'filters': {k: v for k, v in f.items() if v not in (None, False)},
+            'totals': totals, 'agencies': agencies, 'rows': rows,
+            'pay_measure': 'Budgeted mean pay of full-time positions (Position Schedule), not pay received'}
 
 @app.get('/get/titles/{id}', tags=['Titles'])
 async def get_civil_title_profile(id: str):
-    return await select("SELECT * FROM nyccivilservicetitles WHERE \"Title Code\" = $1 ORDER BY \"Assignment Level\"", (id, ))
+    return await _full_title_names(await select("SELECT * FROM nyccivilservicetitles WHERE \"Title Code\" = $1 ORDER BY \"Assignment Level\"", (_title_code(id), )))
 
 @app.get('/get/titles/{id}/stats-civillist_salaries_by_year', tags=['Titles'])
 async def get_salaries_by_year_stats_from_civillist(id: str):
-    """Aggregate salary stats by year for the Employees & Salaries chart.
+    """People on the Civil List in this title, per CALENDAR YEAR (the header chart).
 
-    Why: The titleheader.blade.php chart expects {year, salary, employees} fields.
+    ⚠ No salary figure. This used to also return SUM("SALARY RATE") per year, which
+    is not a payroll or a salary: the rate column mixes annual, daily and hourly
+    rates by pay class (pay class X's median is $16.50), so the chart's dollar line
+    added hourly rates to annual ones (title 10251 read "$175,989,552" for 2014).
     """
     return await select("""
-        SELECT "CALENDAR YEAR" AS year,
-               CAST(SUM(CAST(REGEXP_REPLACE("SALARY RATE", '[$\\s,]', '', 'g') AS REAL)) AS INT) AS salary,
-               COUNT(*) AS employees
+        SELECT "CALENDAR YEAR" AS year, COUNT(*) AS employees
         FROM civillist
         WHERE "TITLE CODE" = $1
         GROUP BY "CALENDAR YEAR"
         ORDER BY "CALENDAR YEAR"
-    """, (id,))
+    """, (_title_code(id),))
 
 @app.get('/get/titles/{id}/stats-positionschedule_positions_by_agency', tags=['Titles'])
 async def get_positions_by_agency_stats(id: str):
     """Aggregate position counts by agency for a given title code."""
-    return await select('SELECT "AGENCY NAME" as agency, SUM(CAST("POSITIONS" AS INT)) as positions FROM positionschedule WHERE "TITLE CODE"=$1 AND "PUBLICATION DATE" = (SELECT MAX("PUBLICATION DATE") FROM positionschedule) GROUP BY "AGENCY NAME" ORDER BY positions DESC', (id,))
+    return await select('SELECT "AGENCY NAME" as agency, SUM(CAST("POSITIONS" AS INT)) as positions FROM positionschedule WHERE "TITLE CODE"=$1 AND "PUBLICATION DATE" = (SELECT MAX("PUBLICATION DATE") FROM positionschedule) GROUP BY "AGENCY NAME" ORDER BY positions DESC', (_title_code(id),))
+
+# ⚠ Declared BEFORE /get/titles/{id}/{tbl}, which would take "profile" as a table.
+@app.get('/get/titles/{id}/profile', tags=['Titles'])
+async def get_title_profile(id: str):
+    """One title across the City: its `title_summary` row and one `title_agency` row
+    per organisation, from build_title_rollups (the ONE owner of these figures:
+    docs/TITLE-EXPLORER-PLAN.md step 2, test_title_rollups.py). Each source is at its
+    newest period, named in the summary (`cl_year`, `ps_publication`, `prov_date`,
+    `jobs_as_of`). Agencies: most people first, then most budgeted positions."""
+    code = _title_code(id)
+    try:
+        summary = (await select('SELECT * FROM title_summary WHERE title_code = $1', (code,)))['rows']
+        agencies = (await select(
+            'SELECT title_code, org_id, agency, people, positions, positions_min, positions_mean, positions_max, '
+            'provisionals, open_postings FROM title_agency WHERE title_code = $1 '
+            'ORDER BY people DESC NULLS LAST, positions DESC NULLS LAST, agency', (code,)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'available': False, 'title_code': code}
+    # The spec and its lines of promotion (build_title_specs): absent until it has run.
+    from modules import titleanalysis as ta
+    spec = promotes_to = promotes_from = None
+    try:
+        sp = (await select(ta.SPEC_SQL, (code,)))['rows']
+        spec = sp[0] if sp else None
+        promotes_to = (await select(ta.PROMOTES_TO_SQL, (code,)))['rows']
+        promotes_from = (await select(ta.PROMOTES_FROM_SQL, (code,)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        pass
+    # One row per active list (build_title_rollups' title_list), newest first: the
+    # Overview's Getting in timeline. None until the first build that writes it.
+    lists = None
+    try:
+        # SELECT *: the table gains columns with a build (certs, last_certified, reached on
+        # 2026-10-27), so an api deployed before the rebuild reads whatever the table has.
+        lists = [{k: v for k, v in r.items() if k not in ('title_code', 'built_at')} for r in (await select(
+            'SELECT * FROM title_list WHERE title_code = $1 ORDER BY established DESC NULLS LAST, exam_no', (code,)))['rows']]
+    except asyncpg.exceptions.UndefinedTableError:
+        pass
+    return {'available': bool(summary), 'title_code': code,
+            'summary': summary[0] if summary else None, 'agencies': agencies,
+            'spec': spec, 'promotes_to': promotes_to, 'promotes_from': promotes_from, 'lists': lists}
+
+# ⚠ Declared BEFORE /get/titles/{id}/{tbl}, which would take "time-to-list" as a table.
+@app.get('/get/titles/{id}/time-to-list', tags=['Titles'])
+async def get_title_time_to_list(id: str):
+    """This title's exam windows and the days from application close to an
+    established list (build_time_to_list, the site's Time to hire method;
+    test_time_to_list.py). The median is over the windows joined to a list."""
+    code = (id or '').strip().upper().rjust(5, '0')
+    try:
+        rows = (await select(
+            'SELECT exam_key, exam_title, kind, opened, closed, established, days, candidates, list_source, built_at '
+            'FROM exam_time_to_list WHERE title_code = $1 ORDER BY closed DESC, exam_key', (code,)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'available': False}
+    # ⚠ A window whose applications have not closed cannot have a list yet: it is
+    # `open`, out of the denominator, never "no list found" (Correction Officer showed
+    # 4 of its 13 windows that way on 2026-10-20, closing up to 2027-04-27).
+    today = _ny_today().isoformat()
+    for r in rows:
+        r['open'] = str(r['closed'])[:10] >= today
+    days = sorted(r['days'] for r in rows if r['days'] is not None)
+    n = len(days)
+    median = (days[n // 2] if n % 2 else (days[n // 2 - 1] + days[n // 2]) / 2) if n else None
+    return {'available': True, 'title_code': code, 'windows': rows, 'joined': n, 'median_days': median,
+            'closed_windows': sum(1 for r in rows if not r['open']),
+            'open_windows': sum(1 for r in rows if r['open']),
+            'built_at': rows[0]['built_at'] if rows else None}
+
+
+# One page of a title tab's table, the org tabs' contract (_ORG_SECTION_PAGE): `offset`
+# pages through every row; the reply carries `total`, `limit`, `offset` and `order`.
+_TITLE_TAB_PAGE = 10000
+# Text columns read as numbers only where they ARE numbers ("30853.000", "76.00"), so a
+# stray value sorts last instead of failing the cast for the whole page.
+_NUM = "CASE WHEN trim({0}::text) ~ '^[0-9]+([.][0-9]+)?$' THEN trim({0}::text)::numeric END"
+_TITLE_TAB_ORDER_LABEL = {
+    'civillist': 'calendar year, newest first',
+    'civillistactive': 'score, highest first',
+    # One row per open posting (modules/jobpostings).
+    'nycjobs': 'agency, then newest posted first',
+}
+
+# ⚠ Declared BEFORE /get/titles/{id}/{tbl}, which would take these as tables. Both read
+# with the rollup's own rules (build_title_rollups: _int, _rate, SALARIED_MIN, the newest
+# period), so a tab's figures are the Overview's (the title page redesign, 2026-10-26).
+@app.get('/get/titles/{id}/positions-history', tags=['Titles'])
+async def get_title_positions_history(id: str):
+    """The Positions tab's charts and table: budgeted positions and their positions-weighted
+    mean in every Position Schedule publication, and the newest publication's positions by
+    agency and unit of appropriation. Budgeted pay of full-time positions, not pay received."""
+    from build_title_rollups import _int, PS_PUB_SQL
+    code = _title_code(id)
+    pos, mean = _int('"POSITIONS"'), _int('"MEAN SALARY"')
+    pmin, pmax = _int('"MINMUM SALARY"'), _int('"MAXMUM SALARY"')
+    try:
+        pubs = (await select(
+            f'SELECT "PUBLICATION DATE" AS publication, sum({pos})::int AS positions, '
+            f'round(sum({pos} * {mean}) / nullif(sum({pos}), 0))::int AS mean '
+            'FROM positionschedule WHERE "TITLE CODE" = $1 GROUP BY 1 ORDER BY 1', (code,)))['rows']
+        newest = (await select(PS_PUB_SQL))['rows'][0]['max']
+        rows = (await select(
+            f'SELECT trim("AGENCY NAME") AS agency, trim("UA CODE") AS ua_code, trim("UA NAME") AS ua_name, '
+            f'sum({pos})::int AS positions, min({pmin}) AS min, '
+            f'round(sum({pos} * {mean}) / nullif(sum({pos}), 0))::int AS mean, '
+            f'max({pmax}) AS max '
+            'FROM positionschedule WHERE "TITLE CODE" = $1 AND "PUBLICATION DATE" = $2 '
+            'GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2', (code, newest)))['rows']
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'available': False, 'title_code': code}
+    if rows:
+        # The agency's own page, through the one owner of agency identity (as the tab's table).
+        from modules import agencyalias
+        log = logging.getLogger("routers.titles")
+        omap = await agencyalias.resolve_many(PostgresModelAsync, [r['agency'] for r in rows], log)
+        names = await agencyalias.org_names(PostgresModelAsync, omap.values(), log)
+        for r in rows:
+            oid = omap.get((r['agency'] or '').strip())
+            r['org_id'], r['org_name'] = oid, (names.get(oid) if oid is not None else None)
+    return {'available': True, 'title_code': code, 'publications': pubs,
+            'newest': {'publication': newest, 'rows': rows}}
+
+
+# ⚠⚠ THE NEWEST CIVIL LIST YEAR, REMEMBERED (performance, 2026-10-31). CL_YEAR_SQL scans all
+# 3.5M civillist rows through a regex: 0.73s and three Postgres processes (a parallel scan)
+# on every call, and the Employees tab asked it on every load: 5,599 loads on 2026-10-30,
+# every one 0.68-0.76s at the origin. The year changes when the Civil List does (yearly), so
+# it is kept an hour, single-flight (a cold burst runs the scan once). test_title_pay_spread_year.py.
+import asyncio  # noqa: E402
+
+_CL_YEAR = {"year": None, "at": 0.0}
+_CL_YEAR_TTL = 3600
+_CL_YEAR_LOCK = asyncio.Lock()
+
+
+async def _civillist_year():
+    import time
+    from build_title_rollups import CL_YEAR_SQL
+    if _CL_YEAR["year"] is not None and time.time() - _CL_YEAR["at"] < _CL_YEAR_TTL:
+        return _CL_YEAR["year"]
+    async with _CL_YEAR_LOCK:
+        # Again under the lock: a caller that waited finds the year the first one read.
+        if _CL_YEAR["year"] is not None and time.time() - _CL_YEAR["at"] < _CL_YEAR_TTL:
+            return _CL_YEAR["year"]
+        year = (await select(CL_YEAR_SQL))['rows'][0]['max']
+        if year is not None:
+            _CL_YEAR.update(year=year, at=time.time())
+        return year
+
+
+@app.get('/get/titles/{id}/pay-spread', tags=['Titles'])
+async def get_title_pay_spread(id: str, org: Optional[int] = Query(None, ge=1)):
+    """The Employees tab's pay spread: the newest Civil List year's salary rates for the
+    title, YEARLY rates (>= SALARIED_MIN, the rollup's `salaried`) in twelve bands, and the
+    hourly or daily ones apart, never on the same axis. People's rates, not budgeted pay.
+
+    `org=` (a wegov org id): the same for the title AT that agency (Where I work, WHERE-I-WORK-
+    PLAN §3.1), under the minimum cell rule in modules/payspread: fewer than 10 salaried people
+    returns no figures, and bands are merged so none holds 1-4 people."""
+    from build_title_rollups import _rate, SALARIED_MIN
+    from modules import payspread
+    code = _title_code(id)
+    rate = _rate('"SALARY RATE"')
+    try:
+        year = await _civillist_year()
+        if org is None:
+            cl_rows = (await select(
+                f'SELECT {rate} AS r FROM civillist '
+                'WHERE "TITLE CODE" = $1 AND "CALENDAR YEAR" = $2', (code, year)))['rows']
+        else:
+            cl_rows = await _civillist_rows_at_org(code, year, org, rate)
+        rates = [float(r['r']) for r in cl_rows if r['r'] is not None]
+    except asyncpg.exceptions.UndefinedTableError:
+        return {'available': False, 'title_code': code, **({'org_id': org} if org is not None else {})}
+    yearly = sorted(r for r in rates if r >= SALARIED_MIN)
+    other = sorted(r for r in rates if 0 < r < SALARIED_MIN)
+    if org is not None:
+        return {'title_code': code, 'org_id': org, 'year': year,
+                **payspread.at_agency(yearly, other, len(rates))}
+
+    out = {'available': True, 'title_code': code, 'year': year, 'people': len(rates),
+           'yearly': payspread.summary(yearly), 'other': payspread.summary(other),
+           'bands': payspread.bands(yearly)}
+    if yearly:
+        out['yearly']['at_max'] = len([r for r in yearly if r == yearly[-1]])
+    return out
+
+
+async def _civillist_rows_at_org(code, year, org, rate):
+    """The title's Civil List rows for the year at ONE agency, by identity: a row's own
+    `wegov-org-id` when it has one (the rollup's `title_agency` key, so the count is the title
+    page's agency row), else its AGENCY NAME through modules/agencyalias (the one owner of agency
+    identity), never the published string compared here."""
+    cl_rows = (await select(
+        f'SELECT {rate} AS r, nullif(trim("wegov-org-id"), \'\') AS org_id, trim("AGENCY NAME") AS agency '
+        'FROM civillist WHERE "TITLE CODE" = $1 AND "CALENDAR YEAR" = $2 '
+        'AND (nullif(trim("wegov-org-id"), \'\') = $3 OR nullif(trim("wegov-org-id"), \'\') IS NULL)',
+        (code, year, str(org))))['rows']
+    unnamed = {r['agency'] for r in cl_rows if r['org_id'] is None and r['agency']}
+    idents = {}
+    if unnamed:
+        from modules import agencyalias
+        idents = await agencyalias.identities(PostgresModelAsync, unnamed, logging.getLogger("routers.titles"))
+    return [r for r in cl_rows if (str(r['org_id']) == str(org) if r['org_id'] is not None
+                                else (idents.get(r['agency']) or {}).get('org_id') == org)]
+
 
 @app.get('/get/titles/{id}/{tbl}', tags=['Titles'])
-async def get_subdataset_related_to_civil_title(id: str, tbl: str):
+async def get_subdataset_related_to_civil_title(id: str, tbl: str, offset: int = Query(0, ge=0, le=10_000_000)):
     # Map table names to their title ID column
     col_map = {
         'positionschedule': 'TITLE CODE',
         'civillist': 'TITLE CODE',
         'nycjobs': 'wegov-service-title-id',
-        'civillistactive': 'wegov-service-title-id',
+        # ⚠ The list's OWN title code, never `wegov-service-title-id` (2026-11-30): the City's
+        # titles dataset omits Transit codes, so 94,122 names on 70 Transit titles (Conductor
+        # 40,081, Train Operator, Bus Operator…) had no id and the Candidates tab showed nobody
+        # under an Overview of thousands. The rollup counts by this column
+        # (build_title_rollups), and where both exist they are equal on every row.
+        'civillistactive': 'List Title Code',
+        # DCAS's provisionals report, derived by build_provisionals (padded codes).
+        'provisionals_by_title': 'title_code',
     }
     # ⚠⚠ `tbl` is interpolated as the FROM relation, so it must be one of these.
     # Unguarded, `tbl=users WHERE $1<>'' --` read the api's credential table
@@ -1327,7 +2498,10 @@ async def get_subdataset_related_to_civil_title(id: str, tbl: str):
         'positionschedule': '"AGENCY NAME"',
         'nycjobs': '"wegov-org-id"',
         'civillist': '"wegov-org-id"',
-        'civillistactive': '1',
+        # The tab opens on score, highest first (TitlesDatasets 'candidates'), so page 1 is
+        # the top of the list, never an arbitrary 10,000 of its names.
+        'civillistactive': _NUM.format('"Adj. FA"') + ' DESC NULLS LAST, ' + _NUM.format('"List No"') + ' NULLS LAST',
+        'provisionals_by_title': 'report_date DESC, total DESC',
     }
     order_col = order_map.get(tbl, '1')
     # Cap rows. A few title codes map to hundreds of thousands of civillist rows
@@ -1337,17 +2511,88 @@ async def get_subdataset_related_to_civil_title(id: str, tbl: str):
     # also swamps the client-side DataTable. Cap to a browsable window; the title
     # charts use the separate aggregated /stats-* endpoints, so totals are
     # unaffected by this cap.
-    _ROW_CAP = 10000
-    if tbl == 'civillist':
-        return await select(
-            'SELECT * FROM civillist WHERE "TITLE CODE"=$1 ORDER BY "wegov-org-id" LIMIT {}'.format(_ROW_CAP),
+    # ⚠⚠ AND THE CAP WAS SILENT until 2026-10-26: Sanitation Worker's Candidates tab
+    # showed 10,000 of its list's 31,309 names as if they were all of them. Now it is a
+    # PAGE, with `total` (counted only when the page is full or not the first) so the
+    # tab says "showing X-Y of M" and links the rest (test_title_tabs_are_paged.py).
+    _ROW_CAP = _TITLE_TAB_PAGE
+    offset = int(offset)
+    # The three tables keyed on the City's title code store it padded; the two keyed
+    # on `wegov-service-title-id` take the id as given.
+    if col in ('TITLE CODE', 'title_code', 'List Title Code'):
+        id = _title_code(id)
+    if tbl == 'nycjobs':
+        # ⚠ One row per open POSTING, never per listing (modules/jobpostings, the titles review
+        # 2026-11-18): the tab read "of 242 entries" (every listing: each job twice, expired
+        # included) under a badge of 119 open jobs. Its total is now the badge's, keyed the
+        # same way (test_title_jobs_tab.py; site_consistency checks it weekly).
+        from modules import jobpostings
+        rows_sql, count_sql = jobpostings.title_tab_sql(_ROW_CAP, offset)
+        id = _title_code(id)
+        res = await select(rows_sql, (id,))
+    elif tbl == 'civillist':
+        res = await select(
+            # ⚠⚠ NEWEST CALENDAR YEAR FIRST, so the cap drops the OLDEST years. Ordered
+            # by org alone, the cap kept whichever orgs sorted first across every year:
+            # of the 65 titles over 10,000 rows, the tab showed 16,164 of their 184,283
+            # people in 2025, and 35 titles showed nobody in 2025 (70210 showed only
+            # 2014). Newest-first shows 169,583; only 70210 and one other exceed the cap
+            # within one year (measured on prod 2026-10-21; test_title_page.py).
+            # ctid breaks ties, so the capped set is the same every call. 70210: 440 ms
+            # with idx_civillist_title_org (data_scheduler.TABLE_INDEXES).
+            'SELECT * FROM civillist WHERE "TITLE CODE"=$1 '
+            'ORDER BY "CALENDAR YEAR" DESC, "wegov-org-id", ctid LIMIT {} OFFSET {}'.format(_ROW_CAP, offset),
             (id,))
-    return await select('SELECT * FROM {} WHERE "{}"=$1 ORDER BY {} LIMIT {}'.format(tbl, col, order_col, _ROW_CAP), (id,))
+    else:
+        res = await select('SELECT * FROM {} WHERE "{}"=$1 ORDER BY {}, ctid LIMIT {} OFFSET {}'.format(
+            tbl, col, order_col, _ROW_CAP, offset), (id,))
+    n = len((res or {}).get('rows') or [])
+    total = (await select(count_sql if tbl == 'nycjobs' else
+                          'SELECT count(*) AS n FROM {} WHERE "{}"=$1'.format(tbl, col), (id,))
+             )['rows'][0]['n'] if (n >= _ROW_CAP or offset) else n
+    if tbl == 'positionschedule' and (res or {}).get('rows'):
+        # ⚠ The Position Schedule has no `wegov-org-*` columns, and the tab read them,
+        # so every agency cell rendered "undefined". Its agency NAME resolves through
+        # the one owner of agency identity (modules/agencyalias: exact name first,
+        # then the curated seed); a name that resolves to nothing stays plain text.
+        from modules import agencyalias
+        log = logging.getLogger("routers.titles")  # main.py has no `logger` of its own
+        rows_ = (res or {}).get('rows') or []
+        omap = await agencyalias.resolve_many(PostgresModelAsync, [r.get('AGENCY NAME') for r in rows_], log)
+        names = await agencyalias.org_names(PostgresModelAsync, omap.values(), log)
+        for r in rows_:
+            oid = omap.get((r.get('AGENCY NAME') or '').strip())
+            r['org_id'] = oid
+            r['org_name'] = names.get(oid) if oid is not None else None
+    res.update({'total': int(total), 'limit': _ROW_CAP, 'offset': offset,
+                'order': _TITLE_TAB_ORDER_LABEL.get(tbl, 'source order')})
+    return res
 
 
 # ================ Jobs =======================
 
 _jobs_cache = {"data": None, "ts": 0}
+
+_jobs_open_cache = {"data": None, "ts": 0.0}
+
+
+@app.get('/get/jobs/open', tags=['Jobs'], summary="Every open NYC job posting, one row each")
+async def get_open_nyc_jobs():
+    """Every OPEN posting (modules/jobpostings: one row per Job ID, open while any listing is),
+    newest posted first, the columns /jobs prints in its own HTML so a crawler that runs no
+    script reads the postings (SEO review, 2026-12-02). `total` counts the same set. 15 min cache."""
+    import time
+    from modules import jobpostings
+    from starlette.responses import JSONResponse
+    now = time.time()
+    if _jobs_open_cache["data"] is None or now - _jobs_open_cache["ts"] >= 900:
+        rows_sql, count_sql = jobpostings.open_list_sql(5000)
+        rows = (await select(rows_sql, []))["rows"]
+        total = (await select(count_sql, []))["rows"][0]["n"]
+        _jobs_open_cache["data"] = {"rows": rows, "total": total}
+        _jobs_open_cache["ts"] = now
+    return JSONResponse(content=_jobs_open_cache["data"], headers={"Cache-Control": "public, max-age=300"})
+
 
 @app.get('/get/jobs/all', tags=['Jobs'], summary="Get all current NYC job postings")
 async def get_all_nyc_jobs():
@@ -1411,49 +2656,19 @@ async def get_all_nyc_jobs():
 @app.get('/get/orgs/bycd/{cd}', tags=['Organizations'])
 async def get_organization_profile_associated_to_community_district(cd: str):
     #return await select('SELECT "id", "url" FROM wegov_orgs WHERE "communityDistrictId" LIKE $1', (cd,))
-    return await select('SELECT * FROM wegov_orgs WHERE "communityDistrictId" = $1' + await _orgs_live(), ('["{}"]'.format(cd),))
+    return _org_payload(await select('SELECT * FROM wegov_orgs WHERE "communityDistrictId" = $1' + await _orgs_live(), ('["{}"]'.format(cd),)))
 
 @app.get('/get/orgs/bycc/{cc}', tags=['Organizations'])
 async def get_organization_profile_associated_to_city_council_district(cc: str):
     #return await select('SELECT "id", "url" FROM wegov_orgs WHERE "cityCouncilDistrictId" LIKE $1', (cc,))
-    return await select('SELECT * FROM wegov_orgs WHERE "cityCouncilDistrictId" = $1' + await _orgs_live(), ('["{}"]'.format(cc),))
+    return _org_payload(await select('SELECT * FROM wegov_orgs WHERE "cityCouncilDistrictId" = $1' + await _orgs_live(), ('["{}"]'.format(cc),)))
 
-# ---- fire battalions (spatial) --------
-# These MUST be declared before the generic /{type}/{id}/{tbl} route below,
-# otherwise FastAPI matches the wildcard first.
-
-@app.get('/get/districts/fb/{id}/fire_causes', tags=['Districts'])
-async def get_fire_causes_by_battalion(id: str, limit: int=Query(None, ge=1, le=10000), offset: int=Query(0, ge=0)):
-    page_clause = f" LIMIT {int(limit)}" if limit else ""
-    page_clause += f" OFFSET {int(offset)}" if offset else ""
-    return await select(f'SELECT * FROM fire_causes WHERE "battalion_id" = $1{page_clause}', (id,))
-
-@app.get('/get/districts/fb/{id}/fire_inspections', tags=['Districts'])
-async def get_fire_inspections_by_battalion(id: str, limit: int=Query(None, ge=1, le=10000), offset: int=Query(0, ge=0)):
-    page_clause = f" LIMIT {int(limit)}" if limit else ""
-    page_clause += f" OFFSET {int(offset)}" if offset else ""
-    return await select(f'SELECT * FROM fdny_inspections WHERE "battalion_id" = $1{page_clause}', (id,))
-
-@app.get('/get/districts/fb/{id}/fire_violations', tags=['Districts'])
-async def get_fire_violations_by_battalion(id: str, limit: int=Query(None, ge=1, le=10000), offset: int=Query(0, ge=0)):
-    page_clause = f" LIMIT {int(limit)}" if limit else ""
-    page_clause += f" OFFSET {int(offset)}" if offset else ""
-    return await select(f'SELECT * FROM fdny_violations WHERE "battalion_id" = $1{page_clause}', (id,))
-
-@app.get('/get/districts/fb/{id}/fire_dispatch', tags=['Districts'])
-async def get_fire_dispatch_by_battalion(id: str, limit: int=Query(200, ge=1, le=10000), offset: int=Query(0, ge=0)):
-    """Query dispatch records by battalion using array containment.
-
-    Why: battalion_ids is a TEXT[] array because one Police Precinct can
-    overlap with multiple Fire Battalions (many-to-many crosswalk).
-    Default limit=200 to prevent full-table scans (~35s) on this 600k+ row table.
-    """
-    page_clause = f" LIMIT {int(limit)}"
-    page_clause += f" OFFSET {int(offset)}" if offset else ""
-    try:
-        return await select(f'SELECT * FROM fire_incident_dispatch WHERE $1 = ANY("battalion_ids"){page_clause}', (id,))
-    except Exception:
-        return {"rows": [], "note": "fire_incident_dispatch not yet ingested"}
+# ---- fire battalions: RETIRED 2026-10-01 --------
+# The four /get/districts/fb/{id}/fire_* routes read fire_causes, fdny_inspections,
+# fdny_violations and fire_incident_dispatch, none of which exists on prod (never
+# ingested), so they could only 500 or return empty. They now fall through to the
+# generic /{type}/{id}/{tbl} route, which 404s an unknown table —
+# test_retired_fire_hooks.py.
 
 
 @app.get('/get/districts/{type}/{id}/capitalprojects', tags=['Districts'])
@@ -1475,12 +2690,14 @@ DISTRICT_COLUMNS = {
     "cd": {
         "councilstatcases": ["Community Board", "COMMUNITY_BOARD"],
         "nyccouncildiscretionaryfunding": ["Community Board"],
+        "council_discretionary_public": ["Community Board"],
         "budgetrequestsregister": ["Community Board"],
         "facilitydb": ["cd"],
     },
     "cc": {
         "councilstatcases": ["Council District", "COUNCIL_DIST"],
         "nyccouncildiscretionaryfunding": ["Council District"],
+        "council_discretionary_public": ["Council District"],
         "budgetrequestsregister": ["Council District"],
         "facilitydb": ["council"],
     },
@@ -1489,6 +2706,8 @@ DISTRICT_COLUMNS = {
         # ⚠ Declared here rather than left to the view's `f=` fallback, which is
         # a CLIENT-supplied column name; the map is consulted first.
         "graduationoutcomes": ["Geographic Subdivision"],
+        # The school register's GEOGRAPHIC district, text '1'..'32' (modules/schoolregister).
+        "school_register": ["geo_district"],
     },
     "nta": {
         # nyccouncildiscretionaryfunding intentionally absent: its NTA column is
@@ -1584,7 +2803,7 @@ _DISTRICT_FIXED_FILTERS = {
 _DISTRICT_TABLES = frozenset({
     'budgetrequestsregister', 'capital_projects', 'councilstatcases', 'demographics',
     'facilitydb', 'graduationoutcomes', 'nyccouncildiscretionaryfunding',
-    'scacapitalprojectschedules', 'scademostats', 'schoollocations',
+    'scacapitalprojectschedules', 'scademostats', 'school_register',
 }) | frozenset(t for m in DISTRICT_COLUMNS.values() for t in m)
 
 
@@ -1627,6 +2846,17 @@ async def get_subdataset_by_administrative_district(type: str, tbl: str, id: str
         page_clause = f" LIMIT {int(limit)}"
     if offset:
         page_clause += f" OFFSET {int(offset)}"
+    # A page needs a total order, so `ctid` (unique per physical row) breaks ties.
+    # A deduplicated source is a `SELECT DISTINCT *` subquery, which has no ctid.
+    if page_clause and not sourcedupes.is_duplicated(tbl):
+        order_clause = (order_clause + ", ctid") if order_clause else " ORDER BY ctid"
+
+    # ⚠ A community district is a borough digit and two digits. `int(id[1:])` below was a 500 on
+    # anything else ("1ab", "1²"), and an unknown borough digit matched every borough (review
+    # 2026-11-14 L14): such an id is no district, a 404.
+    if (type == "cd" and len(id) == 3 and tbl in (_CD_BOROUGH_FORMAT_TABLES | _CD_BOARD_ONLY_TABLES)
+            and not re.fullmatch(r"[1-5][0-9]{2}", id)):
+        raise HTTPException(status_code=404, detail="Unknown district")
 
     # Handle cd value format differences
     if type == "cd" and len(id) == 3 and tbl in _CD_BOROUGH_FORMAT_TABLES:
@@ -1656,7 +2886,7 @@ async def get_subdataset_by_administrative_district(type: str, tbl: str, id: str
         # Try all zero-padded variants: NYCC001, NYCC01, NYCC1
         padded3 = id.zfill(3)   # "001"
         padded2 = id.zfill(2)   # "01"
-        raw = str(int(id)) if id.isdigit() else id  # "1"
+        raw = str(int(id)) if re.fullmatch(r"[0-9]+", id) else id  # "1" (isdigit() passes "²", which int() rejects: L14)
         return await _district_select(
             'SELECT * FROM {} WHERE "{}" IN ($1, $2, $3){}{}'.format(sourcedupes.relation(tbl), col, order_clause, page_clause),
             (f"NYCC{padded3}", f"NYCC{padded2}", f"NYCC{raw}"))
@@ -1682,11 +2912,11 @@ async def get_subdataset_by_administrative_district(type: str, tbl: str, id: str
 
 @app.get('/get/notices/frontnews', tags=['Notices'])
 async def get_all_future_news():
-    return await select("SELECT \"StartDate\", \"EndDate\", \"SectionName\", \"ShortTitle\", \"RequestID\" , \"TypeOfNoticeDescription\", \"wegov-org-name\", \"wegov-org-id\" FROM crol WHERE \"EventDate\" = '' AND start_date_parsed::date >= current_date - INTERVAL '7 days' order by start_date_parsed DESC LIMIT 9", [])
+    return await select("SELECT \"StartDate\", \"EndDate\", \"SectionName\", \"ShortTitle\", \"RequestID\" , \"TypeOfNoticeDescription\", \"wegov-org-name\", \"wegov-org-id\" FROM crol WHERE \"EventDate\" = '' AND start_date_parsed::date >= current_date - INTERVAL '7 days' order by start_date_parsed DESC, ctid LIMIT 9", [])
 
 @app.get('/get/notices/frontevents', tags=['Notices'])
 async def get_all_future_events():
-    return await select("""SELECT "StartDate", "EndDate", "SectionName", "ShortTitle", "RequestID", "EventDate", "TypeOfNoticeDescription", "wegov-org-name", "wegov-org-id" FROM crol WHERE event_date_parsed IS NOT NULL AND event_date_parsed >= current_date ORDER BY event_date_parsed LIMIT 9""", [])
+    return await select("""SELECT "StartDate", "EndDate", "SectionName", "ShortTitle", "RequestID", "EventDate", "TypeOfNoticeDescription", "wegov-org-name", "wegov-org-id" FROM crol WHERE event_date_parsed IS NOT NULL AND event_date_parsed >= current_date ORDER BY event_date_parsed, ctid LIMIT 9""", [])
 
 @app.get('/get/notices/last30daysstats', tags=['Notices'])
 async def get_last30days_stats():
@@ -1702,51 +2932,67 @@ async def get_list_of_notices_year():
     return await select('SELECT DISTINCT(SUBSTRING(\"StartDate\" from 7 for 4)) yy FROM crol ORDER BY yy DESC', [])
             
 
+# ⚠ A YEAR OF NOTICES IS BOUNDED, NOT PAGED. The notices section pages
+# (noticessection.blade.php) load one publication year into a client-side
+# DataTable — about 44,000 rows for the whole City Record — so paging these
+# routes would break the page. Until 2026-11 they had no LIMIT at all: the
+# ceiling below sits more than twice above a full year, so no page loses a row
+# today, and a growing or malformed table cannot materialize without bound. The
+# order is newest first and ends in ctid, so if the ceiling is ever reached the
+# OLDEST rows are the ones left out, deterministically
+# (test_pg_and_socrata_results_are_deterministic.py). Guarded by
+# test_listing_limits_clamped.py.
+_YEAR_NOTICES_CAP = 100_000
+_YEAR_NOTICES_TAIL = ' ORDER BY start_date_parsed DESC NULLS LAST, ctid LIMIT {}'.format(_YEAR_NOTICES_CAP)
+_YEAR_NOTICES_TAIL_C = ' ORDER BY c.start_date_parsed DESC NULLS LAST, c.ctid LIMIT {}'.format(_YEAR_NOTICES_CAP)
+_YEAR_EVENTS_TAIL = ' ORDER BY event_date_parsed DESC NULLS LAST, ctid LIMIT {}'.format(_YEAR_NOTICES_CAP)
+
+
 @app.get('/get/notices/all/{year}', tags=['Notices'])
 async def get_all_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "EventDate" = \'\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "EventDate" = \'\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/changeofpersonnel/{year}', tags=['Notices'])
 async def get_change_of_personnel_notices_by_year(year: int):
-    return await select('SELECT "AdditionalDescription1", "StartDate", "wegov-org-id", "wegov-org-name" FROM crol WHERE "SectionName" = \'Changes in Personnel\' AND NOT "AdditionalDescription1" = \'\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT "AdditionalDescription1", "StartDate", "wegov-org-id", "wegov-org-name" FROM crol WHERE "SectionName" = \'Changes in Personnel\' AND NOT "AdditionalDescription1" = \'\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/publichearings/{year}', tags=['Notices'])
 async def get_public_hearings_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Public Hearings and Meetings\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Public Hearings and Meetings\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
 
 @app.get('/get/notices/meetings/{year}', tags=['Notices'])
 async def get_meetings_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Public Hearings and Meetings\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Public Hearings and Meetings\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/contractawards/{year}', tags=['Notices'])
 async def get_contract_awards_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Contract Award Hearings\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Contract Award Hearings\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/specialmaterials/{year}', tags=['Notices'])
 async def get_special_materials_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Special Materials\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Special Materials\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/agencyrules/{year}', tags=['Notices'])
 async def get_agency_rules_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Agency Rules\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Agency Rules\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/propertydisposition/{year}', tags=['Notices'])
 async def get_property_disposition_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Property Disposition\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Property Disposition\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/courtnotices/{year}', tags=['Notices'])
 async def get_court_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE "SectionName" = \'Court Notices\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE "SectionName" = \'Court Notices\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL, [])
             
 @app.get('/get/notices/procurement/{year}', tags=['Notices'])
 async def get_procurement_notices_by_year(year: int):
     # resolved_ctr_id / resolved_epin: forward links from procurement notices to the
     # awarded contract (PIN = contracts.epin, exact) or the solicitation (PIN[:10] = EPIN).
-    return await select('SELECT "RequestID", "StartDate", "wegov-org-name", "wegov-org-id", "TypeOfNoticeDescription", "CategoryDescription", "ShortTitle", "SelectionMethodDescription", "AdditionalDescription1", "SpecialCaseReasonDescription", "PIN", "DueDate", "EndDate", "AddressToRequest", "ContactName", "ContactPhone", "Email", "ContractAmount", "ContactFax", "OtherInfo1", "VendorName", "VendorAddress", "Printout1", "DocumentLinks", "EventBuildingName", "EventStreetAddress1", ct.ctr_id AS resolved_ctr_id, s."EPIN" AS resolved_epin FROM crol c LEFT JOIN LATERAL (SELECT ctr_id FROM contracts WHERE epin = trim(c."PIN") LIMIT 1) ct ON true LEFT JOIN LATERAL (SELECT "EPIN" FROM solicitations WHERE "EPIN" = left(trim(c."PIN"),10) LIMIT 1) s ON true WHERE "SectionName" = \'Procurement\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT "RequestID", "StartDate", "wegov-org-name", "wegov-org-id", "TypeOfNoticeDescription", "CategoryDescription", "ShortTitle", "SelectionMethodDescription", "AdditionalDescription1", "SpecialCaseReasonDescription", "PIN", "DueDate", "EndDate", "AddressToRequest", "ContactName", "ContactPhone", "Email", "ContractAmount", "ContactFax", "OtherInfo1", "VendorName", "VendorAddress", "Printout1", "DocumentLinks", "EventBuildingName", "EventStreetAddress1", ct.ctr_id AS resolved_ctr_id, s."EPIN" AS resolved_epin FROM crol c LEFT JOIN LATERAL (SELECT ctr_id FROM contracts WHERE epin = trim(c."PIN") LIMIT 1) ct ON true LEFT JOIN LATERAL (SELECT "EPIN" FROM solicitations WHERE "EPIN" = left(trim(c."PIN"),10) LIMIT 1) s ON true WHERE "SectionName" = \'Procurement\' AND SUBSTRING("StartDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_NOTICES_TAIL_C, [])
             
 @app.get('/get/notices/events/{year}', tags=['Notices'])
 async def get_event_notices_by_year(year: int):
-    return await select('SELECT * FROM crol WHERE NOT "EventDate" = \'\' AND SUBSTRING("EventDate" from 7 for 4) = \'{}\''.format(year), [])
+    return await select('SELECT * FROM crol WHERE NOT "EventDate" = \'\' AND SUBSTRING("EventDate" from 7 for 4) = \'{}\''.format(year) + _YEAR_EVENTS_TAIL, [])
 
 @app.get('/get/notices/icalevents', tags=['Notices'])
 async def get_events_ical_feed():
@@ -1772,37 +3018,42 @@ async def get_crol_last_updated():
 
 
 # ---- stats --------
-            
+
+# ⚠ `days` is formatted into INTERVAL 'N days': past ~2.4M days NOW() - N
+# overflows the timestamp range and past 2^31 the interval itself does — both a
+# Postgres error, i.e. a 500. The frontend asks for 1, 7 and 30.
+NoticeDays = Annotated[int, Path(ge=0, le=36500)]
+
 @app.get('/get/notices/stats/publichearings/{days}', tags=['Notices'])
-async def get_public_hearings_notices_number_in_last_n_days(days: int):
+async def get_public_hearings_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Public Hearings and Meetings\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/contractawards/{days}', tags=['Notices'])
-async def get_contract_awards_notices_number_in_last_n_days(days: int):
+async def get_contract_awards_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Contract Award Hearings\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/specialmaterials/{days}', tags=['Notices'])
-async def get_special_materials_notices_number_in_last_n_days(days: int):
+async def get_special_materials_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Special Materials\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/agencyrules/{days}', tags=['Notices'])
-async def get_agency_rules_notices_number_in_last_n_days(days: int):
+async def get_agency_rules_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Agency Rules\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/propertydisposition/{days}', tags=['Notices'])
-async def get_property_disposition_notices_number_in_last_n_days(days: int):
+async def get_property_disposition_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Property Disposition\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/courtnotices/{days}', tags=['Notices'])
-async def get_court_notices_number_in_last_n_days(days: int):
+async def get_court_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Court Notices\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/procurement/{days}', tags=['Notices'])
-async def get_procurement_notices_number_in_last_n_days(days: int):
+async def get_procurement_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Procurement\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 @app.get('/get/notices/stats/changeofpersonnel/{days}', tags=['Notices'])
-async def get_change_of_personnel_notices_number_in_last_n_days(days: int):
+async def get_change_of_personnel_notices_number_in_last_n_days(days: NoticeDays):
     return await select('SELECT COUNT(*) RES FROM crol WHERE NOT "StartDate" = \'\' AND "SectionName" = \'Changes in Personnel\' AND NOT "AdditionalDescription1" = \'\' AND DATE("StartDate") >= DATE(NOW() - INTERVAL \'{} days\')'.format(days), [])
 
 
@@ -1815,7 +3066,7 @@ async def get_all_auctions():
 
 @app.get('/get/frontauctions', tags=['Auctions'])
 async def get_future_auctions():
-    return await select('SELECT * FROM auctions WHERE date("Auction Ends") > date(now()) ORDER BY "Auction Ends" LIMIT 3', [])
+    return await select('SELECT * FROM auctions WHERE date("Auction Ends") > date(now()) ORDER BY "Auction Ends", ctid LIMIT 3', [])
 
 
 
@@ -1863,10 +3114,9 @@ def _api_key_ok(header_key: str, query_key: str) -> bool:
     return apikey.ok(header_key, query_key, Config.fastapi.get('key', '') or '')
 
 
-@app.post('/upload', tags=['Datasets'], summary="Upload CSV dataset",
-        responses={200: {'description': 'Success', 'content': {'application/json': {'example': {'result': 'OK'}}}},
-                   503: {'description': 'Failed', 'content': {'application/json': {'example': {'result': 'Fail'}}}}}
-         )
+@app.post('/upload', tags=['Datasets'], summary="RETIRED (410): use /import-csv",
+          responses={410: {'description': 'Retired', 'content': {'application/json': {'example': {
+              'result': 'Gone', 'use': 'POST /import-csv'}}}}})
 async def upload_csv_dataset(
     url: str = '',
     idxs: str = '',
@@ -1875,62 +3125,37 @@ async def upload_csv_dataset(
     request: Request = None,
     user=Security(manager, scopes=['write'], use_cache=False)
 ):
+    """RETIRED 2026-09-25: answers 410. Use `POST /import-csv`.
+
+    ⚠ WHY RETIRED, and why 410 rather than deleted. It was a second, older CSV
+    importer beside /import-csv: it downloaded any URL a key-holder named and
+    ran DDL through the sync driver, which accepts stacked statements. Measured
+    before retiring: no caller in this repo (Laravel's `uploadS3` helper had
+    none), none in /opt/normalizer (the scheduler goes normalizer ->
+    /import-csv), none in cron, and no `POST /upload` in the nginx log
+    (2026-09-21 on). The only remaining copy is the legacy PHP normalizer in
+    `Databook Pipeline`, which runs nowhere. A 410 that logs at ERROR makes a
+    caller those windows missed fail LOUDLY, with the replacement named, and
+    raise a Sentry event — a deleted route would 405/404 into silence.
+
+    ⚠ Still authenticated first: an anonymous request gets the old 401 and logs
+    nothing, so the ERROR cannot be used to spam Sentry. Measured locally: the
+    `Security(manager, scopes=['write'])` dependency answers 401 before this body
+    runs unless a write-scoped BEARER token is sent — an X-API-Key alone never
+    reached /upload — so the only callers the 410 can meet are the ones that
+    could have used it.
     """
-    Upload CSV dataset basically hosted at AWS S3:
-
-    - **url**: CSV file url
-    - **idxs**: comma separated fields list for adding database indexes
-    - **X-API-Key**: header carrying the API key for machine-to-machine auth
-    - **api_key**: DEPRECATED query-parameter form — it lands in the access log
-      in plaintext. Send the `X-API-Key` header instead.
-    """
-    # Allow API key auth for internal automation
-    if not _api_key_ok(x_api_key, api_key):
-        if not user:
-            return JSONResponse(
-                status_code=401,
-                content={'error': 'Invalid credentials - provide X-API-Key or Bearer token'}
-            )
-    if not url:
-        return {'error': 'malformed request'}
-    
-    tbl = CsvDataset.url2fn(url)
-    if not _import_table_ok(tbl):
-        return JSONResponse(status_code=400, content={'result': 'Fail', 'error': 'invalid table name'})
-
-    # Route CROL to async import (too large for sync driver)
-    if tbl == 'crol':
-        return await import_crol_async(url)
-    
-    ds = CsvDataset()
-    
-    if not ds.download(url):
-        # Log failed download
-        await log_ingestion(tbl, url, 'fail', error_message='Download failed')
-        return {'result': 'fail'}
-    
-    extraidxs = {
-        'crol': '',
-        'wegov_orgs': 'type,communityDistrictId,cityCouncilDistrictId',
-        '': '',
-
-    }.get(tbl, '')
-    req = ds.import_csv(tbl, tbl, ','.join(set([el for el in idxs.split(',') + extraidxs.split(',') if el])))
-    
-    if not req:
-        await log_ingestion(tbl, url, 'fail', error_message='Import failed')
-        return JSONResponse(status_code=503, content={'result': 'Fail'})
-    
-    # Get row count and log success
-    try:
-        row_count_result = await select(f'SELECT COUNT(*) as cnt FROM "{tbl}"')
-        row_count = row_count_result['rows'][0]['cnt'] if row_count_result.get('rows') else None
-    except:
-        row_count = None
-    
-    await log_ingestion(tbl, url, 'success', row_count=row_count)
-    
-    return {'result': 'OK', 'table': tbl, 'rows': row_count}
+    if not _api_key_ok(x_api_key, api_key) and not user:
+        return JSONResponse(
+            status_code=401,
+            content={'error': 'Invalid credentials - provide X-API-Key or Bearer token'}
+        )
+    # ⚠ main.py has no `logger` (see the note in _swap_staging_into_place); a
+    # logger under an applog.APP_LOGGER_ROOTS root, at ERROR, is a Sentry event.
+    logging.getLogger("routers.retired").error("[upload] RETIRED /upload called by an authenticated client (url=%r); "
+                 "it answers 410 — move the caller to POST /import-csv", (url or '')[:200])
+    return JSONResponse(status_code=410, content={
+        'result': 'Gone', 'error': '/upload was retired on 2026-09-25', 'use': 'POST /import-csv'})
 
 
 def _staging_name(table_name: str) -> str:
@@ -2255,6 +3480,45 @@ async def post_log_ingestion(
 # and renames their tables and never ran this. Measured 2026-08-13: 5 of the 19
 # declared search indexes were missing on prod, all 5 on those two tables. The shared
 # module is applied by BOTH paths (here, and data_scheduler's post-ingest hook).
+async def _ensure_declared_indexes(db, table_name: str):
+    """data_scheduler.TABLE_INDEXES' B-trees for a table /import-csv just swapped in (#1142).
+
+    This path restored only the search GIN half (below) and crol's hooks, so a table that
+    arrived here outside the scheduler — the normalizer's own runs — lost its declared
+    indexes until the scheduler next loaded it. Measured 2026-11-22: 3 of 29 missing on
+    prod, among them the org index on the 1.1M-row Expense Budget, seq-scanned 18,411 times.
+    A failure is logged at ERROR by recreate_table_indexes, never fatal to the import."""
+    from data_scheduler import TABLE_INDEXES, recreate_table_indexes
+    if table_name in TABLE_INDEXES:
+        await recreate_table_indexes(db, table_name)
+
+
+class _PgConn:
+    """`conn.execute(sql, *args)` over PostgresModelAsync, for a helper written for a connection
+    (data_scheduler._set_hooks_marker) once the import's own connection is closed."""
+    async def execute(self, sql, *args):
+        return await PostgresModelAsync.execute(sql, tuple(args))
+
+
+async def _record_import_success(table_name: str, total):
+    """The registry after a successful /import-csv, in this order: the success update (which clears
+    last_error), THEN the hooks-owed marker, so the scheduler's next cycle finds it. In the other
+    order the marker was erased in the same request and the hooks never ran (review 12-02)."""
+    await update_registry_status(table_name, 'success', row_count=total)
+    await _mark_hooks_owed(_PgConn(), table_name)
+
+
+async def _mark_hooks_owed(db, table_name: str):
+    """A table the normalizer loads whose post-ingest hooks must run (data_scheduler.
+    IMPORT_CSV_HOOK_TABLES, docs/FOLLOWING-EXPANSION-PLAN.md §3a J1): mark them owed on its registry
+    row, so the scheduler's next cycle runs them (rerun_pending_hooks), off this request. Never run
+    here: the normalizer waits on this response, and the title rollups take minutes."""
+    from data_scheduler import IMPORT_CSV_HOOK_TABLES, HOOKS_PENDING, POST_INGEST_HOOKS, _set_hooks_marker
+    if table_name in IMPORT_CSV_HOOK_TABLES and POST_INGEST_HOOKS.get(table_name):
+        await _set_hooks_marker(db, table_name, f"{HOOKS_PENDING} pending since "
+                                f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} (loaded through /import-csv: run next cycle)")
+
+
 async def _ensure_search_indexes(db, table_name: str):
     """Recreate the global-search GIN indexes for a freshly (re)imported table.
 
@@ -2264,13 +3528,82 @@ async def _ensure_search_indexes(db, table_name: str):
     await searchindexes.ensure(db, table_name, log=logging.warning)
 
 
+# ⚠⚠ /import-csv GUARDS (review 2026-11-14 M3a/M3b, owner rulings). /import-csv REPLACES a whole
+# table, so two refusals come before anything is replaced:
+#  - M3a: a table with no ACTIVE dataset_registry row is refused before any download or DDL.
+#    Measured on prod 2026-11-14: in 60 days only three tables were written without one
+#    (websitedata, mmrspending, streetandhighwayblock), all one-offs, so no nightly import breaks.
+#    To import a new table, register it (or re-activate its row) first.
+#  - M3b: an import whose new row count is below IMPORT_SHRINK_FLOOR of the live table's is
+#    refused before the swap (the live table untouched, the staging table dropped), unless the
+#    caller passes allow_shrink=true, which is logged with both counts.
+#    test_import_csv_guards.py.
+IMPORT_SHRINK_FLOOR = 0.5
+IMPORT_REGISTRY_SQL = ("SELECT bool_or(is_active) AS active FROM dataset_registry "
+                       "WHERE lower(table_name) = $1")
+# The live table's row count as the planner has it: every import ANALYZEs the table it swaps
+# in, so this is the last import's count, read without scanning a 1.8 GB table under the
+# database's 15s statement_timeout. -1 = never analyzed: counted exactly instead.
+IMPORT_LIVE_ROWS_SQL = ("SELECT c.reltuples::bigint AS n FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace "
+                        "WHERE ns.nspname = 'public' AND c.relname = $1 AND c.relkind = 'r'")
+
+
+class _ImportRefused(Exception):
+    """An import refused on purpose (not a failure of the machinery): its own status code."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+async def _import_registry_active(table_name: str):
+    """True when the table has an ACTIVE dataset_registry row, False when it has none or only
+    inactive ones, None when the registry could not be read (refused too: fail closed)."""
+    try:
+        rows = await PostgresModelAsync.select_safe(IMPORT_REGISTRY_SQL, [table_name])
+    except Exception as e:  # noqa: BLE001 - reported as a refusal, never an import
+        logging.error("[import-csv] could not read dataset_registry for %s: %s", table_name, exc_str(e))
+        return None
+    return bool(rows and rows[0].get("active"))
+
+
+async def _live_row_count(db, table_name: str):
+    """The live table's row count, or None when there is no live table."""
+    n = await db.fetchval(IMPORT_LIVE_ROWS_SQL, table_name)
+    if n is None:
+        return None
+    if n < 0:
+        n = await db.fetchval(f'SELECT count(*) FROM "{table_name}"')
+    return int(n)
+
+
+def _shrink_refusal(table_name: str, new_rows: int, live_rows, allow_shrink: bool):
+    """(refusal message or None, override note or None) for an import of `new_rows` over a
+    live table of `live_rows`. Only a live table WITH rows is guarded."""
+    if not live_rows or new_rows >= IMPORT_SHRINK_FLOOR * live_rows:
+        return None, None
+    if allow_shrink:
+        return None, (f'allow_shrink: "{table_name}" replaced with {new_rows} rows where the live table '
+                      f'had {live_rows} (below {int(IMPORT_SHRINK_FLOOR * 100)}%)')
+    return (f'The import has {new_rows} rows, less than half of the {live_rows} in the live "{table_name}" '
+            f'table, so the live table was kept. If the drop is real, import again with allow_shrink=true.'), None
+
+
 @app.post('/import-csv', tags=['Datasets'], summary="Import CSV dataset (streaming)")
 async def import_csv_async(
     url: str,
     table_name: str,
     api_key: str = None,
     x_api_key: str = Header(None, alias="X-API-Key"),
-    request: Request = None
+    request: Request = None,
+    # Provenance (modules/provenance): the CITY file the normalizer read, hashed
+    # as it downloaded it. `url` above is the normalizer's output, not the City's.
+    source_url: str = None,
+    source_sha256: str = None,
+    source_bytes: str = None,
+    source_fetched_at: str = None,
+    # M3b: an import below half the live table's rows is refused unless this says the drop is real.
+    allow_shrink: bool = False,
 ):
     # Allow API key auth for internal automation OR JWT auth.
     # X-API-Key header preferred; the api_key query param is deprecated because
@@ -2288,6 +3621,10 @@ async def import_csv_async(
                 return JSONResponse(status_code=401, content={'result': 'Fail', 'error': 'Invalid credentials'})
         except Exception:
             return JSONResponse(status_code=401, content={'result': 'Fail', 'error': 'Invalid credentials - provide api_key or Bearer token'})
+        # ⚠ An import REPLACES a table, so a login needs the `write` tier (scopes_for), read from
+        # the user ROW, never the token's claims (review 2026-11-14 M3: any login could replace any table).
+        if 'write' not in scopes_for((user or {}).get('scope')):
+            return JSONResponse(status_code=403, content={'result': 'Fail', 'error': 'importing needs the write scope'})
 
     # Normalise to lowercase so the imported table matches the unquoted
     # names the API uses in SELECT queries (Postgres lowercases unquoted
@@ -2295,6 +3632,14 @@ async def import_csv_async(
     table_name = table_name.lower()
     if not _import_table_ok(table_name):
         return JSONResponse(status_code=400, content={'result': 'Fail', 'error': 'invalid table name'})
+    # M3a: no ACTIVE registry row, no import. Before any download or DDL (see the guards above).
+    active = await _import_registry_active(table_name)
+    if not active:
+        err = (f'"{table_name}" has no active dataset registry entry, so it cannot be imported. '
+               'Register the table (or re-activate its entry) first.' if active is False else
+               f'The dataset registry could not be read, so "{table_name}" was not imported. Try again later.')
+        await log_ingestion(table_name, url, 'fail', error_message=err)
+        return JSONResponse(status_code=409 if active is False else 503, content={'result': 'Fail', 'error': err})
     """
     Import a CSV file from S3 into a PostgreSQL table using streaming.
     Downloads to disk first, then batch-inserts via COPY to avoid OOM
@@ -2421,6 +3766,21 @@ async def import_csv_async(
                     """)
 
 
+            # ⚠ A header and no rows is not a dataset: swapping it in would empty the live table and
+            # report success (review 2026-11-14 M3; CLAUDE.md: a job that ingests zero rows fails).
+            # Raised inside the try, so `finally` drops the staging table and the outer handler logs it.
+            if total == 0:
+                raise ValueError(f'the CSV has a header and no rows: refusing to replace "{table_name}" with an empty table')
+
+            # M3b: the shrink guard, BEFORE the swap. Raised inside the try, so `finally` drops
+            # the staging table; the live table is never touched.
+            live_rows = await _live_row_count(db, table_name)
+            refusal, shrink_note = _shrink_refusal(table_name, total, live_rows, allow_shrink)
+            if refusal:
+                raise _ImportRefused(409, refusal)
+            if shrink_note:
+                logging.warning("[import-csv] %s", shrink_note)
+
             await _swap_staging_into_place(db, table_name, staging, total, build_started)
 
             # ⚠ HOOKS AND INDEXES RUN AFTER THE SWAP, on the real table name. If
@@ -2433,6 +3793,10 @@ async def import_csv_async(
             if table_name == 'crol':
                 from data_scheduler import run_post_ingest_hooks
                 await run_post_ingest_hooks('crol', db)
+            else:
+                await _ensure_declared_indexes(db, table_name)
+                # The hooks owed are marked AFTER the registry's success update (_record_import_success):
+                # that update clears last_error, and so erased a marker written here (review 12-02).
 
             # Refresh planner stats so pg_class.reltuples is accurate
             # immediately. The health dashboard reads reltuples (an estimate)
@@ -2450,7 +3814,13 @@ async def import_csv_async(
             await db.execute("""
                 INSERT INTO ingestion_log (table_name, s3_url, status, row_count, error_message)
                 VALUES ($1, $2, $3, $4, $5)
-            """, table_name, url, 'success', total, None)
+            """, table_name, url, 'success', total, shrink_note)
+
+            # The City file behind this table, when the normalizer sent its hash.
+            await provenance.record(db, table_name, {
+                'status': 'success', 'rows': total,
+                'source': provenance.from_params(source_url, source_sha256,
+                                                 source_bytes, source_fetched_at)})
             
         finally:
             # ⚠ A run that died mid-build leaves a full-size copy behind — 1787 MB
@@ -2465,10 +3835,19 @@ async def import_csv_async(
         # Cleanup temp file
         os.remove(tmp_path)
         
-        await log_ingestion(table_name, url, 'success', row_count=total)
-        await update_registry_status(table_name, 'success', row_count=total)
-        return {'result': 'OK', 'table_name': table_name, 'rows': total, 's3_url': url}
+        await log_ingestion(table_name, url, 'success', row_count=total, error_message=shrink_note)
+        await _record_import_success(table_name, total)
+        out = {'result': 'OK', 'table_name': table_name, 'rows': total, 's3_url': url}
+        if shrink_note:
+            out['allow_shrink'] = shrink_note
+        return out
 
+    except _ImportRefused as e:
+        await log_ingestion(table_name, url, 'fail', error_message=str(e))
+        await update_registry_status(table_name, 'fail', error_message=str(e))
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        return JSONResponse(status_code=e.status, content={'result': 'Fail', 'error': str(e)})
     except Exception as e:
         await log_ingestion(table_name, url, 'fail', error_message=str(e))
         await update_registry_status(table_name, 'fail', error_message=str(e))
@@ -2485,13 +3864,16 @@ async def get_ingestion_log(
     
 ):
     """Get ingestion history, optionally filtered by table name."""
+    # Bounded 1..1000: a negative LIMIT is a Postgres error and a huge one a
+    # whole-table read (the Admin page asks for 100). test_listing_limits_clamped.py.
+    limit = max(1, min(int(limit), 1000))
     if table_name:
         return await select(
-            "SELECT * FROM ingestion_log WHERE table_name = $1 ORDER BY ingested_at DESC LIMIT $2",
+            "SELECT * FROM ingestion_log WHERE table_name = $1 ORDER BY ingested_at DESC, id DESC LIMIT $2",
             (table_name, limit)
         )
     return await select(
-        "SELECT * FROM ingestion_log ORDER BY ingested_at DESC LIMIT $1",
+        "SELECT * FROM ingestion_log ORDER BY ingested_at DESC, id DESC LIMIT $1",
         (limit,)
     )
 
@@ -2560,58 +3942,49 @@ async def get_table_stats(
 
 # ---- Schools --------
 
-# ⚠⚠ `schoollocations` IS NOT ONE ROW PER SCHOOL AT SOURCE. The City publishes
-# 2,190 rows for 2,131 schools -- 59 byte-exact repeats -- so a bare count
-# over-reports and every JOIN on `location_code` doubles the joined rows for
-# those buildings. District 18 read 17,803 students against a real 17,051.
-# `modules/sourcedupes` owns the dedupe; these are its two spellings, and no
-# query below may name the raw table instead. See that module for why the fix
-# is here and not in a post-ingest hook.
-_SCHOOL_LOCATIONS = sourcedupes.relation('schoollocations')
-_SCHOOL_LOCATIONS_T2 = sourcedupes.relation('schoollocations', 't2')
+# ⚠⚠ The schools are the school REGISTER (modules/schoolregister, build_school_register.py, monthly):
+# one row per current school (DBN) from DOE's newest Quality Reports, placed on its building. It replaced
+# the 2019-20 School Locations file (`schoollocations`, wg9x-4ke6), which showed 2019's principals,
+# grades and statuses and none of the schools opened since. No query below reads that file.
+# A page's school is keyed on its LOCATION CODE (K430, the DBN without its district), as its URL always
+# was: a school that moved district keeps its code and its page.
+_SCHOOLS_SQL = schoolregister.school_sql()
 
 @app.get('/get/schools/sdstats/all', tags=['Schools'])
 async def get_schools_global_stats():
-    schools_no = await select(f'SELECT count(*) as res FROM {_SCHOOL_LOCATIONS}')
-    students_no = await select('SELECT sum(cast("Org Enroll" as decimal)) as res FROM scaenrollmentcapacity WHERE "Org Enroll" ~ \'^[0-9\\.]+\' AND "Data As Of" = (SELECT max("Data As Of") FROM scaenrollmentcapacity)')
-    prj_no = await select('SELECT count(*) as res FROM scaactiveprojects')
-    prj_budget = await select('SELECT sum(cast("Project Budget Amount" as decimal)) as res FROM scacapitalprojectschedules WHERE "Project Budget Amount" ~ \'^[0-9\\.]+\'')
-    prj_costs = await select('SELECT sum(cast("Total Phase Actual Spending Amount" as decimal)) as res FROM scacapitalprojectschedules WHERE "Total Phase Actual Spending Amount" ~ \'^[0-9\\.]+\'')
-    
-    s_no = students_no['rows'][0]['res'] or 1
-    p_costs = prj_costs['rows'][0]['res'] or 0
-    
+    # ⚠ `modules/schoolfigures` owns which enrolment snapshot is current and
+    # which schools count: a TEXT max on "Data As Of" served December 2019 as
+    # current until 2026-10, and the count included 288 closed schools.
+    schools = await select(schoolfigures.schools_sql())
+    students_no = await select(schoolfigures.enrollment_sql('city'))
+    # The count and the money are ONE set, the SCA schedules file (modules/schoolfigures).
+    prj = (await select(schoolfigures.projects_sql('city')))['rows'][0]
+    p_costs = prj['prj_costs'] or 0
+
     return {'rows': [{
-        'schools_no': schools_no['rows'][0]['res'],
-        'students_no': s_no,
-        'prj_no': prj_no['rows'][0]['res'],
-        'prj_budget': prj_budget['rows'][0]['res'],
-        'prj_costs': p_costs,
-        'pcosts_per_student': p_costs / s_no
+        **schoolfigures.figures(schools['rows'][0], students_no['rows'][0], p_costs),
+        **schoolfigures.project_fields(prj),
     }]}
 
 @app.get('/get/schools/all', tags=['Schools'])
 async def get_all_schools():
-    return await select(f'SELECT * FROM {_SCHOOL_LOCATIONS}')
+    return await select(f'{_SCHOOLS_SQL} ORDER BY r.name, r.location_code')
 
 @app.get('/get/schools/sdstats/{id}', tags=['Schools'])
 async def get_school_district_stats(id: str):
-    schools_no = await select(f'SELECT count(*) as res FROM {_SCHOOL_LOCATIONS} WHERE "Geographical_District_code" = $1', (id,))
-    students_no = await select(f'SELECT sum(cast("Org Enroll" as decimal)) as res FROM scaenrollmentcapacity t1 JOIN {_SCHOOL_LOCATIONS_T2} ON t1."Bldg ID" = t2."location_code" WHERE t2."Geographical_District_code" = $1 AND "Org Enroll" ~ \'^[0-9\\.]+\' AND "Data As Of" = (SELECT max("Data As Of") FROM scaenrollmentcapacity)', (id,))
-    prj_no = await select(f'SELECT count(*) as res FROM scaactiveprojects t1 JOIN {_SCHOOL_LOCATIONS_T2} ON t1."Building ID" = t2."location_code" WHERE t2."Geographical_District_code" = $1', (id,))
-    prj_budget = await select(f'SELECT sum(cast("Project Budget Amount" as decimal)) as res FROM scacapitalprojectschedules t1 JOIN {_SCHOOL_LOCATIONS_T2} ON t1."Project Building Identifier" = t2."location_code" WHERE t2."Geographical_District_code" = $1 AND "Project Budget Amount" ~ \'^[0-9\\.]+\'', (id,))
-    prj_costs = await select(f'SELECT sum(cast("Total Phase Actual Spending Amount" as decimal)) as res FROM scacapitalprojectschedules t1 JOIN {_SCHOOL_LOCATIONS_T2} ON t1."Project Building Identifier" = t2."location_code" WHERE t2."Geographical_District_code" = $1 AND "Total Phase Actual Spending Amount" ~ \'^[0-9\\.]+\'', (id,))
-    
-    s_no = students_no['rows'][0]['res'] or 1
-    p_costs = prj_costs['rows'][0]['res'] or 0
-    
+    # ⚠ Enrolment is attributed by the SCA report's own "Geo Dist"
+    # (modules/schoolfigures): joining "Bldg ID" to a school's location_code
+    # dropped campus buildings and every building newer than 2019-20.
+    schools = await select(schoolfigures.schools_sql(district=True), (id,))
+    students_no = await select(schoolfigures.enrollment_sql('district'), (id,))
+    # The count and the money are ONE set, the SCA schedules file, scoped by SCA's own
+    # district column (modules/schoolfigures), as enrolment is.
+    prj = (await select(schoolfigures.projects_sql('district'), (id,)))['rows'][0]
+    p_costs = prj['prj_costs'] or 0
+
     return {'rows': [{
-        'schools_no': schools_no['rows'][0]['res'],
-        'students_no': s_no,
-        'prj_no': prj_no['rows'][0]['res'],
-        'prj_budget': prj_budget['rows'][0]['res'],
-        'prj_costs': p_costs,
-        'pcosts_per_student': p_costs / s_no
+        **schoolfigures.figures(schools['rows'][0], students_no['rows'][0], p_costs),
+        **schoolfigures.project_fields(prj),
     }]}
 
 @app.get('/get/globstats', tags=['General'])
@@ -2631,7 +4004,14 @@ async def get_global_stats():
 
 @app.get('/get/schools/{id}', tags=['Schools'])
 async def get_school_details(id: str):
-    return await select(f'SELECT * FROM {_SCHOOL_LOCATIONS} WHERE "location_code" = $1', (id,))
+    return await select(f'{schoolregister.school_sql("r.location_code = upper($1)")}', (id,))
+
+@app.get('/get/schools/former/{id}', tags=['Schools'])
+async def get_former_school(id: str):
+    """A school code no longer in the register: its last name, DBN and the last list it was on
+    (modules/schoolregister `former`), so its page says so instead of a 404 (owner, 2026-11-30)."""
+    return await select(f'SELECT location_code, dbn, name, last_listed, source, status_2019 '
+                        f'FROM {schoolregister.FORMER_TABLE} WHERE location_code = upper($1)', (id,))
 
 @app.get('/get/schools/section/{id}/{tbl}', tags=['Schools'])
 async def get_school_section(id: str, tbl: str):
@@ -2675,29 +4055,29 @@ async def get_school_section(id: str, tbl: str):
 
 @app.get('/get/schools/schoolStats/{id}', tags=['Schools'])
 async def get_school_stats(id: str):
-    # Get system_code for demographics
-    school = await select(f'SELECT "system_code" FROM {_SCHOOL_LOCATIONS} WHERE "location_code" = $1', (id,))
+    # The school's DBN (demographics) and its BUILDING (SCA's figures) from the register.
+    # ⚠ The building is the register's `bldg`, never the school's own location code: until the register,
+    # this read SCA's figures for the building whose code equals the school's (K430 -> building K430),
+    # which is another building, or none, for every school on a campus or in a newer building.
+    school = await select(f'SELECT dbn, bldg FROM {schoolregister.TABLE} WHERE location_code = upper($1)', (id,))
     if not school['rows']:
         return {'rows': []}
-    system_code = school['rows'][0]['system_code']
+    system_code = school['rows'][0]['dbn']
+    bldg = school['rows'][0]['bldg'] or ''
 
-    students_no = await select('SELECT sum(cast("Org Enroll" as decimal)) as res FROM scaenrollmentcapacity WHERE "Bldg ID" = $1 AND "Org Enroll" ~ \'^[0-9\\.]+\' AND "Data As Of" = (SELECT max("Data As Of") FROM scaenrollmentcapacity)', (id,))
-    prj_no = await select('SELECT count(*) as res FROM scacapitalprojectschedules WHERE "Project Building Identifier" = $1', (id,))
-    prj_budget = await select('SELECT sum(cast("Project Budget Amount" as decimal)) as res FROM scacapitalprojectschedules WHERE "Project Building Identifier" = $1 AND "Project Budget Amount" ~ \'^[0-9\\.]+\'', (id,))
-    prj_costs = await select('SELECT sum(cast("Total Phase Actual Spending Amount" as decimal)) as res FROM scacapitalprojectschedules WHERE "Project Building Identifier" = $1 AND "Total Phase Actual Spending Amount" ~ \'^[0-9\\.]+\'', (id,))
+    # The building's own newest snapshot, dated (modules/schoolfigures).
+    students_no = await select(schoolfigures.enrollment_sql('building'), (bldg,))
+    # The building's projects, not its schedule ROWS (phases): modules/schoolfigures.
+    prj = (await select(schoolfigures.projects_sql('building'), (bldg,)))['rows'][0]
     
     # Get latest poverty percentage
-    povetry_perc = await select('SELECT "% Poverty" as res FROM demographics WHERE "DBN" = $1 ORDER BY "Year" DESC LIMIT 1', (system_code,))
+    povetry_perc = await select('SELECT "% Poverty" as res FROM demographics WHERE "DBN" = $1 ORDER BY "Year" DESC, ctid LIMIT 1', (system_code,))
 
-    s_no = students_no['rows'][0]['res'] or 0
-    p_costs = prj_costs['rows'][0]['res'] or 0
-    
+    p_costs = prj['prj_costs'] or 0
+
     return {'rows': [{
-        'students_no': s_no,
-        'prj_no': prj_no['rows'][0]['res'],
-        'prj_budget': prj_budget['rows'][0]['res'],
-        'prj_costs': p_costs,
-        'pcosts_per_student': p_costs / s_no if s_no > 0 else 0,
+        **schoolfigures.figures(None, students_no['rows'][0], p_costs),
+        **schoolfigures.project_fields(prj),
         'povetry_perc': povetry_perc['rows'][0]['res'] if povetry_perc['rows'] else 'N/A'
     }]}
 
@@ -2825,31 +4205,38 @@ async def get_capital_budget_by_code(blcode: str):
     dashed = re.sub(r'^([A-Za-z]+)(\w)', r'\1-\2', stripped)
     variants = list(dict.fromkeys([blcode, stripped, spaced, dashed]))
 
-    # Try capitalbudget first with all variants
-    for v in variants:
-        result = await select(
-            'SELECT * FROM capitalbudget WHERE "Budget Line" = $1', (v,))
-        if result.get('rows'):
-            return result
+    # ⚠ ONE query per table, not one per spelling (Sentry DATABOOK-API-3B, "N+1
+    # Query", 2026-10-02: up to 4 + 4 sequential scans per page). The rule is
+    # unchanged: the FIRST spelling with rows wins and only its rows are returned.
+    # `= ANY($1)` is safe here (no ORDER BY ... LIMIT to defeat an index); the
+    # "Budget Line" B-trees are declared in data_scheduler.TABLE_INDEXES.
+    def _first_variant(result):
+        rows = result.get('rows') or []
+        for v in variants:
+            hit = [r for r in rows if r.get('Budget Line') == v]
+            if hit:
+                return {**result, 'rows': hit}
+        return None
 
-    # Fallback: capitalcommitmentplan with all variants
-    for v in variants:
-        result = await select("""
-            SELECT DISTINCT "Budget Line",
-                   "Budget Line Description" AS "Budget Line Title",
-                   "Funding Type",
-                   "Project Type",
-                   "Project Type Description",
-                   "Project Type Description" AS "wegov-prjtype-name",
-                   "Published Date"
-            FROM capitalcommitmentplan
-            WHERE "Budget Line" = $1
-            ORDER BY "Published Date" DESC
-        """, (v,))
-        if result.get('rows'):
-            return result
+    found = _first_variant(await select(
+        'SELECT * FROM capitalbudget WHERE "Budget Line" = ANY($1::text[])', (variants,)))
+    if found:
+        return found
 
-    return {"rows": []}
+    # Fallback: capitalcommitmentplan
+    found = _first_variant(await select("""
+        SELECT DISTINCT "Budget Line",
+               "Budget Line Description" AS "Budget Line Title",
+               "Funding Type",
+               "Project Type",
+               "Project Type Description",
+               "Project Type Description" AS "wegov-prjtype-name",
+               "Published Date"
+        FROM capitalcommitmentplan
+        WHERE "Budget Line" = ANY($1::text[])
+        ORDER BY "Published Date" DESC
+    """, (variants,)))
+    return found or {"rows": []}
 
 @app.get('/get/budglines_by_prjtype/{tslug}', tags=['Capital Projects'])
 async def get_budglines_by_prjtype(tslug: str):
@@ -3511,6 +4898,39 @@ def delete_dataset_in_database(tbl:str, user=Security(manager, scopes=['admin'])
 
 # ================ People Search ================
 
+def _person_perm_hash(fullname, date, org, tbl) -> str:
+    """The numeric part of a person's perm-id. ONE scheme (modules/personid): search_people
+    mints it, get_person resolves it and the MCP's leadership tool links with it."""
+    return personid.perm_hash(fullname, date, org, tbl)
+
+
+def _person_key_fields(row: dict, tbl: str):
+    """(fullname, date, org) of a raw table row, exactly as search_people's SQL
+    computes them (TRIM strips spaces only; `a || ' ' || b` is NULL when either
+    is; COALESCE(x, '') where that query has it).
+
+    ⚠ Alix's full review 2026-11-10, M12: get_person used to hash civillist rows
+    with an EMPTY org (search_people hashes wegov-org-name) and NULLs as 'None',
+    so those ids never matched and a "first row" fallback served whichever
+    person the name search returned first. The fallback is gone; this is why
+    the ids now match."""
+    def co(v):
+        return '' if v is None else v
+
+    def full(a, b):
+        return None if a is None or b is None else f"{a} {b}".strip(' ')
+
+    if tbl == 'civillist':
+        n = row.get('EMPLOYEE NAME   ', row.get('EMPLOYEE NAME'))
+        return (None if n is None else n.strip(' ')), row.get('CALENDAR YEAR'), co(row.get('wegov-org-name'))
+    first, last = row.get('First Name'), row.get('Last Name')
+    if tbl == 'civillistactive':
+        return full(first, last), row.get('Published Date'), co(row.get('List Agency Desc'))
+    if tbl == 'nycgreenbook':
+        return full(first, last), '', co(row.get('wegov-org-name'))
+    return full(first, last), co(row.get('Agency Start Date')), co(row.get('wegov-org-name'))
+
+
 @app.get('/search/people/{req}/{tbl}', tags=['People'])
 async def search_people(req: str, tbl: str):
     """Search for people across multiple datasets.
@@ -3521,7 +4941,6 @@ async def search_people(req: str, tbl: str):
     because the person controller parses the prefix to determine the table.
     Perm-id is computed in Python to avoid slow SQL MD5 on every row.
     """
-    import hashlib
     import re as _re
 
     search_term = _re.sub(r'\s+', ' ', req.replace('+', ' ')).strip()
@@ -3590,11 +5009,37 @@ async def search_people(req: str, tbl: str):
 
     # Add perm-id in Python (fast) instead of SQL (slow)
     for row in rows:
-        key = f"{row['fullname']}|{row['date']}|{row['wegov-org-name']}|{row['tbl']}"
-        h = int(hashlib.md5(key.encode()).hexdigest()[:8], 16)
-        row['perm-id'] = prefixes.get(row['tbl'], 'xx') + str(h)
+        row['perm-id'] = prefixes.get(row['tbl'], 'xx') + _person_perm_hash(
+            row['fullname'], row['date'], row['wegov-org-name'], row['tbl'])
 
     return {'rows': rows}
+
+
+def _person_name_words(name: str) -> list:
+    """A person page's slug as its words (anything not a letter or digit splits them).
+
+    ⚠ The slug drops a name's punctuation ("L J BAILEY-SMITH" → l-j-bailey-smith,
+    "O'BRIEN" → o-brien), and the lookup used to search for the words joined by spaces, so
+    those pages 404'd (2026-11-03). Splitting this way also drops LIKE's own % and _.
+    """
+    return [w for w in re.split(r'[^0-9A-Za-z]+', name or '') if w]
+
+
+def _person_name_pattern(name: str) -> str:
+    """An ILIKE pattern: the slug's words in order, anything between them."""
+    words = _person_name_words(name)
+    return '%' + '%'.join(words) + '%' if words else '%'
+
+
+def _civillist_name_regex(name: str) -> str:
+    """A ~* pattern for a Civil List page: the WHOLE name, its words separated only by
+    spaces or punctuation. The slug is the full EMPLOYEE NAME, so the match is anchored:
+    a substring match let a common name ("J SMITH": 1,955 rows) push the exact record
+    past the row cap. The trigram index serves ~* as it does ILIKE."""
+    words = _person_name_words(name)
+    if not words:
+        return '.'
+    return '^[^0-9a-z]*' + '[^0-9a-z]+'.join(w.lower() for w in words) + '[^0-9a-z]*$'
 
 
 @app.get('/get/people/{pid}', tags=['People'])
@@ -3607,7 +5052,6 @@ async def get_person(pid: str, name: str = ''):
     If no name param, we fall back to scanning more broadly.
     """
     import re
-    import hashlib
     m = re.match(r'^(cla|cl|gb|pr)(\d+)$', pid)
     if not m:
         return []
@@ -3617,20 +5061,15 @@ async def get_person(pid: str, name: str = ''):
                  'gb': 'nycgreenbook', 'pr': 'payrolldata'}
     tbl = table_map[prefix]
 
-    # Search by name within the specific table (fast ILIKE)
-    # If no name provided, we try to extract from referrer or scan broadly
-    if name:
-        search_name = name.replace('-', ' ').replace('+', ' ').strip()
-        pattern = f'%{search_name}%'
-    else:
-        pattern = '%'  # fallback: broad scan (limited)
+    # Search by name within the specific table (trigram-indexed), then match the hash.
+    pattern = _civillist_name_regex(name) if prefix == 'cl' else _person_name_pattern(name)
 
     name_queries = {
         'cl': """
             SELECT *
             FROM civillist
-            WHERE "EMPLOYEE NAME" ILIKE $1
-            LIMIT 500
+            WHERE "EMPLOYEE NAME" ~* $1
+            LIMIT 2000
         """,
         'cla': """
             SELECT *, '' AS "wegov-org-id", "List Agency Desc" AS "wegov-org-name"
@@ -3654,32 +5093,24 @@ async def get_person(pid: str, name: str = ''):
     rows = result.get('rows', result) if isinstance(result, dict) else result
 
     for row in rows:
-        if tbl == 'civillist':
-            rname = (row.get('EMPLOYEE NAME   ', row.get('EMPLOYEE NAME', ''))).strip()
-            key = f"{rname}|{row.get('CALENDAR YEAR', '')}||{tbl}"
-        elif tbl == 'civillistactive':
-            rname = f"{row.get('First Name', '')} {row.get('Last Name', '')}".strip()
-            key = f"{rname}|{row.get('Published Date', '')}|{row.get('List Agency Desc', '')}|{tbl}"
-        elif tbl == 'nycgreenbook':
-            rname = f"{row.get('First Name', '')} {row.get('Last Name', '')}".strip()
-            key = f"{rname}||{row.get('wegov-org-name', '')}|{tbl}"
-        else:  # payrolldata
-            rname = f"{row.get('First Name', '')} {row.get('Last Name', '')}".strip()
-            key = f"{rname}|{row.get('Agency Start Date', '')}|{row.get('wegov-org-name', '')}|{tbl}"
-
-        h = int(hashlib.md5(key.encode()).hexdigest()[:8], 16)
-        if str(h) == uid:
+        rname, date, org = _person_key_fields(row, tbl)
+        if _person_perm_hash(rname, date, org, tbl) == uid:
             if tbl == 'civillist':
                 row['EMPLOYEE NAME'] = rname
+            # May search engines list this page? (modules/personindex; owner 2026-12-04)
+            try:
+                codes, names = await personindex.elected_titles(select)
+                ok, why = personindex.decide(tbl, row, codes, names)
+            except Exception as e:
+                # noindex is the safe side: a page left out of search for a while, never one listed by mistake.
+                logging.getLogger('people').warning('[personindex] undecided, serving noindex: %s', exc_str(e))
+                ok, why = False, ''
+            row['db-indexable'], row['db-indexable-why'] = ok, why
             return {'rows': [row]}
 
-    # Fallback: return first match if hash not found
-    if rows:
-        row = rows[0]
-        if tbl == 'civillist':
-            row['EMPLOYEE NAME'] = (row.get('EMPLOYEE NAME   ', row.get('EMPLOYEE NAME', ''))).strip()
-        return {'rows': [row]}
-
+    # ⚠ NO "first match" fallback (M12): an id that matches no row is not found.
+    # Returning rows[0] showed someone else's agency and pay under this id (with
+    # no name, the pattern is '%': any payroll row). The page 404s on [].
     return {'rows': []}
 
 
@@ -3688,120 +5119,47 @@ async def get_person(pid: str, name: str = ''):
 from pydantic import BaseModel
 from typing import List, Dict
 
-class ChatMessage(BaseModel):
-    role: str
-    content: str
+@app.post('/api/chat', include_in_schema=False)
+async def retired_chat():
+    """RETIRED 2026-10-01 (owner): answers 410.
 
-class ChatRequest(BaseModel):
-    message: str
-    history: List[ChatMessage] = []
-
-@app.post('/api/chat', tags=['Chatbot'], summary="Chat with AI assistant")
-async def chat_with_assistant(request: ChatRequest):
+    ⚠ WHY. It took no credentials and ran a Gemini generation per POST (plus up to
+    several tool calls), so anyone could spend our credits; the widget that called it
+    has been commented out of layout.blade.php, and the nginx log (2026-09-23 on)
+    held 0 POSTs to it. The MCP server (databook.nyc/mcp) is how an assistant reaches
+    Databook now. WARNING, not ERROR: anonymous callers reach this, and an ERROR is a
+    Sentry event (modules/applog). Same shape as the retired newsletter routes.
     """
-    Chat with the Databook AI assistant.
-    The assistant can search organizations, capital projects, contracts, and more.
-    
-    - **message**: User's message
-    - **history**: Optional conversation history
-    """
-    try:
-        from chatbot import chat
-        
-        # Convert history to the format expected by chatbot
-        history = [{"role": msg.role, "content": msg.content} for msg in request.history]
-        
-        # Call the async chat function
-        response = await chat(request.message, history)
-        
-        return {"response": response}
-    except Exception as e:
-        import traceback
-        error_msg = str(e)
-        print(f"Chat error: {error_msg}")
-        traceback.print_exc()
-        
-        # Check for rate limit errors and return friendly message
-        if "RESOURCE_EXHAUSTED" in error_msg or "429" in error_msg:
-            return {"response": "I'm temporarily unavailable due to high usage. Try again later or connect the DatabookNYC MCP server to your own AI assistant by following instructions at <a href='https://databook.nyc/mcp' target='_blank'>databook.nyc/mcp</a>."}
-        elif "INVALID_ARGUMENT" in error_msg:
-            return {"response": "I had trouble processing that request. Please try rephrasing your question."}
-        else:
-            return {"response": "I encountered an error. Please try again."}
+    logging.getLogger("routers.retired").warning("[chat] RETIRED /api/chat called; it answers 410")
+    return JSONResponse(status_code=410, content={
+        'result': 'Gone', 'error': '/api/chat was retired on 2026-10-01',
+        'use': 'the Databook MCP server: https://databook.nyc/mcp'})
 
 
-# ================ Newsletter Admin ================
+# ================ Newsletter Admin (RETIRED) ================
 
-@app.get('/admin/newsletter/preview', tags=['Newsletter'], summary="Preview newsletter HTML")
-async def preview_newsletter():
-    """
-    Generate and preview the weekly newsletter.
-    Returns the full HTML that would be sent to subscribers.
-    """
-    from fastapi.responses import HTMLResponse
-    try:
-        from newsletter_generator import generate_newsletter
-        html = await generate_newsletter()
-        return HTMLResponse(content=html)
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {"error": str(e)}
+_NEWSLETTER_GONE = {'result': 'Gone', 'error': 'the newsletter routes were retired on 2026-10-01'}
 
 
-@app.post('/admin/newsletter/send', tags=['Newsletter'], summary="Send newsletter")
-async def send_newsletter_now(
-    test_email: Optional[str] = None,
-    user=Security(manager, scopes=['write'])
-):
-    """
-    Send the weekly newsletter.
-    
-    - **test_email**: If provided, send only to this email (test mode)
-    - Without test_email, sends to all subscribers from AirTable
-    
-    Requires write scope (admin access).
-    """
-    try:
-        from newsletter_generator import generate_newsletter
-        from newsletter_sender import send_newsletter
-        
-        html = await generate_newsletter()
-        
-        if test_email:
-            result = await send_newsletter(html, test_only=True, test_email=test_email)
-        else:
-            result = await send_newsletter(html)
-        
-        return result
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {"error": str(e)}
+@app.api_route('/admin/newsletter/{action}', methods=['GET', 'POST'], include_in_schema=False)
+async def retired_newsletter(action: str):
+    """RETIRED 2026-10-01 (owner): preview, send and validate answer 410.
 
+    ⚠ WHY. `preview` and `validate` had no auth and `/admin/` is not gated on
+    api.databook.nyc (a HEAD reached FastAPI: 405), so any anonymous GET ran a
+    Gemini generation on our credits. The model they named, gemini-2.0-flash, was
+    shut down 2026-06-01, so every call already failed; `send` imported a
+    `newsletter_sender` module that does not exist. Measured before retiring: 0
+    requests to /admin/newsletter/* in the nginx log (2026-09-23 on) and no caller
+    in this repo, cron or the frontend. The footer sign-up
+    (`/api/newsletter_subscription`, Laravel) is separate and still collects emails.
 
-@app.get('/admin/newsletter/validate', tags=['Newsletter'], summary="Validate newsletter links")
-async def validate_newsletter_links_endpoint():
+    ⚠ WARNING, not ERROR: an anonymous caller can reach this, and an ERROR is a
+    Sentry event (modules/applog), so it would let anyone spam Sentry.
     """
-    Generate the newsletter and test all links.
-    Returns an HTML report showing link status.
-    """
-    from fastapi.responses import HTMLResponse
-    try:
-        from newsletter_generator import generate_newsletter
-        from newsletter_link_validator import validate_newsletter_links
-        
-        # Generate newsletter
-        html = await generate_newsletter()
-        
-        # Validate all links
-        result = await validate_newsletter_links(html)
-        
-        return HTMLResponse(content=result["report_html"])
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        return {"error": str(e)}
+    logging.getLogger("routers.retired").warning("[newsletter] RETIRED /admin/newsletter/%s called; it answers 410",
+                                                 action[:40])
+    return JSONResponse(status_code=410, content=_NEWSLETTER_GONE)
 
 
 if __name__ == '__main__':

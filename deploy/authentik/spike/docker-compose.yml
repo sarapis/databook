@@ -1,0 +1,40 @@
+# Throwaway Authentik spike (local only). Not part of the repo.
+name: idp-spike
+services:
+  pg:
+    image: postgres:17-alpine
+    environment: {POSTGRES_PASSWORD: "${PG_PASS}", POSTGRES_USER: authentik, POSTGRES_DB: authentik}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U authentik"], interval: 5s, retries: 20}
+  mail:
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:8025:8025"]
+  server:
+    image: ghcr.io/goauthentik/server:2026.8.3
+    command: server
+    environment: &ak
+      AUTHENTIK_SECRET_KEY: "${AUTHENTIK_SECRET_KEY}"
+      AUTHENTIK_POSTGRESQL__HOST: pg
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: "${PG_PASS}"
+      AUTHENTIK_BOOTSTRAP_TOKEN: "${AUTHENTIK_BOOTSTRAP_TOKEN}"
+      AUTHENTIK_BOOTSTRAP_PASSWORD: "${AUTHENTIK_BOOTSTRAP_PASSWORD}"
+      AUTHENTIK_BOOTSTRAP_EMAIL: "${AUTHENTIK_BOOTSTRAP_EMAIL}"
+      AUTHENTIK_EMAIL__HOST: mail
+      AUTHENTIK_EMAIL__PORT: "1025"
+      AUTHENTIK_EMAIL__FROM: "Databook <accounts@databook.test>"
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+      AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
+      DATABOOK_WEB_CLIENT_SECRET: spike-secret
+      DATABOOK_WEB_REDIRECT: http://127.0.0.1:19700/callback
+      DATABOOK_WEB_BACKCHANNEL: http://host.docker.internal:19700/backchannel
+    ports: ["127.0.0.1:19600:9000"]
+    volumes: ["../blueprints:/blueprints/custom:ro"]
+    depends_on: {pg: {condition: service_healthy}}
+  worker:
+    image: ghcr.io/goauthentik/server:2026.8.3
+    command: worker
+    environment: *ak
+    volumes: ["../blueprints:/blueprints/custom:ro"]
+    depends_on: {pg: {condition: service_healthy}}

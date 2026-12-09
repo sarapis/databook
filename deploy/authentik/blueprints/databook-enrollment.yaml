@@ -1,0 +1,260 @@
+version: 1
+metadata:
+  name: Databook - passwordless sign-up
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# Sign-up for Databook volunteers: no password anywhere. The account is created
+# INACTIVE and becomes active only when the person confirms the emailed link, so
+# an address nobody controls never becomes a usable account. Approval as a
+# volunteer is a separate step in Databook's own grant table (plan §4.2).
+#
+# INVITED sign-up (owner, 2026-10-16): databook.nyc's invitation email links here
+# with ?itoken=<an Authentik invitation whose fixed_data is {email}>. The email box
+# is prefilled, and when the person keeps EXACTLY that address and no other account
+# holds it, the invitation link itself proved the inbox (it was emailed there): the
+# confirmation email is skipped and the gate below activates and signs them in. Any
+# other case (no invitation, an edited address, an address another account holds)
+# is the ordinary sign-up, confirmation email and all.
+entries:
+  - model: authentik_flows.flow
+    id: flow
+    identifiers: {slug: databook-enrollment}
+    attrs:
+      name: Databook sign-up
+      title: Join Databook
+      designation: enrollment
+      authentication: require_unauthenticated
+
+  - model: authentik_stages_prompt.prompt
+    id: f-name
+    identifiers: {name: databook-enrollment-name}
+    attrs: {field_key: name, label: "Name", type: text, required: true, placeholder: "Your name", order: 0}
+  - model: authentik_stages_prompt.prompt
+    id: f-email
+    identifiers: {name: databook-enrollment-email}
+    attrs: {field_key: email, label: "Email", type: email, required: true, placeholder: "you@example.org", order: 1}
+  - model: authentik_stages_prompt.prompt
+    id: f-affiliation
+    identifiers: {name: databook-enrollment-affiliation}
+    attrs: {field_key: attributes.affiliation, label: "Affiliation (optional)", type: text, required: false, order: 2}
+  - model: authentik_stages_prompt.prompt
+    id: f-interests
+    identifiers: {name: databook-enrollment-interests}
+    attrs: {field_key: attributes.interests, label: "What do you know about? (optional)", type: text, required: false, order: 3}
+  - model: authentik_stages_prompt.prompt
+    id: f-why
+    identifiers: {name: databook-enrollment-why}
+    attrs: {field_key: attributes.why, label: "Why are you interested? (optional)", type: text_area, required: false, order: 4}
+
+  # The username is the email: people never see or choose one.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-username
+    identifiers: {name: databook-enrollment-username-from-email}
+    attrs:
+      expression: |
+        data = request.context.get("prompt_data", {})
+        data["username"] = data.get("email", "")
+        return True
+
+  # The terms (decision 18: volunteers are 18+; contributions are CC BY 4.0).
+  # The text lives at databook.nyc (app/resources/legal/*.md).
+  - model: authentik_stages_prompt.prompt
+    id: f-terms-text
+    identifiers: {name: databook-enrollment-terms-text}
+    attrs:
+      field_key: terms_text
+      label: "Terms"
+      type: static
+      required: false
+      order: 5
+      # A static prompt shows its initial_value (measured: `placeholder` rendered
+      # nothing in this release).
+      initial_value: !Format
+        - 'Please read the <a href="%sabout/terms" target="_blank" rel="noopener">user terms</a> and the <a href="%sabout/privacy" target="_blank" rel="noopener">privacy note</a>.'
+        - !Env [DATABOOK_WEB_HOME, "https://databook.nyc/"]
+        - !Env [DATABOOK_WEB_HOME, "https://databook.nyc/"]
+  - model: authentik_stages_prompt.prompt
+    id: f-terms
+    identifiers: {name: databook-enrollment-terms}
+    attrs:
+      field_key: attributes.accepted_terms
+      label: "I am 18 or older, I agree to the user terms, and I license my contributions under CC BY 4.0."
+      type: checkbox
+      required: true
+      order: 6
+  # ⚠ Checked HERE, not only by the browser's `required`: a crafted request that
+  # omits the box must still be refused.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-terms
+    identifiers: {name: databook-enrollment-terms-accepted}
+    attrs:
+      expression: |
+        data = request.context.get("prompt_data", {})
+        accepted = data.get("attributes.accepted_terms")
+        if accepted is None:
+            accepted = (data.get("attributes") or {}).get("accepted_terms")
+        if accepted is True or str(accepted).lower() in ("true", "on", "1"):
+            return True
+        ak_message("Please confirm you are 18 or older and agree to the user terms.")
+        return False
+
+  # Reads ?itoken= and merges the invitation's fixed_data ({email}) into the prompt
+  # data, which prefills the email box. No invitation = continue as before.
+  - model: authentik_stages_invitation.invitationstage
+    id: s-invite
+    identifiers: {name: databook-enrollment-invitation}
+    attrs: {continue_flow_without_invitation: true}
+
+  # ⚠⚠ "The invitation proved this inbox": an invitation is in the plan, it names an
+  # email, the address on the account being made is EXACTLY that one, and no OTHER
+  # account holds it. The last clause is what keeps a forged or misused invitation
+  # (e.g. made with a stolen API token) from reaching an EXISTING account: Databook
+  # links sign-ins by verified email, so a second, verified account for someone
+  # else's address would be a takeover. Used twice: negated on the confirmation
+  # email (skip it only when proven) and inside the sign-in gate.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-invited
+    identifiers: {name: databook-enrollment-invitation-proves-inbox}
+    attrs:
+      expression: |
+        inv = request.context.get("invitation")
+        if inv is None or not request.context.get("invitation_in_effect"):
+            return False
+        want = str((inv.fixed_data or {}).get("email") or "").strip().lower()
+        user = request.context.get("pending_user")
+        have = (user.email if user else (request.context.get("prompt_data") or {}).get("email")) or ""
+        if not want or str(have).strip().lower() != want:
+            return False
+        from authentik.core.models import User
+        others = User.objects.filter(email__iexact=want)
+        if user is not None and user.pk:
+            others = others.exclude(pk=user.pk)
+        return not others.exists()
+
+  - model: authentik_stages_prompt.promptstage
+    id: s-prompt
+    identifiers: {name: databook-enrollment-prompt}
+    attrs:
+      # The SHORT form is everyone's (owner, 2026-11-15): name, email and the terms. The three
+      # optional questions above (affiliation, interests, why) are no longer asked; they stay defined
+      # so the databook_profile claim and the answers people already gave keep working.
+      fields: [!KeyOf f-name, !KeyOf f-email, !KeyOf f-terms-text, !KeyOf f-terms]
+      validation_policies: [!KeyOf p-username, !KeyOf p-terms]
+
+  - model: authentik_stages_user_write.userwritestage
+    id: s-write
+    identifiers: {name: databook-enrollment-write}
+    attrs: {create_users_as_inactive: true, user_creation_mode: always_create}
+
+  - model: authentik_stages_email.emailstage
+    id: s-verify
+    identifiers: {name: databook-enrollment-verify}
+    attrs:
+      use_global_settings: true
+      token_expiry: minutes=30
+      subject: Confirm your email to join Databook
+      # deploy/authentik/templates (mounted at /templates): Databook's own email.
+      template: databook-confirm-sign-up.html
+      activate_user_on_success: true
+
+  # ⚠⚠ The GATE on the sign-in stage, shared by sign-up and sign-in. It passes
+  # ONLY when this flow was resumed from the emailed link (`is_restored` holds the
+  # link's token), so the sign-in stage fails CLOSED: if any earlier stage is ever
+  # skipped (a failing policy SKIPS a stage in Authentik), nobody is signed in.
+  # Having proven the inbox, the address is also marked verified here.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-verified
+    identifiers: {name: databook-mark-email-verified}
+    attrs:
+      # ⚠ Exactly THREE ways past the sign-in stage: resumed from the emailed link
+      # (is_restored); a passkey the identification stage validated (auth_method set
+      # by Authentik itself, never by the browser); or an INVITED sign-up whose
+      # invitation proved the inbox (the same test as p-invited, repeated here so the
+      # gate never depends on another policy's binding). Anything else, including
+      # every skipped stage, signs nobody in.
+      expression: |
+        if request.context.get("auth_method") == "auth_webauthn_pwl":
+            return True
+        user = request.context.get("pending_user") or request.user
+        if request.context.get("is_restored"):
+            user.attributes["email_verified"] = True
+            user.save()
+            return True
+        inv = request.context.get("invitation")
+        if inv is None or not request.context.get("invitation_in_effect") or not getattr(user, "pk", None):
+            return False
+        want = str((inv.fixed_data or {}).get("email") or "").strip().lower()
+        if not want or str(user.email or "").strip().lower() != want:
+            return False
+        from authentik.core.models import User
+        if User.objects.filter(email__iexact=want).exclude(pk=user.pk).exists():
+            return False
+        user.attributes["email_verified"] = True
+        user.attributes["verified_by"] = "invitation"
+        user.is_active = True
+        user.save()
+        return True
+  - model: authentik_stages_user_login.userloginstage
+    id: s-login
+    identifiers: {name: databook-enrollment-login}
+    # Owner, 2026-11-09: a sign-in lasts 30 days. Authentik's default (seconds=0) ended it
+    # when the browser closed, so people signed in again every day
+    # (test_every_sign_in_lasts_thirty_days).
+    attrs: {session_duration: days=30}
+
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-invite, order: 5}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-prompt, order: 10}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-write, order: 20}
+  # The confirmation email runs UNLESS the invitation proved the inbox (p-invited,
+  # negated). Decided when the stage is reached (the address is only known then);
+  # if the policy cannot be evaluated, the negation leaves the email in place.
+  - model: authentik_flows.flowstagebinding
+    id: b-verify
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-verify, order: 30}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-verify, policy: !KeyOf p-invited, order: 0}
+    attrs: {negate: true}
+  - model: authentik_flows.flowstagebinding
+    id: b-login
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-login, order: 100}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-login, policy: !KeyOf p-verified, order: 0}
+
+  # email_verified comes from the attribute set above (Authentik's default reports
+  # false for every user since 2025.10, which would break linking by verified email).
+  - model: authentik_providers_oauth2.scopemapping
+    identifiers: {name: databook-email-verified}
+    attrs:
+      scope_name: email
+      expression: |
+        return {"email": request.user.email,
+                "email_verified": bool(request.user.attributes.get("email_verified", False))}
+
+  # The sign-up answers (decision 16), for the admin approving the person. The
+  # prompts above store them as user attributes; this sends them to databook.nyc
+  # under ONE claim, only when the client asks for the databook_profile scope.
+  # Empty answers are sent as empty strings, never omitted, so "left blank" and
+  # "not sent" stay distinguishable on the app's side.
+  - model: authentik_providers_oauth2.scopemapping
+    identifiers: {name: databook-profile}
+    attrs:
+      scope_name: databook_profile
+      description: Your answers from signing up (shown to Databook's admins)
+      expression: |
+        a = request.user.attributes
+        # How this person can sign in, for /my/account (it cannot see Authentik):
+        # the providers connected to the account and how many passkeys it has.
+        return {"databook_profile": {
+            "affiliation": str(a.get("affiliation") or ""),
+            "interests": str(a.get("interests") or ""),
+            "why": str(a.get("why") or ""),
+            "sign_in": {
+                "providers": sorted({c.source.name for c in request.user.usersourceconnection_set.all()}),
+                "passkeys": request.user.webauthndevice_set.count(),
+            },
+        }}

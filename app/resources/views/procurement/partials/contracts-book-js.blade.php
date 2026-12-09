@@ -39,7 +39,7 @@
                             const out = [d.contracts + ' contracts (' + d.active_contracts +
                                          ' still running, ' + d.ended_contracts + ' ended)'];
                             if (Number(d.ceiling) > 0) {
-                                out.push('Master agreement ceiling, not included above: ' +
+                                out.push('Master agreement registered amount, not included above: ' +
                                          musd(d.ceiling) + ' across ' + d.master_contracts +
                                          (d.master_contracts === 1 ? ' agreement' : ' agreements'));
                             }
@@ -50,8 +50,21 @@
             }
         });
     }
-    // Contracts: value by agency. Served pre-capped by the endpoint, so it is
-    // folded here only to give the remainder a neutral and a name.
+    // Contracts: committed value by agency. The endpoint serves EVERY agency and
+    // `_slices` folds all of them past the fifth into the named remainder.
     const ovAgencyBlock = @json($ovAgencySlices ?? null);
     ovPie('ovAgencyChart', ovAgencyBlock);
+    // An agency slice draws when its contracts end instead (see contracts-book).
+    const ovExp = @json($charts['expiring'] ?? null);
+    if (ovExp && (ovExp.values || []).length && document.getElementById('ovExpiringYearChart')) {
+        new Chart(document.getElementById('ovExpiringYearChart'), {
+            type: 'bar',
+            data: { labels: ovExp.labels, datasets: [{ label: 'Value expiring', data: ovExp.values,
+                    backgroundColor: DBChart.navy, borderRadius: 4 }] },
+            options: { responsive: true, maintainAspectRatio: false,
+                scales: { y: { ticks: { callback: (v) => '$' + (v / 1000000).toFixed(0) + 'M' } } },
+                plugins: { legend: { display: false },
+                    tooltip: { callbacks: { label: (c) => '$' + (c.parsed.y / 1000000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + 'M expiring' } } } }
+        });
+    }
     ovPie('ovTypeChart',        @json($ovTypeSlices ?? null));

@@ -136,6 +136,7 @@ LRS Mainframe Printing Software,LRS,,
 # --- Seamless: renamed to GovOS ----------------------------------------------
 SeamlessDocs,Seamless GovOS,,Renamed GovOS
 Seamless GovOS,Seamless GovOS,,
+Seamless,Seamless GovOS,,"Same platform: ACS's Compulink contract (""Seamless Software""), new in PASSPort 2026-10-04"
 # --- Qumu / Archibus: case-only, listed for clarity --------------------------
 QUMU,Qumu,,
 Qumu,Qumu,,
@@ -178,3 +179,20 @@ AT&T Fleet Tracking,AT&T Vehicle Tracking,,"Same DCAS contract line as AT&T Vehi
 # the same relationship. ⚠ Westlaw stays separate: it is Thomson Reuters, a
 # genuinely different vendor and a competing product.
 Lexis+,LexisNexis,,"LexisNexis current-generation research platform - same vendor and relationship"
+Microsoft Software,Microsoft,,"Checkbook-only DOE master agreements through Dell (2026-09-30): purpose ""Microsoft Software"" / ""Microsoft software products and support"", $83.7M + $30.7M spent per Checkbook."
+CISCO SMARTnet,Cisco,,Cisco's support contract product; Checkbook-only master (2026-09-30).
+Curriculum Associates Educational Software,Curriculum Associates,,"DOE master MA104020179770470, $61.3M: the vendor's own product line (i-Ready), named by vendor."
+HMH Software Program Line,HMH,,DOE Checkbook-only master (2026-09-30); Houghton Mifflin Harcourt trades as HMH.
+Houghton Mifflin Harcourt Software,HMH,,Same company as HMH Software Program Line.
+Pearson Assessment Platform,Pearson Assessment,,"NCS Pearson DOE assessment masters (2026-09-30); one product line, two spellings."
+Pearson Assessment System,Pearson Assessment,,Same NCS Pearson assessment line.
+Educational Software,(unidentified),1,"Generic description not a product: 36 DOE Checkbook-only masters, $79.8M (2026-09-30)."
+Administrative Software,(unidentified),1,"Generic description not a product: DOE Checkbook-only masters via CDW/SHI, $84.6M (2026-09-30)."
+Various IT Software/Hardware,(unidentified),1,Generic description not a product (OTI citywide IT purchasing via SHI).
+Various software products,(unidentified),1,Generic description not a product
+Educational software/assessment materials,(unidentified),1,Generic description not a product
+Miscellaneous admin software,(unidentified),1,Generic description not a product
+JOC tracking software,(unidentified),1,"Names no product (job-order-contracting tracking), $13.7M; left unidentified rather than guessed."
+CA Erwin Data Modeler,CA Erwin Data Modeler,,"Pins the display name: a Checkbook-only master spells it CA ERWIN (2026-09-30), which would otherwise relabel the family."
+Keefe Group Commissary Software,Keefe Commissary Software,,One product under two spellings (owner 2026-10-05: keep the shorter name)
+Keefe Commissary Software,Keefe Commissary Software,,The name kept for the Keefe commissary system

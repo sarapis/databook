@@ -348,6 +348,10 @@ UNTRACKED_TABLES = {
     "publishedwebsitedata": ("NYC Open Data Plan: Website Data", "socrata", "Reference"),
     "attendance":         ("School Attendance & Chronic Absenteeism", "socrata", "Schools"),
     "graduationoutcomes": ("Graduation Results, Cohorts 2012-2019", "socrata", "Schools"),
+    # Civil service (handoff 2026-10-19 §7 A3): read through build_provisionals.
+    "provisionals":       ("Charter Mandated Quarterly Report on Provisionals", "socrata", "HR/Payroll"),
+    # Agency vacancies (owner, 2026-10-28, D23): authorized FULL-TIME positions; modules/agencyvacancy.
+    "ftstaffinglevels":   ("Full-Time and Full-Time Equivalent Staffing Levels (OMB)", "socrata", "HR/Payroll"),
     "ll18payanddemo":     ("LL18 Pay & Demographics",  "socrata",  "HR/Payroll"),
     "positionschedule":   ("Position Schedule",        "socrata",  "HR/Payroll"),
     "capitalstrategy":    ("Ten-Year Capital Strategy", "socrata",  "Budget/Finance"),
@@ -404,11 +408,10 @@ UNTRACKED_TABLES = {
     "capitalprojectsmilestones": ("Capital Projects Milestones", "socrata", "Budget/Finance"),
     "fy2021mmragencyperformance": ("MMR Agency Performance (FY2021)", "socrata", "Performance"),
     "fy2021mmragencyresources":   ("MMR Agency Resources (FY2021)",   "socrata", "Performance"),
-    # FDNY Public Safety
-    "fire_causes":                ("Fire Causes",                     "socrata", "Public Safety"),
-    "fdny_inspections":           ("FDNY Inspections",                "socrata", "Public Safety"),
-    "fdny_violations":            ("FDNY Violations",                 "socrata", "Public Safety"),
-    "fire_incident_dispatch":     ("Fire Incident Dispatch",          "socrata", "Public Safety"),
+    # The four FDNY datasets (fire_causes, fdny_inspections, fdny_violations,
+    # fire_incident_dispatch) were RETIRED from here 2026-10-01: never ingested on
+    # prod, nothing reads them, and ssq6-fkht no longer publishes lat/lon —
+    # test_retired_fire_hooks.py.
 }
 
 # Socrata IDs and source URLs for datasets that were missing them
@@ -423,6 +426,10 @@ METADATA_CORRECTIONS = {
         "source_url": "https://data.cityofnewyork.us/api/views/gqq2-hgxd/rows.csv?accessType=DOWNLOAD"},
     "graduationoutcomes":   {"socrata_id": "mjm3-8dw8",
         "source_url": "https://data.cityofnewyork.us/api/views/mjm3-8dw8/rows.csv?accessType=DOWNLOAD"},
+    "provisionals":         {"socrata_id": "uxsm-hzx3",
+        "source_url": "https://data.cityofnewyork.us/api/views/uxsm-hzx3/rows.csv?accessType=DOWNLOAD"},
+    "ftstaffinglevels":     {"socrata_id": "2t2c-qih9",
+        "source_url": "https://data.cityofnewyork.us/api/views/2t2c-qih9/rows.csv?accessType=DOWNLOAD"},
     "cpdb_geometry_points":   {"socrata_id": "h2ic-zdws",
         "source_url": "https://data.cityofnewyork.us/api/views/h2ic-zdws/rows.csv?accessType=DOWNLOAD"},
     "cpdb_geometry_polygons": {"socrata_id": "9jkp-n57r",
@@ -459,14 +466,6 @@ METADATA_CORRECTIONS = {
         "source_url": "https://data.cityofnewyork.us/api/views/fi59-268w/rows.csv?accessType=DOWNLOAD"},
     "cpdb_commitments": {"socrata_id": "djxg-kcfi",
         "source_url": "https://data.cityofnewyork.us/api/views/djxg-kcfi/rows.csv?accessType=DOWNLOAD"},
-    "fire_causes": {"socrata_id": "ii3r-svjz",
-        "source_url": "https://data.cityofnewyork.us/api/views/ii3r-svjz/rows.csv?accessType=DOWNLOAD"},
-    "fdny_inspections": {"socrata_id": "ssq6-fkht",
-        "source_url": "https://data.cityofnewyork.us/api/views/ssq6-fkht/rows.csv?accessType=DOWNLOAD"},
-    "fdny_violations": {"socrata_id": "bi53-yph3",
-        "source_url": "https://data.cityofnewyork.us/api/views/bi53-yph3/rows.csv?accessType=DOWNLOAD"},
-    "fire_incident_dispatch": {"socrata_id": "8m42-w767",
-        "source_url": "https://data.cityofnewyork.us/api/views/8m42-w767/rows.csv?accessType=DOWNLOAD"},
 }
 
 # Duplicate registry entries — a second row pointing at a Socrata dataset that a
@@ -591,7 +590,7 @@ async def apply_registry_deactivations(conn):
     unconditionally today: measured against prod on 2026-07-28, its
     NORMALIZER_DATASET_IDS block would flip needs_normalization on 27 datasets
     (26 false→true, plus nycjobs true→false) and its UNTRACKED_TABLES block would
-    register 4 new fire datasets. Both are real ingest-behaviour changes, so they
+    have registered 4 new fire datasets (retired 2026-10-01). Both are real ingest-behaviour changes, so they
     stay on the populate path until that drift is reconciled deliberately.
 
     These two statements, by contrast, are pure and were verified to be a no-op
@@ -624,10 +623,79 @@ CAPITAL_DATASETS = [
 # calls, so declaring a dataset there and nowhere else registers NOTHING.
 GRADUATION_DATASETS = ["graduationoutcomes"]
 
+# Civil service (handoff 2026-10-19 §7 A3): DCAS's quarterly report on provisional
+# employees, 2008 onward, quarterly at source. build_provisionals derives the table
+# the pages read.
+CIVIL_SERVICE_DATASETS = ["provisionals"]
+
+# Agency vacancies (owner, 2026-10-28, D23; modules/agencyvacancy): OMB's staffing levels,
+# whose FULL-TIME rows are the Comptroller's authorized positions. `fteheadcount` (84ax-hg3y)
+# is full-time plus FTE and cannot stand in for it.
+STAFFING_DATASETS = ["ftstaffinglevels"]
+
 # ⚠ ONE list is what the registration loop walks. Adding a dataset means adding
 # it to a named list above AND to this one — a list declared but not unioned
 # here registers nothing, which is the same failure UNTRACKED_TABLES already has.
-EXPLICIT_DATASETS = CAPITAL_DATASETS + GRADUATION_DATASETS
+EXPLICIT_DATASETS = CAPITAL_DATASETS + GRADUATION_DATASETS + CIVIL_SERVICE_DATASETS + STAFFING_DATASETS
+
+# ⚠⚠ NORMALIZER DATASETS THE REGISTRY NEVER LEARNED ABOUT. The registry was seeded
+# from a June snapshot of the normalizer's datasets.json (`--populate`, a dev path
+# that is not on the box), so every dataset added to the normalizer since then
+# loaded through /import-csv with NO registry row: the scheduler never polled
+# them and /about/data never listed them. Measured 2026-10-03: 9 normalizer
+# datasets had no row; these 5 hold data on prod. Their rows mirror the
+# registered siblings (e.g. ceqrprojectmilestones, normalizer 307): socrata,
+# replace, needs_normalization false. table -> (display name, normalizer id,
+# socrata id, category).
+NORMALIZER_DATASETS = {
+    "ceqrprojects": ("CEQR Projects", 308, "gezn-7mgk", "Other"),
+    "sbscertifiedbiz": ("SBS Certified Business List", 310, "ci93-uc8s", "Procurement"),
+    "examschedule": ("Annual Examination Schedule", 311, "4ptz-hmtc", "HR/Payroll"),
+    "nyc-agencies-and-governance-organizations": (
+        "NYC Agencies and Governance Organizations", 328, "t3jq-9nkf", "Reference"),
+    "mmrindicators": ("Mayor's Management Report - Agency Performance Indicators", 288, "rbed-zzin",
+                      "Performance"),
+}
+# The other 4 normalizer datasets with no row, deliberately NOT registered:
+# registering one starts the scheduler polling it and queueing it to the
+# normalizer, and none has ever loaded a table into Databook (2026-10-03).
+NORMALIZER_NOT_REGISTERED = {
+    25: "capitalprojects - the retired Capital Project Detail series; never loaded",
+    248: "izoneschools - never loaded, no schedule in the normalizer",
+    290: "mmrspending - never loaded",
+    291: "citymeetings - a test dataset ('Test citymeetings.nyc')",
+}
+
+
+async def register_normalizer_datasets(conn):
+    """Register NORMALIZER_DATASETS (idempotent). Prints each row it creates or
+    changes, so a run states what it did rather than "ensured"."""
+    for table_name, (display_name, nid, socrata_id, category) in NORMALIZER_DATASETS.items():
+        before = await conn.fetchrow(
+            "SELECT normalizer_dataset_id, socrata_id, is_active FROM dataset_registry WHERE table_name = $1",
+            table_name)
+        await conn.execute("""
+            INSERT INTO dataset_registry (
+                table_name, display_name, source_type, category, socrata_id, source_url,
+                ingestion_mode, needs_normalization, normalizer_dataset_id, is_active,
+                last_ingested_at
+            ) VALUES ($1, $2, 'socrata', $3, $4, $5, 'replace', FALSE, $6, TRUE,
+                -- A NEW row starts from the table's last successful load, so the
+                -- scheduler does not treat it as never-ingested and reload it at once.
+                (SELECT max(ingested_at) FROM ingestion_log
+                 WHERE lower(table_name) = $1 AND status = 'success'))
+            ON CONFLICT (table_name) DO UPDATE SET
+                display_name = EXCLUDED.display_name, source_type = EXCLUDED.source_type,
+                category = EXCLUDED.category, socrata_id = EXCLUDED.socrata_id,
+                source_url = EXCLUDED.source_url, normalizer_dataset_id = EXCLUDED.normalizer_dataset_id,
+                is_active = TRUE
+        """, table_name, display_name, category, socrata_id,
+            f"https://data.cityofnewyork.us/api/views/{socrata_id}/rows.csv?accessType=DOWNLOAD", nid)
+        state = "created" if before is None else (
+            "unchanged" if (before["normalizer_dataset_id"], before["socrata_id"], before["is_active"])
+            == (nid, socrata_id, True) else "updated")
+        print(f"  {state}: {table_name} (normalizer {nid}, {socrata_id})")
+
 
 # Datasets wrongly parked in DATED_DATASETS that must be switched back ON.
 # ⚠ Removing a name from that list is NOT enough — deactivation already wrote
@@ -651,8 +719,9 @@ async def register_explicit_datasets(conn):
     here: the seed reported success and created none of the seven.
 
     ⚠ And promoting that whole function is NOT safe — measured previously, it
-    would flip `needs_normalization` on 27 prod rows and register four unrelated
-    fire datasets. So this registers a NAMED set instead, reading the same
+    would flip `needs_normalization` on 27 prod rows (and, until the fire
+    datasets were retired 2026-10-01, register four of them). So this registers
+    a NAMED set instead, reading the same
     `UNTRACKED_TABLES` / `METADATA_CORRECTIONS` declarations so there is still
     one place to describe a dataset.
 
@@ -777,52 +846,9 @@ async def register_untracked_tables(conn):
             print(f"  ✗ {table_name} normalizer_id: {e}")
     print(f"  Set normalizer_dataset_id for {norm_count} datasets")
 
-    # Ensure the PP→FB crosswalk table exists.
-    # Why: The dispatch enrichment hook (enrich_dispatch_hook) needs this
-    # pre-computed mapping to assign battalion_ids to dispatch records.
-    # The crosswalk is derived from polygon intersections between
-    # pp.geojson and fb.geojson — it only changes if district boundaries
-    # are redrawn, so it's safe to create once and leave.
-    crosswalk_exists = await conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
-        "WHERE table_name = 'pp_fb_crosswalk')")
-    if crosswalk_exists:
-        print("  ✓ pp_fb_crosswalk table already exists")
-    else:
-        print("  ⚠️  pp_fb_crosswalk missing — creating from GeoJSON...")
-        try:
-            import requests as _req
-            from shapely.geometry import shape as _shape
-            from shapely import STRtree as _STRtree
-
-            fb_gj = _req.get('https://map.databook.nyc/data/fb.geojson',
-                             timeout=30).json()
-            pp_gj = _req.get('https://map.databook.nyc/data/pp.geojson',
-                             timeout=30).json()
-
-            fb_polys = [_shape(f['geometry']) for f in fb_gj['features']]
-            fb_ids = [f['properties']['nameCol'] for f in fb_gj['features']]
-            tree = _STRtree(fb_polys)
-
-            await conn.execute(
-                "CREATE TABLE pp_fb_crosswalk "
-                "(pp_id TEXT PRIMARY KEY, fb_ids TEXT[])")
-            for feat in pp_gj['features']:
-                pp_id = feat['properties']['nameCol']
-                pp_geom = _shape(feat['geometry'])
-                hits = tree.query(pp_geom)
-                matching = [fb_ids[i] for i in hits
-                            if fb_polys[i].intersects(pp_geom)]
-                if matching:
-                    await conn.execute(
-                        "INSERT INTO pp_fb_crosswalk VALUES ($1, $2)",
-                        pp_id, sorted(matching))
-            cnt = await conn.fetchval(
-                "SELECT count(*) FROM pp_fb_crosswalk")
-            print(f"  ✓ Created pp_fb_crosswalk with {cnt} rows")
-        except Exception as e:
-            print(f"  ✗ pp_fb_crosswalk creation failed: {e}")
-
+    # The pp_fb_crosswalk builder (shapely over map.databook.nyc pp/fb geojson)
+    # was RETIRED 2026-10-01 with the FDNY dispatch hook, its only reader; the
+    # table never existed on prod — test_retired_fire_hooks.py.
 
 async def sync_table_stats(conn):
     """
@@ -892,7 +918,7 @@ async def main():
     parser.add_argument(
         '--datasets-json',
         default=os.path.expanduser(
-            '~/Antigravity/Databook Pipeline/normalizer/data/datasets.json'
+            '~/src/Databook Pipeline/normalizer/data/datasets.json'
         ),
         help='Path to normalizer datasets.json'
     )
@@ -934,6 +960,8 @@ async def main():
         print("\nApplying registry deactivations...")
         await apply_registry_deactivations(conn)
         await register_explicit_datasets(conn)
+        print("\nRegistering normalizer datasets...")
+        await register_normalizer_datasets(conn)
 
         if args.sync_stats or args.populate:
             await sync_table_stats(conn)

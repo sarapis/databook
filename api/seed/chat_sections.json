@@ -1,0 +1,213 @@
+{
+  "_comment": [
+    "The chat's sections, for the Databook Maintenance site's Chat sections page and the MCP tools page's",
+    "'offered in' column (routers/evals_public.py, modules/chattools). Since #1617 (2026-12-05) every MCP tool",
+    "group is in the chat by default: a live section is either one of agent/scope.py's three routed areas (its",
+    "tools equal scope.area_tools) or names its MCP `group` (its tools equal that group's, less the floor:",
+    "tools that write or name employees). test_chat_tools.py fails otherwise: change both together. An admin",
+    "may still switch one tool off at /admin/ask/tools; this file lists what is on by default.",
+    "`doc` is the section's part of the site's adding-a-section document."
+  ],
+  "sections": [
+    {
+      "key": "digital_services",
+      "name": "Digital Services",
+      "state": "live",
+      "doc": "steps",
+      "note": "Technology contracts, products, data purchases, master agreements, agencies' digital profiles, and open-source alternatives (with the govoss.cat catalogue).",
+      "tools": [
+        "about_databook",
+        "get_agency_digital_profile",
+        "get_call_center_lens",
+        "get_contract_details",
+        "get_data_purchases",
+        "get_digital_services_overview",
+        "get_entry",
+        "get_master_agreements",
+        "get_open_solicitations",
+        "get_open_source_alternatives",
+        "get_opportunities",
+        "get_organization_notices",
+        "get_product_families",
+        "get_product_family",
+        "get_renewal_queue",
+        "get_stats",
+        "get_technology_vendors",
+        "get_vendor_profile",
+        "get_web_estate_host",
+        "list_sources",
+        "search_entries",
+        "search_notices",
+        "search_organizations",
+        "search_solicitations",
+        "search_technology_contracts"
+      ]
+    },
+    {
+      "key": "procurement",
+      "name": "Procurement",
+      "state": "live",
+      "doc": "steps",
+      "note": "Any City contract, vendor, payment, solicitation or procurement notice.",
+      "tools": [
+        "about_databook",
+        "get_agency_procurement",
+        "get_contract_details",
+        "get_contract_stats",
+        "get_master_agreements",
+        "get_mwbe_spending",
+        "get_notice_stats",
+        "get_open_solicitations",
+        "get_organization_notices",
+        "get_solicitation_details",
+        "get_spending",
+        "get_vendor_profile",
+        "search_contracts",
+        "search_notices",
+        "search_organizations",
+        "search_solicitations",
+        "search_vendors"
+      ]
+    },
+    {
+      "key": "notices",
+      "name": "Notices beyond procurement",
+      "state": "live",
+      "doc": "notices",
+      "group": "notices",
+      "note": "City Record notices of every kind, notice counts, and the public hearings and meetings agencies publish.",
+      "tools": [
+        "get_notice_stats",
+        "get_organization_notices",
+        "get_recent_events",
+        "search_notices"
+      ]
+    },
+    {
+      "key": "orgs",
+      "name": "Organizations and profiles",
+      "state": "live",
+      "doc": "orgs",
+      "group": "organizations",
+      "note": "City organizations: their profiles, who leads them (Green Book), their City Record notices and what their own newsrooms publish. No tool that names an employee.",
+      "tools": [
+        "get_agency_leadership",
+        "get_organization_notices",
+        "get_organization_profile",
+        "search_city_news",
+        "search_organizations"
+      ]
+    },
+    {
+      "key": "capital",
+      "name": "Capital projects",
+      "state": "live",
+      "doc": "capital",
+      "group": "capital",
+      "note": "Capital projects: one project, an agency's capital programme, a district's projects, flood resilience.",
+      "tools": [
+        "get_agency_projects",
+        "get_capital_district",
+        "get_flood_resilience_projects",
+        "get_project_details",
+        "search_capital_projects"
+      ]
+    },
+    {
+      "key": "budget",
+      "name": "Budget",
+      "state": "live",
+      "doc": "budget",
+      "group": "budget",
+      "note": "The expense budget by agency and year, agencies ranked by budget, City revenue, and what the City paid.",
+      "tools": [
+        "compare_agency_budgets",
+        "get_agency_budget",
+        "get_city_revenue",
+        "get_spending"
+      ]
+    },
+    {
+      "key": "civil_service",
+      "name": "Civil service, titles and jobs",
+      "state": "live",
+      "doc": "people",
+      "note": "Civil service titles, exams, eligible lists, provisionals, pay (budgeted, Civil List and payroll statistics) and City job postings. No tool that names a person.",
+      "tools": [
+        "about_databook",
+        "find_titles",
+        "get_agency_workforce",
+        "get_exams",
+        "get_job_details",
+        "get_provisionals",
+        "get_salary_stats",
+        "get_title_profile",
+        "search_civil_titles",
+        "search_jobs",
+        "search_organizations"
+      ]
+    },
+    {
+      "key": "council",
+      "name": "The Council and legislation",
+      "state": "live",
+      "doc": "council",
+      "group": "council",
+      "note": "Council bills, local laws, votes, members, hearings and hearing briefs.",
+      "tools": [
+        "get_council_member",
+        "get_hearing_briefing",
+        "get_hearing_detail",
+        "get_legislation_detail",
+        "get_local_laws",
+        "get_recent_legislation",
+        "get_upcoming_hearings",
+        "search_legislation"
+      ]
+    },
+    {
+      "key": "places",
+      "name": "Schools, facilities and places",
+      "state": "live",
+      "doc": "places",
+      "group": "places",
+      "note": "Buildings and their owners and managing agents, schools, City facilities, district profiles and data, public safety and housing built.",
+      "tools": [
+        "find_building",
+        "get_building",
+        "get_capital_district",
+        "get_district_data",
+        "get_district_profile",
+        "get_facility_types",
+        "get_flood_resilience_projects",
+        "get_housing_development",
+        "get_owner",
+        "get_public_safety",
+        "get_school_stats",
+        "search_facilities",
+        "search_schools"
+      ]
+    },
+    {
+      "key": "about",
+      "name": "Databook itself",
+      "state": "live",
+      "group": "about",
+      "doc": "adding",
+      "note": "Databook's Help, what data it holds, and its public project sites.",
+      "tools": [
+        "about_databook",
+        "get_database_overview",
+        "list_project_sites",
+        "read_project_site"
+      ]
+    },
+    {
+      "key": "nycha",
+      "name": "NYCHA",
+      "state": "out",
+      "doc": "nycha",
+      "note": "Kept out of the chat (owner, 2026-10-07)."
+    }
+  ]
+}

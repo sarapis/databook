@@ -20,8 +20,13 @@
     $programs = $d['programs'] ?? [];
     $vendorRows = $d['vendors'] ?? [];
     $reviewed = (int) ($d['reviewed'] ?? 0);
+    // ⚠ `reviewed` counts EVERY hand-classified row, inside and outside the
+    // boundary. The sentence below is about the outside half, so it counts that
+    // half itself -- it once printed the whole count as "placed outside by hand".
+    $reviewedOutside = count(array_filter($d['contracts'] ?? [],
+        fn ($r) => empty($r['inside']) && !empty($r['reviewed'])));
 
-    $m = function ($v) { return '$' . number_format(((float) $v) / 1000000, 2) . 'M'; };
+    $m = \App\Custom\Money::short(...);
     $pct = function ($a, $b) {
         $b = (float) $b;
         return $b > 0 ? number_format(100 * ((float) $a) / $b, 0) . '%' : '—';
@@ -32,7 +37,7 @@
     <h1 class="db-profile-title">What the City buys when it buys a phone line</h1>
 
     @if(!$ok)
-        <x-db.alert kind="info">This lens is not available right now.</x-db.alert>
+        <x-db.alert tone="info">This lens is not available right now.</x-db.alert>
     @else
     <p class="db-page-lead">
         Some City services reach the public by telephone. This page follows
@@ -65,8 +70,8 @@
         elsewhere in this section.</strong> These are contracts the classification put
         outside "how NYC buys technology" on purpose. They are shown here so the boundary
         can be seen, not so it can be counted back in.
-        {{ $reviewed }} of the {{ number_format($all['contracts']) }} were placed outside
-        by hand rather than by the classifier.
+        {{ number_format($reviewedOutside) }} of the {{ number_format($out['contracts']) }} outside
+        were placed there by hand rather than by the classifier.
     </p>
 
     <h2 class="db-section-title mt-4">The rule the boundary is following</h2>
@@ -200,9 +205,8 @@
     <h2 class="db-section-title mt-4">By vendor</h2>
     <p class="db-page-lead">
         <strong>These are the phone-service contracts only, not each vendor's City
-        business.</strong> Safe Horizon holds 107 contracts worth $441.3M and The Mental
-        Health Association 34 worth $315.1M &mdash; almost none of them phone lines.
-        Reading a vendor's whole book into one program is the error this table is
+        business.</strong> The large social-service providers here hold many other City
+        contracts, almost none of them phone lines. Reading a vendor's whole book into one program is the error this table is
         scoped to avoid.
     </p>
     <div class="table-responsive">
@@ -257,7 +261,7 @@
                 @endphp
                 <tr>
                     <td>{{ $r['title'] }}</td>
-                    <td>{{ $r['agency'] }}</td>
+                    <td>@if ($ah = \App\Custom\DigitalServicesScope::agencyHref($r['agency']))<a href="{{ $ah }}">{{ $r['agency'] }}</a>@else{{ $r['agency'] }}@endif</td>
                     <td>{{ $r['vendor'] }}</td>
                     <td>{{ $r['kind'] }}</td>
                     <td><span class="db-badge {{ $tone }}">{{ $badge }}</span></td>

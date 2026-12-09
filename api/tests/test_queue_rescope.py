@@ -308,18 +308,20 @@ def test_the_queue_resolves_class_through_licenseclass_at_product_grain():
     assert 'license_product_class' in code, \
         "the queue reads only family classes — product overrides are the fix for " \
         "Microsoft's support tail and must be consulted"
-    assert re.search(r'licenseclass\.resolve\(\s*product,\s*family,\s*prod_classes,\s*fam_classes\s*\)', code), \
+    assert re.search(r'licenseclass\.resolve\(\s*product,\s*family,\s*prod_classes,\s*fam_classes\s*(,\s*line=[^)]*\)\s*)?\)', code), \
         "resolve() is no longer given both layers in the documented order"
 
 
 def test_the_view_hides_the_replaceability_rating_outside_software_licence():
     """The API withdrawing the flag is half of it; the dossier still rendering
     "High replaceability" would contradict the withdrawn flag on the same row."""
-    view = os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-review.blade.php')
+    # The queue's own page went with Opportunities step 6: a renewal's dossier is
+    # review/opportunity.blade.php (the Workspace's Opportunities task).
+    view = os.path.join(ROOT, 'app/resources/views/review/opportunity.blade.php')
     src = open(view, encoding='utf-8').read()
     assert re.search(r"\$showBvb\s*=.*software-licence", src, re.S), \
         "the view no longer gates the build-vs-buy block on the purchase class"
-    assert '@if($showBvb)' in src, "the build-vs-buy block is no longer gated"
+    assert '@if ($showBvb)' in src, "the build-vs-buy block is no longer gated"
 
 
 # ------------------------------------------------------------- 4. the scope
@@ -370,11 +372,8 @@ def test_the_payload_states_its_scope_and_the_page_reads_it_from_there():
     body = _function_body(code, '_expiring')
     assert '"scope"' in body and 'qsc.mode' in body, \
         "the queue payload no longer reports which scope produced it"
-
-    view = os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-review.blade.php')
-    src = open(view, encoding='utf-8').read()
-    assert "$expiring['scope']" in src, "the view no longer reads the scope from the payload"
-    assert '$expPositiveScope' in src, "the scope-dependent copy is gone"
+    # (The queue's own page, which stated the scope, went with Opportunities step 6; the
+    # Contracts page states the section's scope through sub.digital-scope-note.)
 
 
 def test_the_retired_nontech_disclosure_is_replaced_not_deleted():
@@ -383,15 +382,7 @@ def test_the_retired_nontech_disclosure_is_replaced_not_deleted():
     honesty device silently is not the same as retiring it: the page must state that
     nothing is filtered out, and must still SHOUT if the measured number is ever
     non-zero on the positive scope, because that would mean the scope is broken."""
-    view = os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-review.blade.php')
-    src = open(view, encoding='utf-8').read()
-    assert 'Nothing is filtered out of this queue' in src, \
-        "the replacement scope statement is gone — the disclosure was dropped, not retired"
-    # The measured value is still consulted, so a broken scope cannot hide.
-    scope_block = src[src.index('Nothing is filtered out of this queue'):]
-    assert "nontech_excluded" in scope_block[:1200], \
-        "the positive-scope copy no longer checks the measured non-tech count"
-
+    # (The queue's own page, which printed it, went with Opportunities step 6.)
     # And the API must keep MEASURING it rather than hardcoding zero.
     code = _strip_comments(open(OCE, encoding='utf-8').read())
     assert "sum(1 for e in enriched if e['tech_relevant'] is False)" in code, \
@@ -405,12 +396,12 @@ def test_licence_rows_link_to_their_family_page():
     curated merge renaming a family cannot break every link."""
     code = _strip_comments(open(OCE, encoding='utf-8').read())
     assert "'license_family_slug'" in code, "the payload carries no family slug"
-    assert 'slug, is_generic FROM license_family' in code, \
+    assert 'slug, is_generic, product_line FROM license_family' in code, \
         "the family lookup no longer selects the slug (and the generic flag)"
 
-    view = os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-review.blade.php')
+    # The queue's own page went with Opportunities step 6: a renewal's dossier is
+    # review/opportunity.blade.php (the Workspace's Opportunities task).
+    view = os.path.join(ROOT, 'app/resources/views/review/opportunity.blade.php')
     src = open(view, encoding='utf-8').read()
-    # route renamed .license-family -> .product-family in the 2026-08-21 reorg
-    assert "research.digital-reform.product-family" in src, \
-        "licence rows no longer link to their family page"
-    assert "license_family_slug" in src, "the link is built from something other than the slug"
+    assert "\\App\\Custom\\FamilyLink::href($product['slug'] ?? '')" in src, \
+        "a renewal's dossier no longer links its product line's page by slug"

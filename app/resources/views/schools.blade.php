@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="A webpage for NYC schools" />
-	<meta rel="canonical" href="{!! route('schools') !!}" />
 @endsection
 
 
@@ -24,14 +23,15 @@
 	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/buttons.colVis.min.js"></script>
 	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
 
+	@include('sub.address-districts-js')
 	<script>
 
 		var datatable = null
-		var dataurl = '{!! $url !!}'
-		var datasets = {!! json_encode(array_values($datasets)) !!}
-		var tblStatsUrls = {!! json_encode($tblStatsUrls) !!}
+		var dataurl = {{ Js::from($url) }}
+		var datasets = {{ Js::from(array_values($datasets)) }}
+		var tblStatsUrls = {{ Js::from($tblStatsUrls) }}
 		// ⚠⚠ THE TABLE'S FETCH AND THE MAP'S STYLE LOAD ARE A RACE.
-		// `projectsMapInit()` adds the `route` source inside mapbox's `load`
+		// `projectsMapInit()` adds the `route` source inside MapLibre's `load`
 		// event; `drawProjects()` calls `projectsMapDrawFeatures`, which does
 		// `map.getSource('route').setData`. The DataTable's `draw` event fires as
 		// soon as its AJAX lands, and that regularly beats the style -- measured
@@ -72,16 +72,7 @@
 				return
 			}
 
-			$.ajax({
-				url: 'https://api.nyc.gov/geo/geoclient/v1/search.json',
-				data: {input: addr},
-				headers: {'Ocp-Apim-Subscription-Key': '{{ config('apis.geoclient_key') }}'},
-				success: function (dd) {
-					if (dd.status != 'OK') {
-						addrSearchPopover('Not found, please try again')
-						return
-					}
-					r = dd.results[0].response
+			dbAddressLookup(addr, function (r) {
 					var addr = `${r.houseNumber} ${r.firstStreetNameNormalized}, ${r.uspsPreferredCityName}`.replace('  ', ' ').replace(' ,', '')
 					var description = `
 						<h4 style="font-size:18px;">${addr}</h4>
@@ -108,7 +99,7 @@
 							<tr><th scope="row">Congressional District</th><td>${r.congressionalDistrict}</td></tr>
 							<tr><th scope="row">Police Precinct</th><td>${r.policePrecinct}</td></tr>
 							<tr><th scope="row">Sanitation District</th><td>${r.sanitationDistrict}</td></tr>
-							<tr><th scope="row">Fire Battilion</th><td>${r.fireBattalion}</td></tr>
+							<tr><th scope="row">Fire Company</th><td>${r.fireCompany}</td></tr>
 							<tr><th scope="row">Health Center District</th><td>${r.healthCenterDistrict}</td></tr>
 						</tbody></table>`
 
@@ -126,13 +117,12 @@
 					if (popup)
 						popup.remove()
 
-					popup = new mapboxgl.Popup()
+					popup = new maplibregl.Popup()
 						.setLngLat([r.longitude,r.latitude])
 						.setHTML(description)
 						.addTo(map)
 
-				}
-			});
+			}, function () { addrSearchPopover('Not found, please try again') });
 		}
 
 
@@ -210,45 +200,19 @@
 				@if ($details['filters'])
 					,
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						var flt = DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
 						});
+						if (Object.keys(flt).length) { $('div.toolbar').insertAfter('#myTable_filter'); }
 						$("div.toolbar .row").append('');
 
 						@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -260,7 +224,7 @@
 
 				@if ($details['order'] ?? null)
 					,
-					order: {!! json_encode($details['order']) !!}
+					order: {{ Js::from($details['order']) }}
 				@endif
 			});
 
@@ -329,7 +293,7 @@
 				{{-- ⚠ `schoolStatTiles` (script.js) owns the read, because this
 				     block was duplicated verbatim in distsection.blade.php and both
 				     copies dereferenced `resp.data[0]` unguarded. --}}
-				fapireq('{!! $sdStatsUrl !!}', function (resp) {
+				fapireq({{ Js::from($sdStatsUrl) }}, function (resp) {
 					schoolStatTiles(resp, 'schoolStatsNote')
 				})
 			@endif
@@ -339,7 +303,7 @@
 			// Initialize Map
 			projectsMapInit();
 			// `load` may already have fired by the time this binds; `loaded()`
-			// covers that, and mapbox no-ops a late `on('load')` handler.
+			// covers that, and MapLibre no-ops a late `on('load')` handler.
 			if (typeof map !== 'undefined') {
 				if (map.loaded && map.loaded()) { SCH_MAP_READY = true; schDrawWhenReady(null); }
 				map.on('load', function () { SCH_MAP_READY = true; schDrawWhenReady(null); });
@@ -417,19 +381,14 @@
 			}
 			var features = [];
 			
-			// Define color palette for school categories
-			const categoryColors = {
-				'Elementary': '#4e79a7',      // Blue
-				'Junior High-Intermediate-Middle': '#f28e2b', // Orange
-				'High school': '#e15759',     // Red
-				'K-12 all grades': '#76b7b2', // Teal
-				'K-8': '#59a14f',             // Green
-				'Early Childhood': '#edc948', // Yellow
-				'Secondary School': '#b07aa1',// Purple
-				'Collaborative or Multi-graded': '#ff9da7', // Pink
-				'Ungraded': '#9c755f'         // Brown
-			};
-			const defaultColor = '#bab0ac'; // Gray
+			// School levels (the school register's, api modules/schoolregister.LEVELS) in the design
+			// system's categorical palette (js/db-charts.js), in order; an unknown one takes its
+			// "not identified" grey.
+			const categoryColors = {};
+			['Elementary', 'Middle', 'High school', 'K-12', 'K-8', 'Early childhood', 'Secondary (6-12)',
+			 'Transfer high school', 'Special education (District 75)']
+				.forEach(function (c, i) { categoryColors[c] = DBChart.palette[i]; });
+			const defaultColor = DBChart.sliceUnknown;
 
 			api.rows('', modifier).data().each(function (r, i) {
 				if (r['GEO_JSON']) {
@@ -457,12 +416,8 @@
 
 	<div class="inner_container">
 		<div class="container">
-			<div class="row justify-content-center">
-				<div class="col-md-12 organization_data">
-					<h2>NYC Schools</h2>
-					<p class="lead">We’ve created profiles for all NYC schools that combines data from over a dozen datasets from multiple city agencies.</p>
-				</div>
-			</div>
+			<x-db.page-head title="Schools"
+				description="A profile for every NYC public school, combining more than a dozen datasets from several City agencies." />
 
 
 			<div id="stats_collapse" class="collapse show mt-2 mb-4">
@@ -473,6 +428,7 @@
 								<div class="card-text text-center">
 									# of Schools
 									<h2 id="schools_no" class="prj_stat">&nbsp;</h2>
+									<div id="schools_no_sub" class="small text-muted"></div>
 								</div>
 							</div>
 						</div>
@@ -484,6 +440,7 @@
 								<div class="card-text text-center">
 									# of Students
 									<h2 id="students_no" class="prj_stat">&nbsp;</h2>
+									<div id="students_no_sub" class="small text-muted"></div>
 								</div>
 							</div>
 						</div>
@@ -493,8 +450,9 @@
 						<div class="card mb-2">
 							<div class="card-body">
 								<div class="card-text text-center">
-									# of Projects
+									<x-db.term slug="school-capital-project">Projects</x-db.term>
 									<h2 id="prj_no" class="prj_stat">&nbsp;</h2>
+									<div id="prj_no_sub" class="small text-muted"></div>
 								</div>
 							</div>
 						</div>
@@ -506,6 +464,7 @@
 								<div class="card-text text-center">
 									Projects Budget
 									<h2 id="prj_budget" class="prj_stat">&nbsp;</h2>
+									<div id="prj_budget_sub" class="small text-muted"></div>
 								</div>
 							</div>
 						</div>
@@ -517,6 +476,7 @@
 								<div class="card-text text-center">
 									Project Costs
 									<h2 id="prj_costs" class="prj_stat">&nbsp;</h2>
+									<div id="prj_costs_sub" class="small text-muted"></div>
 								</div>
 							</div>
 						</div>
@@ -526,8 +486,9 @@
 						<div class="card mb-2">
 							<div class="card-body">
 								<div class="card-text text-center">
-									Project Cost per Student
+									Project Cost per Student <x-db.provenance-mark tier="derived"><p class="mb-0">Calculated by Databook: the projects' spending to date divided by the students in the SCA's newest enrollment report.</p></x-db.provenance-mark>
 									<h2 id="pcosts_per_student" class="prj_stat">&nbsp;</h2>
+									<div id="pcosts_per_student_sub" class="small text-muted"></div>
 								</div>
 							</div>
 						</div>
@@ -540,6 +501,7 @@
 				<div class="row justify-content-center">
 					<div class="col-md-12">
 						<p id="schoolStatsNote" class="text-center text-muted small mb-0" style="display:none;"></p>
+						@include('partials.school-project-sources', ['class' => 'text-center mt-1'])
 					</div>
 				</div>
 
@@ -567,7 +529,7 @@
 					     The old panel had none, so this page showed boundary toggles with no
 					     colour swatches at all. --}}
 					<div class="db-map-control" id="boundaries-control" style="top: var(--db-space-2); right: var(--db-space-2);">
-						<button type="button" class="db-btn db-btn-outline db-btn-sm" id="boundaries-toggle" aria-haspopup="true" aria-expanded="false" style="background:#fff;">
+						<button type="button" class="db-btn db-btn-outline db-btn-sm" id="boundaries-toggle" aria-haspopup="true" aria-expanded="false" style="background:var(--db-white);">
 							<i class="bi bi-bounding-box-circles"></i> Show District Boundaries <i class="bi bi-chevron-down db-caret"></i>
 						</button>
 						<div class="db-map-control-menu" id="boundaries_controls">
@@ -603,7 +565,7 @@
 			</div>
 
 
-			<div class="row justify-content-center map_right">
+			<div class="row justify-content-center map_right mt-4">
 				<div id="data_container" class="col-12">
 					<div class="table-responsive" style="position:relative;">
 						<div class="filter_icon">

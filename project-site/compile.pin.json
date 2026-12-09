@@ -1,0 +1,41 @@
+{
+  "source": "sarapis/collab-template",
+  "tag": "v1.13.4",
+  "commit": "8d232e41786f5a2bd246069bf10d04ed80b18067",
+  "map": {
+    "packages/compile/": "compile/",
+    "conformance/": "conformance/",
+    "scripts/template-pin.mjs": "scripts/template-pin.mjs"
+  },
+  "files": {
+    "conformance/build.mjs": "dc610bb011e60322ebde500e7daeb0b13b85636cc264998409a184a3fa1defa7",
+    "conformance/compiler.mjs": "9e32c8814a7deb26f3eed795c0d9dc73b1e5d551b235a8fe157513be89b6520c",
+    "conformance/conformance.test.js": "82f531509fa8385eafad3a78aa42f95ee5ed14700ef6af752b24d1b826cde41a",
+    "conformance/digest.mjs": "7e1e29aaec82bd9c3a0ca8557704b79795e15b8d402f9a2fa11c120e38074cd6",
+    "conformance/expected/digest.json": "e9324aea17332dbe63c6141b4bd08649bbeae42bc9c4e4fdd58932b2277dc70f",
+    "conformance/expected/fragments/activity/2026-09-14-started.html": "6db68058a54ca0374edc4d4610134fd680ded1baad99b67083743febae5c27e2",
+    "conformance/expected/fragments/decisions/2026-09-17-monthly.html": "ccd0a6c84ba956005c8f0cefa102bb2300bb041c7ab35819ccb96ca7872481d6",
+    "conformance/expected/fragments/guide.html": "e576351e915703ca5e1ed96cc7f693ea522183ed57fb8fe144b47197a25eabfe",
+    "conformance/expected/fragments/start.html": "1922240e9aa0859249373e03df34aaf9fdbd1e960df864b73ffdf5af620acf09",
+    "conformance/expected/fragments/summary.html": "c38db21e124c99bfc05007c88cd4d583845d9b8bd674507b68e36957cf7c2648",
+    "conformance/expected/manifest.json": "21f68391055494582ab721bfc19d3e008afdd738071364a12de1049111906db1",
+    "conformance/expected/sections.json": "b1cacb9b3b6f52f92e39f6804514aa41db3e3ab4d1dc22fe2a2624088304d95d",
+    "conformance/sample/content/activity/2026-09-14-started.md": "2faf98531c6e925052c81f50b27ebcdf4f71ecfe457740d0a2c12ed91eb9b215",
+    "conformance/sample/content/decisions/2026-09-17-monthly.md": "5db6dfcef0b99d61d86664a615adf4dca36a4aab403307f2683a02298abdc847",
+    "conformance/sample/content/guide.md": "801c1d3953f5f6fbb2dce9a18bb50911a792ec7f29a91553258313c44fcaf526",
+    "conformance/sample/content/questions.lock": "def095a8c203af2e5d5f4b9bd37ed14f8823084b0c9b225be5e3a31b60d1fc17",
+    "conformance/sample/content/summary.md": "aac570a7e3751b0dfa59f3fc144f6073bde2476552065d4e7139da8056c40c46",
+    "conformance/sample/README.md": "0486a7ad64e14930b667416291847a4b2485af7309bccdad5f27e8c909cba989",
+    "conformance/sample/site.config.yml": "ab459811b870f1f8e900e96097c80851eb4146a02e6b94a166267dae3ac66b07",
+    "packages/compile/package.json": "5e92894baacbfc3f8a9b85008490a27f5c4c6a1f5d3c0a06df47e02c606ca349",
+    "packages/compile/src/attrs.js": "9a03068195c09fd4a66d00f3c879313498150c654477b2effa609865f427a548",
+    "packages/compile/src/cli.js": "97744161331f89f7396eb2366355f70001a18b5d1b8196a9a10d2f6754e448eb",
+    "packages/compile/src/core.js": "6f7788847360a54829dc9357a9eef045c4fbdca709f5d00975277dd28c62eca6",
+    "packages/compile/src/headings.js": "80776d370ec389e8bb2cff41eb8f1d892f96a90659bfaca68abcd75d72aafd43",
+    "packages/compile/src/index.js": "7b30a9ccc5bf25cc931b8c6f31d882a7f8c3894b676fc410ad057e6917c1fa1c",
+    "packages/compile/src/lock.js": "7e23e14e3a111706bd40acbe594e18ef7c2e3530b2809d80e07bd16deb056baf",
+    "packages/compile/src/questions.js": "23d0d5c62f35e4e57c23d976fea918a51c283b3004a8c0ffbfffafd5362d6c31",
+    "packages/compile/test/compile.test.js": "acd88375319ca21049116ae3a9ae0a0e5cb083c58a3dccd19ab4d2c77c1427c9",
+    "scripts/template-pin.mjs": "ab67798b75efe95e8bdb91c4d381b0c5826463389af884ca2fe51da2514b110e"
+  }
+}

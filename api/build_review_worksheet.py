@@ -28,6 +28,7 @@ import sys
 
 from modules import autoload  # noqa: F401,E402
 from modules import dbcreds  # noqa: E402
+from modules import contractkind  # noqa: E402
 from config import Config  # noqa: E402
 import asyncpg  # noqa: E402
 
@@ -75,7 +76,9 @@ async def main():
     existing = load_existing()
     conn = await asyncpg.connect(**dbcreds.settings(Config.db))
     try:
-        rows = await conn.fetch("""
+        rows = await conn.fetch(f"""
+            -- Committed money only: a master agreement's registered amount is not
+            -- added to it (audit B2, test_committed_money_sums.py).
             WITH c AS (
                 SELECT DISTINCT ON (contract_id) contract_id, current_amount,
                        award_amount, agency, vendor_name, contract_title
@@ -85,7 +88,8 @@ async def main():
             SELECT lf.family,
                    max(lf.slug)                                   AS slug,
                    count(*)                                       AS contracts,
-                   sum(coalesce(c.current_amount,c.award_amount,0)) AS value,
+                   sum(coalesce(c.current_amount,c.award_amount,0))
+                       FILTER (WHERE NOT {contractkind.sql_is_master('c.contract_id')}) AS value,
                    count(DISTINCT c.agency)                       AS agencies,
                    bool_or(lf.is_generic)                         AS is_generic,
                    max(k.class)                                   AS purchase_class,
@@ -104,7 +108,7 @@ async def main():
             LEFT JOIN license_family_description d ON d.family = lf.family
             WHERE e.is_license
             GROUP BY lf.family
-            ORDER BY sum(coalesce(c.current_amount,c.award_amount,0)) DESC
+            ORDER BY value DESC NULLS LAST, lf.family
         """)
         if not rows:
             print("REFUSING: no licence families found")

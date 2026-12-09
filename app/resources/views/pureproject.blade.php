@@ -2,7 +2,6 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! $canonicalUrl !!}" />
 @endsection
 
 @section('menubar')
@@ -26,7 +25,7 @@
 			['Spent',              $p['spent_total'] ?? null],
 			['Spent (Checkbook NYC)', $p['spent_total_checkbooknyc'] ?? null],
 		];
-		$dateRange = trim(($p['mindate'] ?? '') . (($p['mindate'] ?? '') && ($p['maxdate'] ?? '') ? ' – ' : '') . ($p['maxdate'] ?? ''));
+		$dateRange = trim((\App\Custom\DateText::date($p['mindate'] ?? null) ?? '') . (($p['mindate'] ?? '') && ($p['maxdate'] ?? '') ? ' – ' : '') . (\App\Custom\DateText::date($p['maxdate'] ?? null) ?? ''));
 	@endphp
 
 	<div class="inner_container">
@@ -83,7 +82,6 @@
 								@endif
 								@if ($dateRange)<dt>Timeline</dt><dd>{{ $dateRange }}</dd>@endif
 							</dl>
-							<p class="mt-3 mb-0"><a href="https://airtable.com/shrWWa3rNJFGSFObd?prefill_project_id={{ $prjId }}" class="db-btn db-btn-sm db-btn-outline" target="_blank" rel="nofollow">Suggest a change</a></p>
 						</div>
 					</div>
 					@if ($dataset)
@@ -101,7 +99,7 @@
 				return '$' + Number(v).toLocaleString('en-US', {maximumFractionDigits: 0});
 			}
 			$('#commitments').DataTable({
-				ajax: function (url, cb) { fapireq("{!! $commUrl !!}", cb); },
+				ajax: function (url, cb) { fapireq({{ Js::from($commUrl) }}, cb); },
 				deferRender: true,
 				dom: 'rt',
 				order: [],
@@ -118,5 +116,5 @@
 			});
 		});
 	</script>
-	<script type="application/ld+json">{!! json_encode($schema ?? []) !!}</script>
+	<script type="application/ld+json">@json($schema ?? [])</script>
 @endsection

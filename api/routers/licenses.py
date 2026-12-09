@@ -30,6 +30,7 @@ import io
 import asyncio
 import logging
 import os
+import re
 import time
 
 from fastapi import APIRouter, Query, Response
@@ -46,7 +47,13 @@ from modules import pipelinevehicles
 # live there; do not reimplement the merge here.
 from modules import resellers
 from modules import agencyalias
+from modules import contractkind
+from modules import familyslug
+from modules import assessmentunit  # owner ruling 5: an assessment's unit, resolved now
 from modules import vendorids
+from modules import procmethod  # route labels: one owner (test_identity_grouping)
+from modules import masterfigures  # a master's figures: their source and as-of, one owner
+from modules import spendgrain  # City payments only: never a prime-reported sub row
 from modules.duckpool import to_duckdb_thread
 from modules.errfmt import exc_str
 # ⚠ IMPORTED, NOT REIMPLEMENTED. `_fy_of` is the site's one definition of the NYC
@@ -73,18 +80,19 @@ _CONTRACTS = """
     SELECT DISTINCT ON (contract_id)
            contract_id, normalized_contract_id, epin, contract_title, agency,
            vendor_name, award_amount, current_amount, start_date, end_date,
-           procurement_method, contract_type
+           pending_end_date, procurement_method, contract_type, status
     FROM contracts
     WHERE contract_id IS NOT NULL
     ORDER BY contract_id, coalesce(current_amount,0) DESC, coalesce(award_amount,0) DESC
 """
 
-# Products whose family is a legacy/mainframe platform. Editorial, and kept here
-# rather than in the curated CSV because it is a claim about the TECHNOLOGY ERA,
-# not about which strings name the same product.
+# PRODUCT LINES (former families) that are a legacy/mainframe platform. Editorial, and
+# kept here rather than in the curated CSV because it is a claim about the TECHNOLOGY
+# ERA, not about which strings name the same product. A publisher is legacy only when
+# every one of its lines is (Group H: families are publishers now).
 _LEGACY_FAMILIES = {
-    "Broadcom (CA)", "LRS", "Information Builders (WebFOCUS)", "Rocket Software",
-    "Attachmate", "PageCenter", "Micro Focus", "IBM",
+    "Broadcom (CA)", "LRS", "LRS PageCenter", "Information Builders (WebFOCUS)",
+    "Rocket Software", "Rocket Terminal", "Attachmate", "PageCenter", "Micro Focus", "IBM",
 }
 
 # ⚠ `other` is NOT a vocabulary tag -- it is the classifier's ABSTENTION SENTINEL
@@ -131,6 +139,18 @@ def _seed_path(name):
     """api/seed/<name>, from api/routers/licenses.py."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "seed", name)
+
+
+def _row_capability(r, classes) -> str:
+    """One licence row's function: its PRODUCT LINE's tag where the line has one (the
+    former family's judgement), else its publisher's. Same layering as
+    licenseclass.resolve_row, so a merged publisher never re-labels its lines."""
+    line = r.get("product_line") or ""
+    if line and line != r.get("family"):
+        cap = ((classes or {}).get(line) or {}).get("capability") or ""
+        if cap:
+            return cap
+    return ((classes or {}).get(r.get("family") or "") or {}).get("capability") or ""
 
 
 def _capability_labels():
@@ -344,14 +364,14 @@ def _term_years(start, end):
     return contractterm.years(start, end)
 
 
-def _is_expiring(end_date, today) -> bool:
+def _is_expiring(end_date, today, pending_end_date=None) -> bool:
     """Expiring == ends in the future but before the shared horizon.
 
     ⚠ The definition itself lives in modules/licensewindow.py, because the Renewal
     Queue expresses the same window in SQL. It used to be typed out here AND there
     — matching by coincidence, with nothing to keep them matching.
     """
-    return licensewindow.is_expiring(end_date, today)
+    return licensewindow.is_expiring(end_date, today, pending_end_date)
 
 
 async def _load():
@@ -368,17 +388,23 @@ async def _load():
     fam_sel = ("coalesce(lf.family, e.license_product) AS family, "
                "coalesce(lf.is_generic, false) AS is_generic, "
                "coalesce(lf.curated, false) AS fam_curated, "
-               "coalesce(lf.slug, '') AS slug"
+               "coalesce(lf.slug, '') AS slug, "
+               # ⚠ `family` is the PUBLISHER (Group H); `product_line` the former family.
+               # Both columns exist from the first P-b build: ALTER before the api rebuild.
+               "coalesce(nullif(lf.product_line, ''), lf.family, e.license_product) AS product_line, "
+               "coalesce(lf.publisher_basis, '') AS publisher_basis"
                if have_family else
                "e.license_product AS family, false AS is_generic, "
-               "false AS fam_curated, '' AS slug")
+               "false AS fam_curated, '' AS slug, "
+               "e.license_product AS product_line, '' AS publisher_basis")
 
     rows = await PostgresModelAsync.select_safe(f"""
         WITH c AS ({_CONTRACTS})
         SELECT c.contract_id, c.normalized_contract_id, c.epin, c.contract_title,
                c.agency, c.vendor_name,
-               c.award_amount, c.current_amount, c.start_date, c.end_date,
+               c.award_amount, c.current_amount, c.start_date, c.end_date, c.pending_end_date,
                c.procurement_method, c.contract_type,
+               coalesce({masterfigures.sql_registered("c")}, false) AS registered, c.status,
                e.license_product AS product, e.license_purpose AS purpose,
                e.build_vs_buy, e.model AS ai_model, {fam_sel}
         FROM digital_contract_enrichment e
@@ -386,6 +412,52 @@ async def _load():
         {fam_join}
         WHERE e.is_license
     """) or []
+    rows = [dict(r, source="passport") for r in rows]
+    # ⚠⚠ ONLY REGISTERED CONTRACTS ARE COUNTED, as the page says (audit 2026-10-20 follow-up,
+    # the M3 class). A contract id whose every record is still In Progress / Pending /
+    # Draft is in approval: PASSPort has registered nothing, its money is nulled (#607), and
+    # it was counted among the licence contracts, families and agencies (51 on prod
+    # 2026-10-20, none with a Registered record). They leave the scope and are STATED
+    # apart (`in_approval`), never dropped silently. The dedupe ranks by amount, and an
+    # unregistered row's amount is nulled, so a contract with any registered record keeps it.
+    in_approval = [{"contract_id": r.get("contract_id"), "agency": r.get("agency"),
+                    "status": r.get("status") or "", "family": r.get("family") or ""}
+                   for r in rows if not r.get("registered")]
+    rows = [r for r in rows if r.pop("registered", False)]
+
+    # ⚠⚠ MASTER AGREEMENTS PASSPort DOES NOT HOLD (owner, 2026-09-30): DOE procures
+    # outside PASSPort and older DCAS agreements predate it. discover_checkbook_masters.py
+    # lists every master Checkbook registers; classify_checkbook_masters.py gives each
+    # the SAME technology/licence verdict as PASSPort's contracts. They enter as
+    # master-agreement rows (registered amount, paid through their orders), shaped like
+    # a PASSPort row: MM/DD/YYYY text dates, Checkbook's purpose as the title, and
+    # `source = 'checkbook'` so a page can say where the row came from. Absent tables
+    # (a database the jobs have not run on) add nothing.
+    # ⚠⚠ THE REGISTERED AMOUNT IS CHECKBOOK'S CURRENT ONE, from checkbook_master_spent (audit
+    # M4, 2026-10-20), never checkbook_masters' own columns: those are version 1 of each
+    # record, written once on 2026-09-30. The snapshot's figure is kept only where Checkbook
+    # no longer finds the master, so the row is not dropped (test_master_sources.py).
+    if await _table_exists("checkbook_masters") and await _table_exists("checkbook_master_enrichment"):
+        cfam_join = fam_join.replace("e.license_product", "ce.license_product")
+        cfam_sel = fam_sel.replace("e.license_product", "ce.license_product")
+        cb = await PostgresModelAsync.select_safe(f"""
+            SELECT m.contract_id, m.contract_id AS normalized_contract_id, m.pin AS epin,
+                   m.purpose AS contract_title, m.agency, m.vendor AS vendor_name,
+                   CASE WHEN s.found THEN s.cb_current_amount ELSE m.original_amount END AS award_amount,
+                   CASE WHEN s.found THEN s.cb_current_amount ELSE m.current_amount END AS current_amount,
+                   to_char(to_date(nullif(m.start_date, ''), 'YYYY-MM-DD'), 'MM/DD/YYYY') AS start_date,
+                   to_char(to_date(nullif(m.end_date, ''), 'YYYY-MM-DD'), 'MM/DD/YYYY') AS end_date,
+                   m.award_method AS procurement_method, m.contract_type,
+                   ce.license_product AS product, ce.license_purpose AS purpose,
+                   ce.build_vs_buy, ce.model AS ai_model, {cfam_sel}
+            FROM checkbook_masters m
+            JOIN checkbook_master_enrichment ce ON ce.contract_id = m.contract_id
+            LEFT JOIN checkbook_master_spent s
+                   ON s.master_id = regexp_replace(upper(m.contract_id), '[^A-Z0-9]', '', 'g')
+            {cfam_join}
+            WHERE NOT m.in_passport AND ce.tech_relevant AND ce.is_license
+        """) or []
+        rows += [dict(r, source="checkbook") for r in cb]
 
     # ⚠ HOW MUCH DOES THE DEDUP TIEBREAK DECIDE? 124 of these contracts have
     # more than one row in `contracts` (amendment history), and 117 of those
@@ -491,18 +563,44 @@ async def _load():
     except Exception as exc:  # noqa: BLE001
         logger.info("license product classes unavailable: %s", exc_str(exc))
     try:
+        # ⭐ AT ITS UNIT (owner ruling 5, modules/assessmentunit): keyed by the publisher it
+        # belongs to NOW, each row carrying its `product_line` and `unit` ('line' when it
+        # is about one line of a publisher that has several; 'publisher' otherwise). A
+        # publisher-level row whose publisher has gained a line is NOT read: it waits in
+        # the assessment-rehome queue and never silently covers the new line.
         rrows = await PostgresModelAsync.select_safe(
-            """SELECT family, candidate, candidate_kind, confidence, licence,
-                      gov_adopters, url, why
-               FROM license_replacement_candidate
-               WHERE tier = 'curated'
+            f"""SELECT publisher AS family, product_line, unit_state AS unit, candidate,
+                      candidate_kind, confidence, licence, gov_adopters, url, why
+               FROM ({assessmentunit.rendered_sql('license_replacement_candidate', "a.tier = 'curated'")}) au
                ORDER BY CASE confidence WHEN 'strong' THEN 0 WHEN 'partial' THEN 1
                                         WHEN 'adjacent' THEN 2 ELSE 3 END,
-                        gov_adopters DESC NULLS LAST""")
+                        gov_adopters DESC NULLS LAST, product_line, candidate""")
         for r in (rrows or []):
-            candidates.setdefault(r["family"], []).append(dict(r))
+            c = dict(r)
+            if c["unit"] != assessmentunit.LINE:
+                c["product_line"] = ""          # filed on the publisher: no line claimed
+            candidates.setdefault(r["family"], []).append(c)
     except Exception as exc:  # noqa: BLE001
         logger.info("license candidates unavailable: %s", exc_str(exc))
+    # ⭐ AI-CODING ASSESSMENTS (owner ruling 2, plan step 5), at their unit like the
+    # candidates: per unit the REVIEWED row when there is one, else the classifier's
+    # (tier 'ai', which every page shows with the AI mark: test_assessment_units.py).
+    ai_coding = {}
+    try:
+        arows = await PostgresModelAsync.select_safe(
+            f"""SELECT DISTINCT ON (publisher, CASE WHEN unit_state = 'line' THEN product_line ELSE '' END)
+                      publisher AS family, product_line, unit_state AS unit, verdict, kind, oss_base,
+                      scope_notes, evidence, tier, model, assessed_at::text AS assessed_at
+               FROM ({assessmentunit.rendered_sql(assessmentunit.AI_TABLE)}) au
+               ORDER BY publisher, CASE WHEN unit_state = 'line' THEN product_line ELSE '' END,
+                        (tier = 'curated') DESC""")
+        for r in (arows or []):
+            a = dict(r)
+            if a["unit"] != assessmentunit.LINE:
+                a["product_line"] = ""
+            ai_coding.setdefault(r["family"], []).append(a)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("AI-coding assessments unavailable: %s", exc_str(exc))
     try:
         mrow = await PostgresModelAsync.select_safe(
             """SELECT generated_at, entries, mapped_products, known_gaps
@@ -570,10 +668,25 @@ async def _load():
     out = []
     for r in rows:
         d = dict(r)
-        d["value"] = float(d.get("current_amount") or d.get("award_amount") or 0)
+        # ⚠⚠ `value` IS COMMITTED MONEY, and a master agreement has none. A master's
+        # figure (`MA`/`MMA`, modules/contractkind) is its REGISTERED AMOUNT: the most
+        # agencies may buy through it, on their own purchase orders under other ids.
+        # It is neither spend nor money on top of `value` (those orders may already be
+        # counted elsewhere), so it rides in its own `limit` and is never summed with
+        # `value`. Measured on prod 2026-09-29: 29 masters, $727M, 0 payments under
+        # their own ids; summed in, they made Microsoft #1 at $643.6M on $8.9M
+        # committed. `amount` keeps the raw figure for the few places that need it.
+        d["amount"] = float(d.get("current_amount") or d.get("award_amount") or 0)
+        d["is_master"] = contractkind.is_master(d.get("contract_id"))
+        d["value"] = 0.0 if d["is_master"] else d["amount"]
+        d["authorized_limit"] = d["amount"] if d["is_master"] else 0.0
         d["award_amount"] = float(d.get("award_amount") or 0)
         d["current_amount"] = float(d.get("current_amount") or 0)
-        d["expiring"] = _is_expiring(d.get("end_date"), today)
+        d["expiring"] = _is_expiring(d.get("end_date"), today, d.get("pending_end_date"))
+        d["renewal_pending"] = licensewindow.is_renewal_pending(d.get("end_date"), d.get("pending_end_date"), today)
+        # HAS ENDED, by the one rule (full date, renewal pending excluded): _by_year
+        # reads this flag, never its own year test (P10: 1,296 by year vs 1,552 by date).
+        d["ended"] = licensewindow.is_ended(d.get("end_date"), today, d.get("pending_end_date"))
         method = (d.get("procurement_method") or "").strip().lower()
         d["competitive"] = method in COMPETITIVE_PROCUREMENT_METHODS
         # ⚠ "Non-competitive" on this page means SOLE SOURCE OR NEGOTIATED
@@ -590,7 +703,9 @@ async def _load():
         # seat or unit count exists anywhere in this data. Deriving the first and
         # refusing the second is the line between price context and invention.
         d["term_years"] = _term_years(d.get("start_date"), d.get("end_date"))
-        d["per_year"] = (d["value"] / d["term_years"]) if d["term_years"] else None
+        # A master's limit per year is not a cost per year: masters get none.
+        d["per_year"] = ((d["value"] / d["term_years"])
+                         if d["term_years"] and not d["is_master"] else None)
         out.append(d)
     # ⚠ `pipeline` is returned ALONGSIDE `rows`, never merged into it. Every
     # aggregate on this page reads `rows`; a pipeline row entering that list would
@@ -605,13 +720,178 @@ async def _load():
         d = dict(r)
         d["value"] = d.get("ceiling", 0.0)
         pipe.append(d)
-    return {"available": True, "rows": out, "grouped": have_family,
+    await _load_master_orders([r["normalized_contract_id"] for r in out
+                               if r["is_master"] and r.get("normalized_contract_id")])
+    _limits_from_checkbook(out)
+    await _stamp_identities(out)
+    return {"available": True, "rows": out, "in_approval": in_approval, "grouped": have_family,
             "ambiguity": amb, "descriptions": descriptions,
             "classes": classes, "product_classes": prod_classes,
             "makers": makers,
-            "candidates": candidates, "catalogue": cat_meta,
+            "candidates": candidates, "ai_coding": ai_coding, "catalogue": cat_meta,
             "rate_cards": rate_cards, "pipeline": pipe,
             "pipeline_block": pipeline_block}
+
+
+# ⚠⚠ ONE BUILD OF THE LICENCE SET, SHARED BY EVERY ENDPOINT (performance #1126). _load()
+# is ~a dozen queries over the contract grain: measured 0.7-1.6s per call on prod, and 8
+# calls at once all finished at ~4.5s, because they queue behind each other. Every
+# endpoint but /oce/licenses (its own 6h payload cache) ran it on EVERY request, so a
+# crawler walking the master agreement pages (/master-orders, one master per page) at ~1/s
+# kept the api busy and took php-fpm, then the whole site, to 504 for 15 minutes
+# (2026-10-30 05:16-05:31 UTC). Endpoints read _loaded(), never _load() directly —
+# test_licence_set_built_once.py.
+_LOADED = {"fn": None, "ts": 0.0, "data": None}
+_LOADED_TTL = 600  # 10 min: a Workspace decision shows within it; a crawl builds it ~once
+_LOADED_LOCK = asyncio.Lock()
+
+
+def _loaded_copy(data):
+    """Fresh row dicts for each caller, so a caller that annotates rows (family() adds
+    purchase_class) cannot leak its annotations into the next request's set."""
+    if not data.get("available"):
+        return data
+    return {**data, "rows": [dict(r) for r in data["rows"]],
+            "in_approval": [dict(r) for r in data.get("in_approval") or []]}
+
+
+async def _loaded():
+    """_load(), built at most once per _LOADED_TTL and shared. Single flight: callers that
+    arrive while it builds wait for that build rather than starting their own. Only an
+    available set is kept; a failed build is retried by the next caller. `fn` pins the
+    entry to the _load it came from, so a test that swaps _load never reads a stale set.
+    ⚠ Calls _load by NAME: test_master_sources.py traces endpoints' figures through it."""
+    def fresh():
+        return (_LOADED["data"] is not None and _LOADED["fn"] is _load
+                and time.time() - _LOADED["ts"] < _LOADED_TTL)
+    if fresh():
+        return _loaded_copy(_LOADED["data"])
+    async with _LOADED_LOCK:
+        if fresh():
+            return _loaded_copy(_LOADED["data"])
+        fn = _load
+        data = await _load()
+        if data.get("available"):
+            _LOADED.update(fn=fn, ts=time.time(), data=data)
+        return _loaded_copy(data)
+
+
+def clear_cache(payload: bool = True) -> None:
+    """A decision that changes the licence set is live on the next read: the shared set is
+    rebuilt, and (payload=True) so is /oce/licenses' 6h payload."""
+    _LOADED.update(fn=None, ts=0.0, data=None)
+    if payload:
+        _CACHE.clear()
+
+
+async def _stamp_identities(rows):
+    """Give every row the IDENTITY keys its agency, vendor and route are grouped and
+    counted on (audit 2026-10-20: C6, C11, P5, P11). Stamped once here so every
+    aggregate below reads the same keys:
+
+      agency_group / agency_label / agency_org_id  modules/agencyalias.identities —
+          DCAS's two spellings (and DoITT's, OEM's, OCJ's) are one agency;
+      vendor_group  modules/vendorids.group_key — the supplier id, else the name;
+      route         modules/procmethod.route — "SOLE SOURCE" is "Sole Source".
+
+    The raw columns stay as published (the CSV and the contract rows keep them).
+    """
+    ident = await agencyalias.identities(PostgresModelAsync,
+                                         [r.get("agency") for r in rows], logger)
+    for d in rows:
+        a = ident.get((d.get("agency") or "").strip()) or {}
+        d["agency_group"] = a.get("group") or ""
+        d["agency_label"] = a.get("label") or (d.get("agency") or "")
+        d["agency_org_id"] = a.get("org_id")
+        d["vendor_group"] = vendorids.group_key(d.get("vendor_name"), d.get("vendor_id"))
+        d["route"] = procmethod.route(d.get("procurement_method"))
+
+
+def _identity(r, key):
+    """(group key, label) `_agg(rows, key)` puts a row under. Agency, vendor and route
+    group on their IDENTITY (stamped by _stamp_identities); a row without the stamp
+    (built outside _load) falls back to the raw agency / vendor string, and a route
+    is always folded through modules/procmethod."""
+    if key == "agency":
+        return (r.get("agency_group") or r.get("agency"),
+                r.get("agency_label") or r.get("agency"))
+    if key == "vendor_name":
+        return r.get("vendor_group") or r.get("vendor_name"), r.get("vendor_name")
+    if key == "procurement_method":
+        lbl = r["route"] if "route" in r else procmethod.route(r.get(key))
+        return lbl, lbl
+    return r.get(key), r.get(key)
+
+
+def _agency_id(r):
+    return r.get("agency_group") or (r.get("agency") or "")
+
+
+def _vendor_id_key(r):
+    return r.get("vendor_group") or (r.get("vendor_name") or "")
+
+
+def _n_agencies(rows):
+    """Distinct AGENCIES (identities, not spellings) over rows."""
+    return len({_agency_id(r) for r in rows if r.get("agency")})
+
+
+def _n_vendors(rows):
+    """Distinct VENDORS (supplier identities, not name strings) over rows."""
+    return len({_vendor_id_key(r) for r in rows if r.get("vendor_name")})
+
+
+def _amt(r):
+    """A row's RAW figure (a master's is its limit). Falls back to `value` for rows
+    built without it (test fixtures, older callers)."""
+    return float(r.get("amount", r.get("value")) or 0)
+
+
+def _is_m(r):
+    return r["is_master"] if "is_master" in r else contractkind.is_master(r.get("contract_id"))
+
+
+def _lim(r):
+    return float(r.get("authorized_limit") or 0)
+
+
+_SPLIT_KEYS = ("expiring_committed", "expiring_ceiling",
+               "expiring_contracts_committed", "expiring_masters")
+
+
+def _expiring_split(rows):
+    """The expiring rows' value split into money and master CEILINGS, through
+    modules/contractkind (the one owner, which also splits the Renewal Review
+    Queue every expiring figure links to). `expiring_value` stays in payloads so
+    nothing silently changes meaning, but it adds ceilings to committed money and
+    no view may print it as money — test_ds_committed_not_blended.py."""
+    return dict(zip(_SPLIT_KEYS, contractkind.split_amounts(
+        [r for r in rows if r.get("expiring")], amount=_amt)))
+
+
+def _money(rows):
+    """Committed, registered amount and paid over a set of rows — the three figures
+    every Products summary states, side by side and never summed. `paid` is None
+    while the payment scan has not completed (see _agg)."""
+    rows = list(rows)
+    paid_by_id = _paid_by_id()
+    ids = {str(r["normalized_contract_id"]).upper() for r in rows if r.get("normalized_contract_id")}
+    mids = {str(r["normalized_contract_id"]).upper(): _lim(r) for r in rows
+            if r.get("normalized_contract_id") and _is_m(r)}
+    cov = _paid_coverage(mids, paid_by_id)
+    routes = _two_routes(ids, mids, paid_by_id)
+    return {
+        **routes,
+        "committed": sum(r["value"] for r in rows),
+        "authorized_limit": sum(_lim(r) for r in rows),
+        "masters": sum(1 for r in rows if _is_m(r)),
+        # Paid includes every traced order under the masters; `paid_complete` and
+        # the gap keys say how complete that is (_paid_coverage).
+        **cov,
+        "paid": (None if paid_by_id is None
+                 else sum(paid_by_id.get(i, 0.0) for i in ids) + cov["paid_via_masters"]),
+        "paid_contracts": (None if paid_by_id is None else sum(1 for i in ids if i in paid_by_id)),
+    }
 
 
 def _agg(rows, key, keep_vendor_names=False):
@@ -628,23 +908,48 @@ def _agg(rows, key, keep_vendor_names=False):
     vendors, and a capped list would overcount the notice-only remainder)."""
     acc = {}
     for r in rows:
-        k = r.get(key) or "(unknown)"
-        a = acc.setdefault(k, {"key": k, "contracts": 0, "value": 0.0,
+        k, label = _identity(r, key)
+        k = k or "(unknown)"
+        a = acc.setdefault(k, {"key": label or "(unknown)",
+                               "contracts": 0, "value": 0.0,
+                               "authorized_limit": 0.0, "masters": 0, "_ids": set(), "_mids": {},
                                "agencies": set(), "vendors": {}, "products": set(),
                                "expiring": 0, "expiring_value": 0.0,
+                               **{k: 0 for k in _SPLIT_KEYS},
                                "non_competitive": 0, "is_generic": False,
                                "curated": False, "first_start": "", "last_end": "",
-                               "vendor_id": None, "slug": ""})
+                               "vendor_id": None, "slug": "",
+                               "_vnames": {}, "_spellings": set()})
         a["contracts"] += 1
         a["value"] += r["value"]
-        a["agencies"].add(r.get("agency") or "")
+        a["authorized_limit"] += _lim(r)
+        a["masters"] += 1 if _is_m(r) else 0
+        if r.get("normalized_contract_id"):
+            a["_ids"].add(str(r["normalized_contract_id"]).upper())
+            if _is_m(r):
+                a["_mids"][str(r["normalized_contract_id"]).upper()] = _lim(r)
+        # ⚠ Counted on IDENTITY: two spellings of one agency, or two names of one
+        # supplier id, are one (audit P11/C11). The name kept per vendor is the
+        # first seen, for the resellers merge below.
+        a["agencies"].add(_agency_id(r) if r.get("agency") else "")
         vn = r.get("vendor_name") or ""
-        a["vendors"][vn] = a["vendors"].get(vn, 0.0) + r["value"]
+        vk = _vendor_id_key(r) if vn else ""
+        a["vendors"][vk] = a["vendors"].get(vk, 0.0) + r["value"]
+        a["_vnames"].setdefault(vk, vn)
+        if key == "agency" and r.get("agency"):
+            a["org_id"] = a.get("org_id") or r.get("agency_org_id")
+            a["_spellings"].add(r["agency"].strip())
         if r.get("product"):
             a["products"].add(r["product"])
         if r["expiring"]:
             a["expiring"] += 1
-            a["expiring_value"] += r["value"]
+            a["expiring_value"] += _amt(r)
+            if _is_m(r):
+                a["expiring_ceiling"] += _amt(r)
+                a["expiring_masters"] += 1
+            else:
+                a["expiring_committed"] += _amt(r)
+                a["expiring_contracts_committed"] += 1
         if r["no_competition"]:
             a["non_competitive"] += 1
         # First non-null wins; for a vendor group every row shares the id, and
@@ -660,12 +965,39 @@ def _agg(rows, key, keep_vendor_names=False):
             a["first_start"] = sd
         if ed and (not a["last_end"] or ed[-4:] > a["last_end"][-4:]):
             a["last_end"] = ed
+    paid_by_id = _paid_by_id()
     for a in acc.values():
+        # ⚠ PAID IS A FLOOR: Checkbook payments filed against these contract ids.
+        # A master's purchases go on other orders, so they are never in it (the
+        # page says so). Each normalized id counts once per group. None — not 0 —
+        # while the payment scan has not run: "not loaded" is not "nothing paid".
+        ids = a.pop("_ids")
+        mids = a.pop("_mids")
+        # ⚠⚠ Purchases under a master go on delivery orders under the buying agency's
+        # own ids, often to a reseller; the payment record names only the order, and
+        # the order -> master link is Checkbook's `parent_contract_id`
+        # (refresh_master_orders.py). Every traced order counts, and the gap is
+        # stated (_paid_coverage): Microsoft's own 24 ids were paid $10.1M against
+        # ~$869M traced through its masters.
+        cov = _paid_coverage(mids, paid_by_id)
+        a.update(cov)
+        a.update(_two_routes(ids, mids, paid_by_id))
+        if paid_by_id is None:
+            a["paid"], a["paid_contracts"] = None, None
+        else:
+            a["paid"] = sum(paid_by_id.get(i, 0.0) for i in ids) + cov["paid_via_masters"]
+            a["paid_contracts"] = sum(1 for i in ids if i in paid_by_id)
         a["agencies"] = len([x for x in a["agencies"] if x])
         vend = {n: v for n, v in a["vendors"].items() if n}
         a["vendors"] = len(vend)
+        vnames = a.pop("_vnames")
+        spellings = a.pop("_spellings")
+        if key == "agency":
+            # Disclosed, as group_by_org does: the published strings this row covers.
+            a["spellings"] = sorted(spellings)
+            a.setdefault("org_id", None)
         if keep_vendor_names:
-            a["vendor_names"] = [n for n, _ in
+            a["vendor_names"] = [vnames[n] for n, _ in
                                  sorted(vend.items(), key=lambda kv: -kv[1])]
         # ⚠ Count BEFORE capping. The list is truncated for display, and reading
         # len() off the capped list silently undercounts any agency with more
@@ -675,18 +1007,41 @@ def _agg(rows, key, keep_vendor_names=False):
     return acc
 
 
+def _in_approval_summary(ia_rows):
+    """The licence contracts left out because PASSPort has registered none of their
+    records: how many, and in which statuses (largest first)."""
+    by = {}
+    for r in ia_rows:
+        by[r["status"]] = by.get(r["status"], 0) + 1
+    return {"contracts": len(ia_rows),
+            "by_status": [{"status": k, "contracts": v}
+                          for k, v in sorted(by.items(), key=lambda kv: (-kv[1], kv[0]))]}
+
+
 @router.get("")
-async def licenses():
-    """Everything the Licenses page renders, in one payload."""
+async def licenses(org: int = 0):
+    """Everything the Licenses page renders, in one payload.
+
+    `org` is the Digital Services agency tab's slice: the ROWS are filtered to
+    that organisation's published agency strings before anything is aggregated,
+    so every family, rollup and chart is the same computation over fewer rows.
+    """
     now = time.time()
-    hit = _CACHE.get("payload")
+    ckey = f"payload:org{org}" if org else "payload"
+    hit = _CACHE.get(ckey)
     if hit and now - hit[0] < _CACHE_TTL:
         return hit[1]
 
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return {"available": False, "reason": data.get("reason", "unavailable")}
     rows = data["rows"]
+    ia_rows = data.get("in_approval") or []
+    if org:
+        rows = await _agency_rows(rows, org)
+        if rows is None:
+            return {"available": False, "reason": "not in the section's scope"}
+        ia_rows = await _agency_rows(ia_rows, org) or []
 
     fam = _agg(rows, "family", keep_vendor_names=True)
     descs = data.get("descriptions") or {}
@@ -728,11 +1083,17 @@ async def licenses():
     # that map has been stale in three views at once before.
     cap_labels = _capability_labels()
     classes_map = data.get("classes") or {}
+    legacy_lines = {}
+    for r in data["rows"]:
+        legacy_lines.setdefault(r.get("family") or "", set()).add(r.get("product_line") or r.get("family") or "")
     for f in real:
         # ⚠ Editorial, not classifier-derived -- a claim about the technology ERA.
         # Surfaced per family so the separate "mainframe tail" table (which said
         # nothing the family row could not) could be retired.
-        f["legacy"] = f["key"] in _LEGACY_FAMILIES
+        # ⚠ Keyed on PRODUCT LINES since families became publishers (Group H): IBM is
+        # one publisher, and only its mainframe line is legacy, so a publisher is flagged
+        # only when EVERY one of its lines is.
+        f["legacy"] = bool(legacy_lines.get(f["key"])) and legacy_lines[f["key"]] <= _LEGACY_FAMILIES
         fc = classes_map.get(f["key"]) or {}
         f["purchase_class"] = fc.get("class", "")
         f["class_tier"] = fc.get("tier", "")
@@ -744,7 +1105,12 @@ async def licenses():
     total_value = sum(r["value"] for r in rows)
     by_year = _by_year(rows)
     award_by_year = _award_by_year(rows)
-    spend_by_year = await _spend_by_year(rows)
+    function_by_year = _function_by_year(rows, data.get("classes") or {})
+    # ⚠ Not in an agency slice: the paid series is ONE cached scan over the
+    # whole universe's contract ids, aggregated by fiscal year only, so it would
+    # publish the city's spend under an agency's name.
+    spend_by_year = ({"suppressed": "agency slice: the paid series is citywide only"}
+                     if org else await _spend_by_year(rows))
     # ⚠ Every list below is computed IN FULL and sliced only where the payload is
     # capped, with the full length carried in `totals`. Reading a count off a
     # truncated list is the "count before you cap" defect this codebase already
@@ -768,21 +1134,30 @@ async def licenses():
     # ⚠ Buying off an already-competed federal or state schedule. The page says so
     # in prose, and used to say it with a hardcoded "138" that had drifted to 149.
     intergov = sum(1 for r in rows
-                   if (r.get("procurement_method") or "").strip().lower()
+                   if procmethod.route(r.get("procurement_method")).lower()
                    .startswith("intergovernmental"))
     # ⚠ Read from `data`, never merged into `rows`. See _load()'s pipeline note.
     pipe_rows = data.get("pipeline") or []
+    money = _money(rows)
 
     payload = {
         "available": True,
         "grouped": data["grouped"],
         "summary": {
             "contracts": len(rows),
+            # Licence contracts still in approval: NOT in `contracts` or any figure here,
+            # stated beside it (see _load). Same agency slice as the rows.
+            "in_approval": _in_approval_summary(ia_rows),
+            # ⚠ COMMITTED money: `value` is 0 on a master agreement. The masters'
+            # registered amount and the paid floor are their own keys, in `money`.
             "total_value": sum(r["value"] for r in rows),
+            "money": money,
             "expiring": sum(1 for r in rows if r["expiring"]),
-            "expiring_value": sum(r["value"] for r in rows if r["expiring"]),
-            "agencies": len({r.get("agency") for r in rows if r.get("agency")}),
-            "vendors": len({r.get("vendor_name") for r in rows if r.get("vendor_name")}),
+            "expiring_value": sum(_amt(r) for r in rows if r["expiring"]),
+            # ⚠ What the tile prints: see _expiring_split.
+            **_expiring_split(rows),
+            "agencies": _n_agencies(rows),
+            "vendors": _n_vendors(rows),
             "families": len(real),
             "generic_contracts": sum(1 for r in rows if r.get("is_generic")),
             "generic_value": sum(r["value"] for r in rows if r.get("is_generic")),
@@ -827,7 +1202,18 @@ async def licenses():
             "by_capability": len(caps_all),
         },
         # Concentration: what share of all licence value the top families hold.
+        # ⚠ COMMITTED, so a master agreement counts $0 here: Microsoft, paid $395M in
+        # FY2026, sat below 1% while NICE read "largest" at 12.1%. Still served for
+        # API consumers; the page renders `concentration_paid`.
         "concentration": _concentration(real, total_value),
+        # ⭐ THE STRIP'S BASIS (owner, 2026-10-16): the last full FY's paid, both
+        # routes, the same number the families table is ranked by, so the strip's
+        # largest family is the table's first row. Denominator is ALL licence
+        # payments that year, unidentified purchases included, exactly as committed
+        # concentration divides by all committed value. {} while the scan is cold:
+        # the page then shows the committed strip and says so.
+        "concentration_paid": ({} if money.get("paid_last_fy") is None else
+                               _concentration(real, money["paid_last_fy"], key="paid_last_fy")),
         # ⚠ NOT capped. It was `real[:60]` of 434 while the section header said
         # "Product families by value" with no denominator, so 374 families simply
         # were not there. The page now paginates client-side instead.
@@ -854,6 +1240,9 @@ async def licenses():
         # master agreement carries no payments under its own id. Both carry what the
         # shared 10-year window dropped; see the docstrings.
         "award_by_year": award_by_year,
+        # Awarded by start year, split by function (Products gap #3). Reconciles
+        # with award_by_year year by year; see _function_by_year.
+        "function_by_year": function_by_year,
         "spend_by_year": spend_by_year,
         # ⚠ How licences are actually bought. This exists because the single
         # "not competitively bid" figure is 100% and that is TRUE but misleading:
@@ -919,33 +1308,77 @@ async def licenses():
     # in seconds. Rebuilding for the ~20s the scan takes costs 1.9s a request and
     # removes the race entirely; the alternative (clearing the cache from the
     # background task) can land BEFORE this line and be overwritten.
-    if not (payload.get("spend_by_year") or {}).get("pending"):
-        _CACHE["payload"] = (now, payload)
+    if org:
+        payload["agency"] = {"org_id": org, "in_scope": True}
+    # How old the Paid-through-masters figures are, printed beside them (audit M9 follow-up).
+    payload["as_of"] = await _master_as_of(rows)
+    # ⚠ Never cached while payments are loading: the series AND every group's
+    # `paid` would stay "loading" for the full 6h. The per-contract payments are
+    # the contract's own, so an agency slice reads the same citywide map — and
+    # starts the one scan if nothing has yet.
+    if payload["summary"]["money"]["paid"] is None:
+        await _spend_by_year(data["rows"])
+    elif not (payload.get("spend_by_year") or {}).get("pending"):
+        _CACHE[ckey] = (now, payload)
     return payload
 
 
+def _paid_ids(acc, r):
+    """Note one row's contract id (and, for a master, its id as a master) on a
+    rollup accumulator, for _paid_fields."""
+    nid = str(r.get("normalized_contract_id") or "").upper()
+    if nid:
+        acc.setdefault("_ids", set()).add(nid)
+        if _is_m(r):
+            acc.setdefault("_mids", {})[nid] = _lim(r)
+
+
+def _paid_fields(acc):
+    """Pop the ids _paid_ids noted and set `paid_last_fy` / `last_fy` / `paid_own`
+    on the accumulator: the SAME two-route figure every family row carries (own
+    contracts plus the orders under its masters, last full FY), so a function, a
+    kind or an agency can be ranked by the number the families table is ranked by
+    (2026-10-20: Office productivity was 52.3% of FY2026 paid and 0.8% of committed,
+    and the function pie, ranked on committed, left it out)."""
+    ids, mids = acc.pop("_ids", set()), acc.pop("_mids", {})
+    acc.update(_two_routes(ids, mids, _paid_by_id()))
+
+
+def _ranked(groups):
+    """Rollup rows in RANKING order, for a list the api CAPS: by FY paid (both
+    routes) once the payment scan has loaded, committed breaking ties; committed
+    while it is cold. The api's mirror of App\\Custom\\FamilyRank — a capped list
+    cut on committed would drop the master-bought rows before any page could
+    re-rank them."""
+    if _paid_last_fy() is None:
+        return sorted(groups, key=lambda a: -(a.get("value") or 0.0))
+    return sorted(groups, key=lambda a: (-(a.get("paid_last_fy") or 0.0), -(a.get("value") or 0.0)))
+
+
 def _capability_rollup(rows, classes):
-    """Function -> agencies, distinct products, contracts, value.
+    """Function -> agencies, distinct products, contracts, value, paid_last_fy.
 
     ⚠ Generic-product families ARE included: the function is knowable from the
     contract text even when the product name is not, and excluding them hid the
     largest software-asset-management spend from this very view."""
     acc = {}
     for r in rows:
-        cap = (classes.get(r.get("family") or "") or {}).get("capability") or ""
+        cap = _row_capability(r, classes) or ""
         if not cap:
             continue
         a = acc.setdefault(cap, {"key": cap, "contracts": 0, "value": 0.0,
                                  "agencies": set(), "products": set()})
         a["contracts"] += 1
         a["value"] += r["value"]
+        _paid_ids(a, r)
         if r.get("agency"):
-            a["agencies"].add(r["agency"])
+            a["agencies"].add(_agency_id(r))
         if r.get("family"):
             a["products"].add(r["family"])
     labels = _capability_labels()
     out = []
     for a in acc.values():
+        _paid_fields(a)
         a["agencies"] = len(a["agencies"])
         a["products"] = len(a["products"])
         a["label"] = labels.get(a["key"], a["key"])
@@ -992,7 +1425,17 @@ def _class_rollup(rows, classes, product_classes=None):
     written on 2026-08-11; the inventory has since nearly doubled and the SHARE
     fell rather than rose. A coverage figure needs its denominator beside it."""
     out, _ = licenseclass.mix(rows, product_classes or {}, classes)
+    # FY paid per kind, from the same per-row resolution mix() used: each contract
+    # counts under the one class its product resolves to.
+    paid_acc = {}
+    for r in rows:
+        k = licenseclass.resolve_row(r,
+                                 product_classes or {}, classes)["class"] or "(unclassified)"
+        _paid_ids(paid_acc.setdefault(k, {}), r)
     for a in out:
+        p = paid_acc.get(a["key"], {})
+        _paid_fields(p)
+        a.update(p)
         a["families"] = len(a["families"])
         a["products"] = len(a["products"])
         # ⚠ `tiers` is a SET, and a set serialises in an order that varies between
@@ -1049,13 +1492,16 @@ def _reviewed(families, classes, total):
             "share": round(value / total * 100, 1) if total else 0.0}
 
 
-def _concentration(families, total):
-    """Top-N share of total value. Answers 'how much of this is one vendor'."""
+def _concentration(families, total, key="value"):
+    """Top-N share of `total` held by the largest families, ranked on `key`
+    (committed `value` by default; `paid_last_fy` for the Products strip). A share
+    of PRODUCT families -- one family can have several sellers, so this is not a
+    vendor share."""
     if not total:
         return {}
     running, out = 0.0, {}
-    for i, f in enumerate(sorted(families, key=lambda a: -a["value"]), 1):
-        running += f["value"]
+    for i, f in enumerate(sorted(families, key=lambda a: -(a.get(key) or 0.0)), 1):
+        running += f.get(key) or 0.0
         if i in (1, 3, 5, 10, 20):
             out[f"top{i}"] = round(running / total * 100, 1)
     return out
@@ -1105,9 +1551,10 @@ def _oss_alternatives(rows, families, candidates, classes, product_classes):
         f = r.get("family") or ""
         if not f:
             continue
-        e = exp.setdefault(f, {"contracts": 0, "value": 0.0, "soonest": ""})
+        e = exp.setdefault(f, {"contracts": 0, "value": 0.0, "soonest": "", "rows": []})
         e["contracts"] += 1
-        e["value"] += float(r.get("value") or 0)
+        e["value"] += _amt(r)
+        e["rows"].append(r)
         ed = str(r.get("end_date") or "").strip()
         if len(ed) == 10 and (not e["soonest"] or ed[-4:] + ed[:5] < e["soonest"][-4:] + e["soonest"][:5]):
             e["soonest"] = ed
@@ -1129,7 +1576,7 @@ def _oss_alternatives(rows, families, candidates, classes, product_classes):
             no_alternative.append({
                 "family": family, "slug": f.get("slug", ""),
                 "expiring_contracts": e["contracts"],
-                "expiring_value": e["value"],
+                "expiring_value": e["value"], **_expiring_split(e["rows"]),
             })
             continue
         best = named[0]
@@ -1137,8 +1584,12 @@ def _oss_alternatives(rows, families, candidates, classes, product_classes):
             "family": family, "slug": f.get("slug", ""),
             "value": f["value"], "contracts": f["contracts"],
             "expiring_contracts": e["contracts"], "expiring_value": e["value"],
+            **_expiring_split(e["rows"]),
             "soonest_end": e["soonest"],
             "candidate": best.get("candidate", ""),
+            # The product line the best candidate is about ("" = the whole publisher,
+            # which has one line): owner ruling 5.
+            "product_line": best.get("product_line", ""),
             "candidate_kind": best.get("candidate_kind", ""),
             "confidence": best.get("confidence", ""),
             "licence": best.get("licence", ""),
@@ -1157,7 +1608,7 @@ def _oss_alternatives(rows, families, candidates, classes, product_classes):
         # ⚠ Class gate: see the docstring. modules/licenseclass is the ONE owner
         # of what kind of purchase a contract is — resolved at product grain with
         # a family fallback, never re-derived here.
-        res = licenseclass.resolve(r.get("product"), r.get("family"),
+        res = licenseclass.resolve_row(r,
                                    product_classes, classes)
         if (res.get("class") or "") != _SUBSTITUTION_CLASS:
             continue
@@ -1170,28 +1621,44 @@ def _oss_alternatives(rows, families, candidates, classes, product_classes):
             "family": family, "slug": f.get("slug", ""),
             "value": f["value"], "contracts": f["contracts"],
             "expiring_contracts": e["contracts"], "expiring_value": e["value"],
+            **_expiring_split(e["rows"]),
             "soonest_end": e["soonest"],
         })
 
-    no_alternative.sort(key=lambda a: -a["expiring_value"])
-    cur_rows.sort(key=lambda a: -a["expiring_value"])
-    review_rows.sort(key=lambda a: -a["expiring_value"])
+    # "Ordered by how much is up for renewal": committed money, never a ceiling
+    # sorted in with it (a lone Microsoft master once led this list on $57M of
+    # ceiling against $16.7M committed across the other eleven).
+    for band in (no_alternative, cur_rows, review_rows):
+        band.sort(key=lambda a: (-a["expiring_committed"], -a["expiring_ceiling"]))
+
+    # Every family, not only those renewing: how much licence money has a
+    # REVIEWED open-source alternative rated a strong match. Owner, 2026-10-02:
+    # reviewed matches only -- the weekly auto matches never reach a page, not
+    # even as a total (#146). 'partial' is "to be assessed", not a close match.
+    strong = [f for f in families
+              if any((c.get("candidate") or "").strip() and c.get("confidence") == "strong"
+                     for c in (candidates or {}).get(f["key"], []))]
+    reviewed_strong = {"families": len(strong),
+                       "contracts": sum(int(f.get("contracts") or 0) for f in strong),
+                       # committed money only; a master's registered amount is not spend
+                       "value": sum(float(f.get("value") or 0) for f in strong)}
+
+    def _tot(band):
+        return {"families": len(band),
+                "contracts": sum(a["expiring_contracts"] for a in band),
+                "value": sum(a["expiring_value"] for a in band),
+                **{k: sum(a[k] for a in band) for k in _SPLIT_KEYS}}
     return {
         "curated": cur_rows,
         "review": review_rows,
-        "curated_total": {"families": len(cur_rows),
-                          "contracts": sum(a["expiring_contracts"] for a in cur_rows),
-                          "value": sum(a["expiring_value"] for a in cur_rows)},
-        "review_total": {"families": len(review_rows),
-                         "contracts": sum(a["expiring_contracts"] for a in review_rows),
-                         "value": sum(a["expiring_value"] for a in review_rows)},
+        "curated_total": _tot(cur_rows),
+        "reviewed_strong": reviewed_strong,
+        "review_total": _tot(review_rows),
         # Reviewed, and no credible substitute found — a finding, not a gap in
         # the review. Counted so the page can say it rather than looking as if
         # these products were never looked at.
         "no_alternative": no_alternative,
-        "no_alternative_total": {"families": len(no_alternative),
-                                 "contracts": sum(a["expiring_contracts"] for a in no_alternative),
-                                 "value": sum(a["expiring_value"] for a in no_alternative)},
+        "no_alternative_total": _tot(no_alternative),
         "horizon": licensewindow.HORIZON,
     }
 
@@ -1211,24 +1678,35 @@ def _by_year(rows):
     before 2026: this analysis is largely HISTORICAL, and a reader who takes the
     headline value as current exposure has been misled by an omission.
 
-    The page renders `ended` as its own line. Both buckets plus `no_end_date`
+    The page renders `ended` as its own line. `ended`, `renewal_pending`, `no_end_date`
     plus the year rows must sum to the contract count -- a test pins that, so a
     future filter cannot quietly drop rows into a gap again."""
     acc, missing = {}, 0
     ended_contracts, ended_value = 0, 0.0
-    today_year = time.strftime("%Y")
+    pend = {"contracts": 0, "value": 0.0}
     # year -> {family: value}, so each row can name its own largest line. The
     # 2030 row is 97% one Microsoft agreement; without this it reads as a
     # broad-based $646.7M cliff.
     fams = {}
     for r in rows:
         y = r["end_year"]
-        if not y:
-            missing += 1
+        # RENEWAL PENDING is its own bucket, as on the Contracts calendar
+        # (oce._calendar): its registered term has ended or is unknown and an
+        # amendment in approval runs it on, so it is neither ended nor a future year.
+        if r.get("renewal_pending"):
+            pend["contracts"] += 1
+            pend["value"] += r["value"]
             continue
-        if y < today_year:
+        # ⚠⚠ ENDED IS THE ROW'S `ended` FLAG (licensewindow.is_ended, a FULL-DATE
+        # test). This compared the END YEAR with this year, so a contract that ended in March
+        # of this year sat among the future years: 1,296 ended against 1,552 by date,
+        # and NICE read "2 of 4 end in a future year" with 3 already ended (P10).
+        if r.get("ended"):
             ended_contracts += 1
             ended_value += r["value"]
+            continue
+        if not y:
+            missing += 1
             continue
         a = acc.setdefault(y, {"year": y, "contracts": 0, "value": 0.0, "expiring": 0})
         a["contracts"] += 1
@@ -1245,7 +1723,8 @@ def _by_year(rows):
         a["top_family_value"] = ranked[0][1] if ranked else 0.0
     return {"years": sorted(acc.values(), key=lambda a: a["year"]),
             "no_end_date": missing,
-            "ended": {"contracts": ended_contracts, "value": ended_value}}
+            "ended": {"contracts": ended_contracts, "value": ended_value},
+            "renewal_pending": pend}
 
 
 # ------------------------------------------------------- awarded and paid, by year
@@ -1256,17 +1735,17 @@ def _by_year(rows):
 # `by_vendor` (25 of 88 rows under a heading that implied all of them).
 _WINDOW_YEARS = 10
 
-# PASSPort id prefixes. ⚠ MEASURED, NOT ASSUMED: all 29 MA/MMA licence agreements
-# carry ZERO payments under their own id ($727.4M), while 1,440 of 1,572 ordinary
-# contracts do. A master is a VEHICLE -- agencies buy against it on their own
-# purchase orders, which carry their own ids -- so this is not a matching failure
-# and the money is not lost, it is filed elsewhere.
-_MASTER_PREFIXES = ("MA", "MMA")
-
-
-def _is_master(contract_id) -> bool:
-    cid = str(contract_id or "").upper().lstrip()
-    return cid.startswith(_MASTER_PREFIXES)
+# Master agreement vs ordinary contract: ⚠ MEASURED, NOT ASSUMED: all 29 MA/MMA
+# licence agreements carry ZERO payments under their own id ($727.4M), while 1,440
+# of 1,572 ordinary contracts do. A master is a VEHICLE -- agencies buy against it
+# on their own purchase orders, which carry their own ids -- so this is not a
+# matching failure and the money is not lost, it is filed elsewhere.
+#
+# ⚠ THE RULE IS modules/contractkind's, the one owner (2026-09-25). This file used
+# to carry its own `startswith(("MA", "MMA"))`, which would also have called any
+# kind merely STARTING with "MA" a master; contractkind takes the whole leading
+# alpha run. Measured before the move: the two agreed on all 2,155 M-prefixed ids
+# on prod (MMA 1,180, MA 975), so no figure moved; the second copy simply could.
 
 
 def _window(buckets: dict, current: int):
@@ -1285,6 +1764,88 @@ def _window(buckets: dict, current: int):
         else:
             dropped.append(rec)
     return inside, partial, dropped
+
+
+_TREND_TOP = 5
+
+
+def _function_by_year(rows: list, classes: dict) -> dict:
+    """AWARDED value by start year, split by FUNCTION (Products gap #3, 2026-09-25).
+
+    ⚠⚠ THE SAME TWO RULES AS THE CHARTS BESIDE IT, so the stacks reconcile with
+    them rather than being a third count: the year is parsed exactly as
+    `_award_by_year` parses it, and the function is assigned exactly as
+    `_capability_rollup` assigns it (the family's `capability`). So for every year
+    `sum(values) + unassigned == _award_by_year`'s value, and a test pins it.
+
+    ⚠ A COMMITMENT, NOT SPENDING, like `_award_by_year`: one renewal can BE a
+    year (the $573.8M Microsoft ELA in 2025), so each year names its largest
+    family, and the page must caption the chart as awarded.
+
+    Series: the `_TREND_TOP` functions with the most value across the window,
+    then the rest FOLDED into one "N other functions" series, then the
+    classifier's abstention (`other`, "Function not identified") as its own
+    series — a fold and an abstention are different claims. Rows with no
+    function at all are NOT stacked; they are reported per year as `unassigned`,
+    the same way the function pie reports what it does not show.
+    """
+    labels = _capability_labels()
+    buckets = {}
+    for r in rows:
+        sd = str(r.get("start_date") or "").strip()
+        y = sd[-4:] if len(sd) == 10 and sd[-4:].isdigit() else ""
+        if not y:
+            continue
+        v = float(r.get("value") or 0)
+        b = buckets.setdefault(int(y), {"year": int(y), "label": y, "value": 0.0,
+                                        "by": {}, "unassigned": 0.0, "fams": {}})
+        b["value"] += v
+        cap = _row_capability(r, classes) or ""
+        if cap:
+            b["by"][cap] = b["by"].get(cap, 0.0) + v
+        else:
+            b["unassigned"] += v
+        f = r.get("family") or ""
+        if f:
+            b["fams"][f] = b["fams"].get(f, 0.0) + v
+    current = int(time.strftime("%Y"))
+    inside, partial, dropped = _window(buckets, current)
+    if not inside:
+        return {"available": False}
+    totals = {}
+    for b in inside:
+        for k, v in b["by"].items():
+            totals[k] = totals.get(k, 0.0) + v
+    ranked = [k for k, _ in sorted(totals.items(), key=lambda kv: -kv[1]) if k != _OTHER_CAPABILITY]
+    top, folded = ranked[:_TREND_TOP], ranked[_TREND_TOP:]
+    series = [{"key": k, "label": labels.get(k, k), "kind": "function"} for k in top]
+    if folded:
+        series.append({"key": "__fold__", "label": f"{len(folded)} other functions", "kind": "fold"})
+    if _OTHER_CAPABILITY in totals:
+        series.append({"key": _OTHER_CAPABILITY, "label": _OTHER_CAPABILITY_LABEL, "kind": "abstention"})
+    years = []
+    for b in inside:
+        vals = {k: b["by"].get(k, 0.0) for k in top}
+        if folded:
+            vals["__fold__"] = sum(b["by"].get(k, 0.0) for k in folded)
+        if _OTHER_CAPABILITY in totals:
+            vals[_OTHER_CAPABILITY] = b["by"].get(_OTHER_CAPABILITY, 0.0)
+        ranked_f = sorted(b["fams"].items(), key=lambda kv: -kv[1])
+        years.append({"year": b["year"], "label": b["label"], "value": b["value"],
+                      "values": vals, "unassigned": b["unassigned"],
+                      "top_family": ranked_f[0][0] if ranked_f else "",
+                      "top_family_value": ranked_f[0][1] if ranked_f else 0.0})
+    return {
+        "available": True,
+        "series": series,
+        "years": years,
+        "unassigned": sum(y["unassigned"] for y in years),
+        "window_years": _WINDOW_YEARS,
+        # What the window cut, as the other two series report it.
+        "dropped": {"value": sum(b["value"] for b in dropped), "before": current - _WINDOW_YEARS},
+        # the year in progress is left off, as the awarded chart's bars treat it
+        "partial_year": partial[0]["label"] if partial else None,
+    }
 
 
 def _award_by_year(rows: list) -> dict:
@@ -1311,9 +1872,12 @@ def _award_by_year(rows: list) -> dict:
             no_date_v += v
             continue
         b = buckets.setdefault(int(y), {"year": int(y), "label": y, "contracts": 0,
-                                        "value": 0.0})
+                                        "value": 0.0, "authorized_limit": 0.0, "masters": 0})
         b["contracts"] += 1
         b["value"] += v
+        # The master agreements awarded that year, stated beside the bar, never in it.
+        b["authorized_limit"] += float(_lim(r) or 0)
+        b["masters"] += 1 if _is_m(r) else 0
         f = r.get("family") or ""
         if f:
             fams.setdefault(int(y), {})
@@ -1331,6 +1895,8 @@ def _award_by_year(rows: list) -> dict:
         "partial": partial,
         "total": sum(b["value"] for b in inside),
         "total_all": sum(b["value"] for b in buckets.values()) + no_date_v,
+        "authorized_limit": sum(b["authorized_limit"] for b in inside),
+        "masters": sum(b["masters"] for b in inside),
         # ⚠ What the window hides, so the page can say it rather than imply
         # completeness.
         "dropped": {"contracts": sum(b["contracts"] for b in dropped),
@@ -1345,19 +1911,261 @@ def _award_by_year(rows: list) -> dict:
 # The Checkbook lake refreshes weekly (Sun 02:00), so a day-long cache is already
 # far tighter than the data moves. Kept separate from the 6h payload cache so the
 # page can recompute its Postgres aggregates without re-running a lake scan.
-_SPEND_CACHE = {"ts": 0.0, "data": None}
+_SPEND_CACHE = {"ts": 0.0, "data": None, "paid_by_id": None, "paid_last_fy": None, "paid_by_id_fy": None,
+                "payee_by_order": None}
+
+# ⚠⚠ WHAT WAS BOUGHT UNDER EACH MASTER AGREEMENT. Purchases under a master go on
+# delivery/purchase orders under the buying agency's ids, and the payment record
+# names only the order; `refresh_master_orders.py` asks Checkbook for each order's
+# `parent_contract_id`. {master id: [order ids]} plus Checkbook's own
+# spent-to-date per master, the figure every master is reconciled against.
+_MASTER_ORDERS = {"available": False, "children": {}, "cb": {}, "order_agency": {}, "cb_only": set()}
+# A master counts as MEASURED only when its orders' payments reach this share of
+# Checkbook's spent-to-date. Dry run 2026-09-29: Microsoft 98-100%, LexisNexis
+# 86-90%, Gartner 2019 0%. Below it the product keeps "Not measurable".
+_MASTER_PAID_MIN_COVERAGE = 0.8
+
+
+async def _load_master_orders(master_ids):
+    """Fill _MASTER_ORDERS for these masters. Missing tables (the job has never
+    run) leave every master unmeasured — the page then says "Not measurable",
+    exactly as before the map existed."""
+    global _MASTER_ORDERS
+    ids = sorted({str(i).upper() for i in master_ids})
+    try:
+        kids = await PostgresModelAsync.select_safe(
+            "SELECT parent_contract_id AS m, order_id AS o, agency AS a FROM checkbook_order_parent "
+            "WHERE found AND parent_contract_id = ANY($1::text[])", [ids]) or []
+        cb = await PostgresModelAsync.select_safe(
+            "SELECT master_id AS m, found, cb_spent_to_date AS spent, cb_current_amount AS amount, "
+            "checked_at FROM checkbook_master_spent "
+            "WHERE master_id = ANY($1::text[])", [ids]) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[licenses] master-order map unavailable: %s", exc_str(exc))
+        _MASTER_ORDERS = {"available": False, "children": {}, "cb": {}, "order_agency": {}, "cb_only": set()}
+        return
+    children, order_agency = {}, {}
+    for r in kids:
+        children.setdefault(r["m"], []).append(r["o"])
+        order_agency[r["o"]] = (r.get("a") or "").strip()
+    cbm = {r["m"]: {"found": bool(r["found"]),
+                    "spent": (float(r["spent"]) if r["spent"] is not None else None),
+                    "amount": (float(r["amount"]) if r["amount"] is not None else None),
+                    "checked": (str(r.get("checked_at"))[:10] if r.get("checked_at") else None)}
+           for r in cb}
+    # ⚠⚠ THE CHECKBOOK-ONLY MASTERS (owner, 2026-09-30, option 1): Checkbook's own
+    # spent-to-date gives their all-years Paid while their orders are traced night by night
+    # for the by-year figures. `cb_only` marks them for _paid_coverage. Their FIGURES come
+    # from checkbook_master_spent above, never checkbook_masters' own columns: those were
+    # written once on 2026-09-30 and never refreshed (audit M4, test_master_sources.py).
+    cb_only = set()
+    try:
+        if await _table_exists("checkbook_masters"):
+            for r in await PostgresModelAsync.select_safe(
+                    "SELECT contract_id AS m FROM checkbook_masters "
+                    "WHERE NOT in_passport AND contract_id = ANY($1::text[])", [ids]) or []:
+                cb_only.add(r["m"])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[licenses] checkbook_masters list unavailable: %s", exc_str(exc))
+    _MASTER_ORDERS = {"available": True, "children": children, "order_agency": order_agency,
+                      "cb": cbm, "cb_only": cb_only}
+
+
+def _limits_from_checkbook(rows):
+    """Where PASSPort lists a master agreement at $0 and Checkbook records an amount,
+    the registered amount is CHECKBOOK'S (owner decision, 2026-09-29), and says so.
+
+    ⚠ Measured: the previous Citywide Microsoft ELA (MA1-858-20211200826) is $0 in
+    PASSPort and $357.3M in Checkbook; two LexisNexis masters and Gartner's 2019
+    agreement read the same way. `amount` moves with it, so the expiring split and
+    the coverage statement use the same figure; `limit_source` records which."""
+    for r in rows:
+        if not r.get("is_master"):
+            continue
+        r["limit_source"] = "passport"
+        if r.get("amount"):
+            continue
+        cb = _MASTER_ORDERS["cb"].get(str(r.get("normalized_contract_id") or "").upper()) or {}
+        if cb.get("found") and (cb.get("amount") or 0) > 0:
+            r["amount"] = r["authorized_limit"] = float(cb["amount"])
+            r["limit_source"] = "checkbook"
+
+
+def _checkbook_checked(r):
+    """The day Checkbook was asked for this row's registered amount, or '' where the
+    amount is PASSPort's."""
+    if not _is_m(r) or (r.get("source") != "checkbook" and r.get("limit_source") != "checkbook"):
+        return ""
+    cb = _MASTER_ORDERS["cb"].get(str(r.get("normalized_contract_id") or "").upper()) or {}
+    return cb.get("checked") or ""
+
+
+def _two_routes(ids, mids, paid_by_id):
+    """The two ways a product is bought, stated side by side (owner, 2026-09-30):
+    - `paid_own`: payments on the product's own contracts (ordinary + masters' own ids);
+    - `paid_via_masters` (from _paid_coverage): the orders placed under its masters;
+    - `paid_last_fy` / `last_fy`: both routes, in the last FULL fiscal year.
+    Committed pairs with `paid_own`, the registered amount with `paid_via_masters`."""
+    lf = _paid_last_fy()
+    out = {"paid_own": (None if paid_by_id is None else sum(paid_by_id.get(i, 0.0) for i in ids)),
+           "last_fy": (lf or {}).get("fy"), "paid_last_fy": None}
+    if lf:
+        by = lf.get("by_id") or {}
+        orders = [o for m in mids for o in _MASTER_ORDERS["children"].get(str(m).upper(), [])]
+        out["paid_last_fy"] = sum(by.get(i, 0.0) for i in ids) + sum(by.get(o, 0.0) for o in orders)
+    return out
+
+
+def _row_paid(r, paid_by_id):
+    """(own, through its orders) for one contract row; masters only have orders."""
+    if paid_by_id is None:
+        return None, None
+    nid = str(r.get("normalized_contract_id") or "").upper()
+    own = paid_by_id.get(nid, 0.0)
+    via = (sum(paid_by_id.get(o, 0.0) for o in _MASTER_ORDERS["children"].get(nid, []))
+           if _is_m(r) else 0.0)
+    return own, via
+
+
+def _paid_coverage(mids_with_limits, paid_by_id):
+    """Paid through a set of masters, and how complete it is.
+
+    ⚠⚠ OWNER RULE (2026-09-30): ALWAYS SHOW PAID when there is a number, and say
+    when it is known or suspected to be incomplete. So every traced order counts
+    (a partly traced master's orders too), and the gap is stated beside it:
+    - `masters_measured`: traced orders reach 80% of Checkbook's spent-to-date;
+    - `masters_partial`: in Checkbook, traced below that; `paid_gap` is Checkbook's
+      figure minus what was traced for them;
+    - `masters_missing`: not in Checkbook's records at all; `missing_limit` is their
+      registered amount (Microsoft's fifth master is $4K, next to $869M traced).
+    `paid_complete` is true only when every master is measured."""
+    out = {"paid_via_masters": 0.0 if paid_by_id is not None else None, "masters_measured": 0,
+           "masters_partial": 0, "masters_missing": 0, "paid_gap": 0.0, "missing_limit": 0.0,
+           "cb_master_spent": 0.0, "master_orders": 0, "masters_cb_total": 0, "masters_fy_untraced": 0}
+    cb_only = _MASTER_ORDERS.get("cb_only") or set()
+    for mid, limit in mids_with_limits.items():
+        paid, n, spent, measured = _master_paid(mid, paid_by_id)
+        cb = _MASTER_ORDERS["cb"].get(str(mid).upper()) or {}
+        out["master_orders"] += n
+        out["cb_master_spent"] += spent or 0.0
+        # ⚠ A Checkbook-only master whose orders are not yet traced: its all-years Paid
+        # is Checkbook's own spent-to-date (never less than what was traced), and it is
+        # counted as untraced BY YEAR, which City spends and the chart then flag.
+        if (not measured and str(mid).upper() in cb_only and cb.get("found")
+                and spent is not None and spent > paid):
+            if paid_by_id is not None:
+                out["paid_via_masters"] += spent
+            out["masters_cb_total"] += 1
+            out["masters_fy_untraced"] += 1
+            continue
+        if paid_by_id is not None:
+            out["paid_via_masters"] += paid
+        if measured:
+            out["masters_measured"] += 1
+        elif _MASTER_ORDERS["available"] and cb.get("found") and spent is not None:
+            out["masters_partial"] += 1
+            out["paid_gap"] += max(spent - paid, 0.0)
+        else:
+            out["masters_missing"] += 1
+            out["missing_limit"] += limit or 0.0
+    out["paid_complete"] = out["masters_measured"] + out["masters_cb_total"] == len(mids_with_limits)
+    return out
+
+
+def _master_paid(master_id, paid_by_id):
+    """(paid on its orders, orders, Checkbook spent-to-date, measured?) for one master."""
+    mid = str(master_id or "").upper()
+    kids = _MASTER_ORDERS["children"].get(mid, [])
+    paid = sum(paid_by_id.get(o, 0.0) for o in kids) if paid_by_id else 0.0
+    cb = _MASTER_ORDERS["cb"].get(mid) or {}
+    spent = cb.get("spent")
+    if not _MASTER_ORDERS["available"] or not cb.get("found") or spent is None:
+        return paid, len(kids), spent, False
+    measured = spent <= 0 or paid >= _MASTER_PAID_MIN_COVERAGE * spent
+    return paid, len(kids), spent, measured
+
+
+def _paid_by_id():
+    """{normalized contract id: paid} from the cached payment scan, or None while it
+    has not completed. Read-only; never starts a scan (`_spend_by_year` does)."""
+    c = _SPEND_CACHE
+    if c["data"] is None or (time.time() - c["ts"]) >= _SPEND_TTL:
+        return None
+    return c["paid_by_id"]
+
+
+async def _master_as_of(rows) -> dict:
+    """How old this payload's "paid through master agreements" figures are (audit M9 follow-up,
+    2026-10-20): `masterfigures.as_of` over the masters among `rows`, the one shape every page
+    prints through App\\Custom\\MasterFigures.
+
+    ⚠ The ORDER payments here are not the master_paid job's: _paid_coverage sums them from
+    this process's own lake scan (_SPEND_CACHE), so `orders_lake` is that scan's latest
+    payment date and `orders_computed` the day it ran, both None while the scan is cold (the
+    page then shows no order money to date). Checkbook's dates are checkbook_master_spent's."""
+    ids = sorted({masterfigures.norm_id(r.get("normalized_contract_id")) for r in rows
+                  if r.get("is_master") and r.get("normalized_contract_id")})
+    out = await masterfigures.as_of(PostgresModelAsync, ids)
+    c = _SPEND_CACHE
+    warm = _paid_by_id() is not None
+    lake = (c["data"] or {}).get("as_of") if warm else None
+    out["orders_lake"] = str(lake)[:10] if lake else None
+    out["orders_computed"] = time.strftime("%Y-%m-%d", time.localtime(c["ts"])) if warm else None
+    return out
+
+
+def _family_spend_by_year(rows):
+    """What the City paid for one product in each fiscal year, both routes (owner,
+    2026-09-30): {"years": [{fy, label, own, orders, paid}], "partial": {...}|None,
+    "since": first fiscal year with a traced order} or None while payments load.
+    Full years run from the first with a payment to the last FULL one; the year in
+    progress is reported, not drawn, as on the Products page."""
+    by_fy = _SPEND_CACHE.get("paid_by_id_fy") if _paid_by_id() is not None else None
+    if by_fy is None:
+        return None
+    own, orders = set(), set()
+    for r in rows:
+        nid = str(r.get("normalized_contract_id") or "").upper()
+        if not nid:
+            continue
+        own.add(nid)
+        if _is_m(r):
+            orders.update(_MASTER_ORDERS["children"].get(nid, []))
+    tot = {}
+    for ids, key in ((own, "own"), (orders - own, "orders")):
+        for i in ids:
+            for fy, p in (by_fy.get(i) or {}).items():
+                t = tot.setdefault(fy, {"own": 0.0, "orders": 0.0})
+                t[key] += p
+    cur_fy = _fy_of(time.strftime("%Y-%m-%d")) or 0
+    full = sorted(fy for fy, t in tot.items() if fy < cur_fy and (t["own"] or t["orders"]))
+    def row(fy):
+        t = tot.get(fy, {"own": 0.0, "orders": 0.0})
+        return {"fy": fy, "label": f"FY{fy}", "own": t["own"], "orders": t["orders"],
+                "paid": t["own"] + t["orders"]}
+    years = [row(fy) for fy in range(full[0], cur_fy)] if full else []
+    ords = [fy for fy, t in tot.items() if t["orders"]]
+    return {"years": years,
+            "partial": (row(cur_fy) if cur_fy in tot else None),
+            "since": (min(ords) if ords else None)}
+
+
+def _paid_last_fy():
+    """{"fy": N, "by_id": {id: paid}} for the last full fiscal year, or None."""
+    return _SPEND_CACHE.get("paid_last_fy") if _paid_by_id() is not None else None
 _SPEND_TTL = 60 * 60 * 24
 
 
-def _scan_spend_by_year(norm_ids: list) -> tuple:
+def _scan_spend_by_year(norm_ids: list, extra_ids: list = (), last_fy: int = 0) -> tuple:
     """Payments recorded against these contract ids, grouped by NYC fiscal year.
 
-    ⚠ MATCHED ON `upper(contract_id)`, NOT A NORMALIZING REGEX. Measured on this
-    exact set: both forms return $885.2M over 8,273 rows, byte-identical, because
-    the lake already stores ids un-dashed and uppercase — and wrapping the column
-    in a function makes the predicate opaque to Parquet row-group statistics, which
-    is the #160 defect that cost 10-34x on the contract page. This scan is 3.6s
-    over all 18 fiscal years because the raw column can be pruned.
+    ⚠ MATCHED ON THE RAW `contract_id`, NOT A NORMALIZING REGEX OR `upper()`.
+    The lake already stores ids un-dashed and uppercase (0 rows differ from their
+    upper(), all 18 years, measured 2026-11-12), so the ids (uppercased here) match
+    the raw column exactly; wrapping the column in a function makes the predicate
+    opaque to Parquet row-group statistics, the #160 defect that cost 10-34x on the
+    contract page. Measured on a 3,835-id set over all years: 2.33s with
+    `upper(contract_id)`, 1.76s raw, identical rows.
 
     ⚠ ONE materialized scan, aggregated three ways. The year series, the set of
     ids that were paid at all (needed for the coverage statement) and the newest
@@ -1371,30 +2179,71 @@ def _scan_spend_by_year(norm_ids: list) -> tuple:
     Blocking; must run under to_duckdb_thread. Returns (year_rows, paid_ids, as_of).
     """
     if not norm_ids:
-        return [], [], None
+        return [], [], None, {}, {}, {}, {}
+    # `extra_ids` are the master agreements' orders: they feed the per-id map only.
+    # The year series, the paid-id set and `as_of` stay on the page's own ids, so
+    # the Paid chart and its coverage statement mean what they meant before.
+    own = list(norm_ids)
+    ext = sorted({str(x).upper() for x in extra_ids})
+    allk = sorted(set(own) | set(ext))
     con = _persistent_spending_connection().cursor()
     files = get_spending_files(all_years=True)
     try:
+        # ⚠⚠ THE ID SETS TRAVEL AS ONE STRING EACH, split inside DuckDB (#1234 follow-up).
+        # The masters' orders are ~718k ids: bound as a `VARCHAR[]` parameter, DuckDB's
+        # Python client converts the list element by element, ~77s per list, and this
+        # query bound two of them: 177.7s, holding the shared spending connection after
+        # every restart while every other lake read queued behind it. One newline-joined
+        # string converts at once; the same query took 22.4s, identical results
+        # (measured 2026-11-12 on the real id sets). Ids never contain a newline.
         row = con.execute(
-            f"WITH p AS MATERIALIZED ("
+            f"WITH ida AS MATERIALIZED (SELECT unnest(string_split(?, chr(10))) AS k), "
+            f"ido AS MATERIALIZED (SELECT unnest(string_split(?, chr(10))) AS k), "
+            f"ide AS MATERIALIZED (SELECT unnest(string_split(?, chr(10))) AS k), "
+            f"p AS MATERIALIZED ("
             f"  SELECT TRY_CAST(fiscal_year AS INT) AS fy, upper(contract_id) AS k, "
-            f"         TRY_CAST(check_amount AS DOUBLE) AS amt, issue_date "
+            f"         TRY_CAST(check_amount AS DOUBLE) AS amt, issue_date, payee_name "
             f"  FROM read_parquet({files}) "
-            f"  WHERE contract_id IS NOT NULL AND fiscal_year IS NOT NULL "
-            f"    AND upper(contract_id) IN (SELECT unnest(?::VARCHAR[]))"
-            f"), y AS ("
+            f"  WHERE contract_id IS NOT NULL AND fiscal_year IS NOT NULL AND {spendgrain.CITY_PAYMENT} "
+            f"    AND contract_id IN (SELECT k FROM ida)"
+            f"), o AS (SELECT * FROM p WHERE k IN (SELECT k FROM ido))"
+            f", y AS ("
             f"  SELECT fy, COALESCE(SUM(amt), 0) AS paid, COUNT(*) AS payments, "
-            f"         COUNT(DISTINCT k) AS contracts FROM p GROUP BY fy"
+            f"         COUNT(DISTINCT k) AS contracts FROM o GROUP BY fy"
             f") SELECT "
             f"  (SELECT list({{'fy': fy, 'paid': paid, 'payments': payments, "
             f"                 'contracts': contracts}} ORDER BY fy) FROM y), "
-            f"  (SELECT list(DISTINCT k) FROM p), "
-            f"  (SELECT MAX(issue_date) FROM p WHERE issue_date <= ?)",
-            [list(norm_ids), time.strftime("%Y-%m-%d")],
+            f"  (SELECT list(DISTINCT k) FROM o), "
+            f"  (SELECT MAX(issue_date) FROM o WHERE issue_date <= ?), "
+            f"  (SELECT map(list(k), list(paid)) FROM (SELECT k, COALESCE(SUM(amt), 0) AS paid FROM p GROUP BY k)), "
+            # The last FULL fiscal year, per id: "what was paid in a year" for the
+            # family page, across both routes (own contracts and masters' orders).
+            f"  (SELECT map(list(k), list(paid)) FROM (SELECT k, COALESCE(SUM(amt), 0) AS paid FROM p WHERE fy = ? GROUP BY k)), "
+            # Every fiscal year, per id: the product page's spend-per-year chart
+            # (owner, 2026-09-30), across both routes.
+            f"  (SELECT map(list(k), list(ys)) FROM (SELECT k, map(list(fy), list(paid)) AS ys "
+            f"     FROM (SELECT k, fy, COALESCE(SUM(amt), 0) AS paid FROM p GROUP BY k, fy) GROUP BY k)), "
+            # Each master ORDER's payee (2026-10-17, the master agreement page's "Who was
+            # paid"): the payee it paid most, often a reseller rather than the master's
+            # vendor. Orders only: the page's own contracts do not need it. A TIE on the
+            # amount goes to the first name alphabetically: `arg_max` picked either one,
+            # so the page could name a different payee after each restart (1 order of
+            # 679,079 on 2026-11-12).
+            f"  (SELECT map(list(k), list(py)) FROM (SELECT k, "
+            f"     first(payee_name ORDER BY s DESC NULLS LAST, payee_name NULLS LAST) AS py FROM "
+            f"     (SELECT k, payee_name, SUM(amt) AS s FROM p WHERE k IN (SELECT k FROM ide) "
+            f"      GROUP BY k, payee_name) GROUP BY k))",
+            ["\n".join(allk), "\n".join(own), "\n".join(ext), time.strftime("%Y-%m-%d"), int(last_fy)],
         ).fetchone()
     finally:
         con.close()
-    return (list(row[0] or []), list(row[1] or []), row[2]) if row else ([], [], None)
+    return ((list(row[0] or []), list(row[1] or []), row[2],
+             {str(k): float(v or 0) for k, v in dict(row[3] or {}).items()},
+             {str(k): float(v or 0) for k, v in dict(row[4] or {}).items()},
+             {str(k): {int(fy): float(p or 0) for fy, p in dict(ys or {}).items()}
+              for k, ys in dict(row[5] or {}).items()},
+             {str(k): str(v or "") for k, v in dict(row[6] or {}).items()})
+            if row else ([], [], None, {}, {}, {}, {}))
 
 
 _spend_populating = False
@@ -1434,6 +2283,11 @@ async def _populate_spend_by_year(rows: list) -> None:
     try:
         out = await _build_spend_by_year(rows)
         if out.get("available"):
+            # ⚠ The per-id map is kept OUT of the served series (1,400+ ids).
+            _SPEND_CACHE["paid_by_id"] = out.pop("_paid_by_id", None)
+            _SPEND_CACHE["paid_last_fy"] = out.pop("_paid_last_fy", None)
+            _SPEND_CACHE["paid_by_id_fy"] = out.pop("_paid_by_id_fy", None)
+            _SPEND_CACHE["payee_by_order"] = out.pop("_payee_by_order", None)
             _SPEND_CACHE["data"], _SPEND_CACHE["ts"] = out, time.time()
         logger.info("[licenses] spend-by-year ready (%d years)", len(out.get("years") or []))
     except Exception as exc:  # noqa: BLE001
@@ -1455,6 +2309,9 @@ async def _build_spend_by_year(rows: list) -> dict:
     this id. `coverage` carries every figure needed to state that, and names the
     largest unmatched contract rather than leaving a reader to hunt for the reason
     a percentage is low.
+
+    ⚠ The sum is over CITY payments only (modules/spendgrain): a prime-reported
+    sub-vendor row is the prime's money passed on, never a second payment.
 
     ⚠ SUM(check_amount) is deliberately NOT deduplicated. 666 of 8,273 rows are
     exact duplicates and an earlier draft of this work "corrected" for them —
@@ -1483,13 +2340,18 @@ async def _build_spend_by_year(rows: list) -> dict:
         k = str(r.get("normalized_contract_id") or "").upper()
         if not k:
             continue
-        v = float(r.get("value") or 0)
+        # The RAW amount: this is the coverage statement ("29 masters, $727M, none
+        # paid"), which is about contract size, not committed money.
+        v = _amt(r)
         if v >= value_of.get(k, -1):
             value_of[k], row_of[k] = v, r
     ids = sorted(value_of)
 
     try:
-        year_rows, paid_ids, as_of = await to_duckdb_thread(_scan_spend_by_year, ids)
+        extra = [o for kids in _MASTER_ORDERS["children"].values() for o in kids]
+        last_fy = (_fy_of(time.strftime("%Y-%m-%d")) or 0) - 1
+        year_rows, paid_ids, as_of, paid_by_id, paid_last_fy, paid_by_id_fy, payee_by_order = \
+            await to_duckdb_thread(_scan_spend_by_year, ids, extra, last_fy)
     except Exception as exc:  # noqa: BLE001
         # Degrade to a hidden section, never to a wrong series.
         logger.warning("[licenses] spend-by-year scan failed: %s", exc_str(exc))
@@ -1503,6 +2365,25 @@ async def _build_spend_by_year(rows: list) -> dict:
                        "paid": float(y["paid"] or 0),
                        "payments": int(y["payments"] or 0),
                        "contracts": int(y["contracts"] or 0)}
+    # ⚠⚠ BOTH ROUTES, like City spends and the families table (2026-10-20): the bars
+    # drew the licences' own contract ids only, so FY2026 read $193.4M beside a strip
+    # of $756.0M, the $562.6M of orders under master agreements missing. `own` is the
+    # old figure, `orders` the traced orders (never an id already counted as own), and
+    # `paid` their sum; `payments` / `contracts` stay the own ids'. The coverage
+    # statement below is unchanged: it is about the contracts' own ids.
+    own_ids = set(ids)
+    orders_by_fy = {}
+    for o in {str(x).upper() for x in extra} - own_ids:
+        for fy, p in (paid_by_id_fy.get(o) or {}).items():
+            orders_by_fy[int(fy)] = orders_by_fy.get(int(fy), 0.0) + float(p or 0)
+    for fy, p in orders_by_fy.items():
+        b = buckets.setdefault(fy, {"year": fy, "fy": fy, "label": f"FY{fy}", "paid": 0.0,
+                                    "payments": 0, "contracts": 0})
+        b["orders"] = p
+    for b in buckets.values():
+        b["own"] = b["paid"]
+        b["orders"] = b.get("orders", 0.0)
+        b["paid"] = b["own"] + b["orders"]
     # ⚠ The SAME window helper and the same constant as the award series, so the two
     # charts on this page cannot disagree about how far back it looks. A fiscal year
     # is labelled by its END year, so FY2017 begins in calendar 2016 — the two charts
@@ -1529,8 +2410,8 @@ async def _build_spend_by_year(rows: list) -> dict:
     kinds = {}
     for k, v in value_of.items():
         cid = row_of[k].get("contract_id")
-        b = kinds.setdefault("master" if _is_master(cid) else "contract",
-                             {"kind": "master" if _is_master(cid) else "contract",
+        b = kinds.setdefault("master" if contractkind.is_master(cid) else "contract",
+                             {"kind": "master" if contractkind.is_master(cid) else "contract",
                               "contracts": 0, "value": 0.0, "paid_contracts": 0,
                               "paid_value": 0.0})
         b["contracts"] += 1
@@ -1542,6 +2423,10 @@ async def _build_spend_by_year(rows: list) -> dict:
     total_value = sum(value_of.values())
     out = {
         "available": bool(years or partial),
+        "_paid_by_id": paid_by_id,
+        "_paid_last_fy": {"fy": last_fy, "by_id": paid_last_fy},
+        "_paid_by_id_fy": paid_by_id_fy,
+        "_payee_by_order": payee_by_order,
         "years": years,
         # The fiscal year in progress. Reported, not rendered as a bar.
         "partial": partial,
@@ -1572,6 +2457,20 @@ async def _build_spend_by_year(rows: list) -> dict:
     return out
 
 
+async def _alias_target(slug: str, rows):
+    """The live slug a retired one now points at (license_family_alias), or None.
+    Only a target that is live in THIS payload counts, so an alias can never send a
+    reader to a page that 404s in turn. An absent table means no aliases yet."""
+    try:
+        got = await PostgresModelAsync.select_safe(
+            "SELECT new_slug FROM license_family_alias WHERE old_slug = $1", [slug])
+    except Exception as exc:  # noqa: BLE001
+        logger.info("family aliases unavailable: %s", exc_str(exc))
+        return None
+    to = (got[0].get("new_slug") if got else "") or ""
+    return to if to and any((x.get("slug") or "") == to for x in rows) else None
+
+
 @router.get("/family/{slug}")
 async def family(slug: str):
     """One product family, at its own stable URL.
@@ -1581,7 +2480,7 @@ async def family(slug: str):
     the same product across rebuilds. Matching on the display name would break
     every link the moment a curated rule renamed a family.
     """
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return {"available": False, "reason": data.get("reason", "unavailable")}
 
@@ -1591,6 +2490,16 @@ async def family(slug: str):
         # the family table is absent and every row carries an empty slug.
         rows = [r for r in data["rows"] if (r.get("family") or "") == slug]
     if not rows:
+        # ⚠ A RETIRED SLUG STILL RESOLVES: the build records every slug a rebuild
+        # retired and the family that took its products (license_family_alias), so an
+        # absorbed family's URL 301s instead of 404ing. The spelling match is the
+        # fallback for slugs retired before the table existed.
+        moved = await _alias_target(slug, data["rows"])
+        if moved:
+            return {"available": False, "reason": "moved", "slug": slug, "moved_to": moved}
+        moved = familyslug.moved_to(data["rows"], slug)
+        if moved:
+            return {"available": False, "reason": "moved", "slug": slug, "moved_to": moved}
         return {"available": False, "reason": "no such family", "slug": slug}
 
     name = rows[0].get("family") or slug
@@ -1603,7 +2512,20 @@ async def family(slug: str):
     # of support — and the header used to show only the family-level answer, which
     # asked the wrong question of the smaller part.
     prod_classes = data.get("product_classes") or {}
-    class_mix, dominant = licenseclass.mix(rows, prod_classes, data.get("classes") or {})
+    # ⚠⚠ PER-CONTRACT PAID, both routes (owner, 2026-09-30). Copies, never the cached
+    # rows: the same dicts serve every other request.
+    paid_by_id = _paid_by_id()
+    rows = [dict(r) for r in rows]
+    for r in rows:
+        r["paid_own"], r["paid_orders"] = _row_paid(r, paid_by_id)
+    # ⚠ THE MIX IS WEIGHTED BY PAID when payments are loaded (both routes), else by
+    # the raw amount. By committed money it flipped Microsoft to "support" once the
+    # ELA's committed figure became $0 (#465), while its own reviewed note says the
+    # ELA — a licence — is almost all of the money.
+    weigh = ((lambda r: (r["paid_own"] or 0.0) + (r["paid_orders"] or 0.0))
+             if paid_by_id is not None else _amt)
+    class_mix, dominant = licenseclass.mix(rows, prod_classes, data.get("classes") or {},
+                                           value_of=weigh)
     for a in class_mix:
         a["families"] = len(a["families"])
         a["products"] = sorted(a["products"])
@@ -1616,7 +2538,7 @@ async def family(slug: str):
     # Per-contract class, so the page can show which rows carry which lever
     # instead of implying one applies to all of them.
     for r in rows:
-        res = licenseclass.resolve(r.get("product"), r.get("family"),
+        res = licenseclass.resolve_row(r,
                                    prod_classes, data.get("classes") or {})
         r["purchase_class"] = res["class"]
         r["purchase_lever"] = res["lever"]
@@ -1639,7 +2561,51 @@ async def family(slug: str):
             bvb[k] = bvb.get(k, 0) + 1
     ranked = sorted(bvb.items(), key=lambda kv: -kv[1])
     notice_rows, notice_total = await _notices_for_family(name)
+    today = time.strftime("%Y-%m-%d")   # the in-force test for the per-year rate
     agencies = sorted(_agg(rows, "agency").values(), key=lambda a: -a["value"])
+    # ⚠ WHO PAID, both routes: an agency's own contracts plus the orders IT placed
+    # under this family's master agreements (the order's agency, from Checkbook).
+    # Crediting the agency that HOLDS the master (OTI) would put every agency's
+    # Azure purchases under one name.
+    agency_paid = {}
+    # ⚠ THE ONE COMPARABLE NUMBER per agency too (owner, 2026-09-30): what it paid in
+    # the last full fiscal year, both routes, from the same per-id map as the family's.
+    fy_by = ((_paid_last_fy() or {}).get("by_id") or {}) if paid_by_id is not None else {}
+    _blank = {"paid_own": 0.0, "paid_orders": 0.0, "fy_own": 0.0, "fy_orders": 0.0,
+              "contracts": 0, "orders": 0, "value": 0.0, "authorized_limit": 0.0, "masters": 0}
+    if paid_by_id is not None:
+        for r in rows:
+            k = (r.get("agency") or "").strip().upper()
+            e = agency_paid.setdefault(k, {"agency": r.get("agency") or "", **_blank})
+            nid = str(r.get("normalized_contract_id") or "").upper()
+            e["paid_own"] += r["paid_own"] or 0.0
+            e["fy_own"] += fy_by.get(nid, 0.0)
+            e["contracts"] += 1
+            e["value"] += r["value"]
+            e["authorized_limit"] += _lim(r)
+            e["masters"] += 1 if _is_m(r) else 0
+            if _is_m(r):
+                for o in _MASTER_ORDERS["children"].get(nid, []):
+                    oa = (_MASTER_ORDERS.get("order_agency", {}).get(o) or "").strip()
+                    ek = oa.upper() or k
+                    oe = agency_paid.setdefault(ek, {"agency": oa or r.get("agency") or "", **_blank})
+                    oe["paid_orders"] += paid_by_id.get(o, 0.0)
+                    oe["fy_orders"] += fy_by.get(o, 0.0)
+                    oe["orders"] += 1
+    # ⚠ Two vocabularies meet here: PASSPort names the contract's agency ("NEW YORK
+    # CITY POLICE DEPARTMENT"), Checkbook the order's ("Police Department"). They
+    # merge on org id through modules/agencyalias (the one owner), never on a string.
+    if agency_paid:
+        agency_paid = await agencyalias.group_by_org(
+            PostgresModelAsync, list(agency_paid.values()), "agency",
+            list(_blank), logger, label_key="paid_own")
+    # Ranked by the one comparable number, then by all-years paid.
+    agency_paid = sorted(({**e, "paid": e["paid_own"] + e["paid_orders"],
+                           "paid_last_fy": (e["fy_own"] + e["fy_orders"]) if fy_by else None,
+                           "paid_last_fy_orders": e["fy_orders"] if fy_by else None,
+                           "contracts": int(e["contracts"]), "orders": int(e["orders"]),
+                           "masters": int(e["masters"])} for e in (agency_paid or [])),
+                         key=lambda e: (-(e["paid_last_fy"] or 0.0), -e["paid"]))
     vendors = sorted(_agg(rows, "vendor_name").values(), key=lambda a: -a["value"])
     products = sorted({r["product"] for r in rows if r.get("product")})
 
@@ -1663,8 +2629,11 @@ async def family(slug: str):
     # measures one file.
     all_fams = [f for f in _agg(data["rows"], "family").values()
                 if not f.get("is_generic")]
+    # ⚠ ONE figure, ONE denominator: the Products page's (all licence value, the
+    # unidentified purchases included). Dividing by the named families alone read
+    # 81.0% here against 80.3% on Products for the same 99 families (2026-10-20).
     reviewed = _reviewed(all_fams, data.get("classes") or {},
-                         sum(f["value"] for f in all_fams))
+                         sum(r["value"] for r in data["rows"]))
 
     # ⭐ WHAT ELSE THE CITY BUYS FOR THIS JOB -- the families sharing this one's
     # function tag. This needs no new claim and no seed: the capability tag IS
@@ -1695,7 +2664,8 @@ async def family(slug: str):
         others = [a for a in _agg(peer_rows, "family").values()
                   if a["key"] != name and not a.get("is_generic")]
         peers_total = len(others)
-        peers = sorted(others, key=lambda a: -a["value"])[:10]
+        # Capped AFTER ranking by the one comparable number (_ranked).
+        peers = _ranked(others)[:10]
 
     # ⭐ OTHER FAMILIES BY THE SAME MAKER. The maker seed already knows that
     # Casebuilder and SoundThinking (ShotSpotter) are one company, and that the
@@ -1744,6 +2714,11 @@ async def family(slug: str):
         "slug": slug,
         "is_generic": bool(rows[0].get("is_generic")),
         "curated": bool(rows[0].get("fam_curated")),
+        # ⭐ ONE FAMILY PER PUBLISHER (Group H): how the publisher was found (maker |
+        # vendor | classified | review | unresolved) and the product lines under it.
+        "publisher_basis": next((r.get("publisher_basis") for r in rows
+                                 if r.get("publisher_basis")), ""),
+        "product_lines": sorted({r.get("product_line") or name for r in rows}),
         # The raw spellings merged into this family. Shown on the page so a
         # reader can see exactly what was combined and object if it is wrong --
         # the merge is a claim, and an unreviewable claim is the thing to avoid.
@@ -1783,6 +2758,8 @@ async def family(slug: str):
         "rate_card": (data.get("rate_cards") or {}).get(name),
         "class_why": fam_class.get("why", ""),
         "candidates": fam_cands,
+        # The AI-coding assessment per unit (reviewed, else AI; rendered with its mark).
+        "ai_coding": (data.get("ai_coding") or {}).get(name) or [],
         "catalogue": data.get("catalogue") or {},
         "summary_text": desc.get("summary", ""),
         "summary_curated": desc.get("curated", False),
@@ -1801,16 +2778,31 @@ async def family(slug: str):
         "summary": {
             "contracts": len(rows),
             "value": sum(r["value"] for r in rows),
+            "money": _money(rows),
             "expiring": sum(1 for r in rows if r["expiring"]),
-            "expiring_value": sum(r["value"] for r in rows if r["expiring"]),
+            "expiring_value": sum(_amt(r) for r in rows if r["expiring"]),
+            # ⚠ THE SPLIT THE TILE PRINTS, never the sum above: a master agreement's
+            # figure is a CEILING, not money committed, so the two are stated
+            # separately — through modules/contractkind, the one owner, which is
+            # also what splits the Renewal Review Queue this tile links to.
+            **_expiring_split(rows),
             "agencies": len(agencies),
             "vendors": len(vendors),
             "non_competitive": sum(1 for r in rows if r["no_competition"]),
-            # Annualised, over only the contracts whose term is usable.
-            "per_year": sum(r["per_year"] for r in rows if r.get("per_year")) or None,
-            "per_year_basis": sum(1 for r in rows if r.get("per_year")),
+            # ⚠ Annualised over the ordinary contracts IN FORCE TODAY (owner check,
+            # 2026-09-30): summed over every usable term it added the yearly rates of
+            # contracts from different years. Microsoft read "$5.0M per year" from 19
+            # contracts that had all ended by 2023. None in force => None (no card).
+            "per_year": sum(r["per_year"] for r in rows if r.get("per_year")
+                            and contractterm.is_active(r.get("start_date"), r.get("end_date"), today)) or None,
+            "per_year_basis": sum(1 for r in rows if r.get("per_year")
+                                  and contractterm.is_active(r.get("start_date"), r.get("end_date"), today)),
         },
         "agencies": agencies,
+        # Both routes, ranked by what each agency paid; None while payments load.
+        "agency_paid": agency_paid if paid_by_id is not None else None,
+        # What was paid in each fiscal year, both routes; None while payments load.
+        "spend_by_year": _family_spend_by_year(rows),
         "vendors": vendors,
         # The merged seller rollup: contract vendors plus notice-only names, with
         # counts measured on the full sets. `vendors` above still carries the
@@ -1835,13 +2827,15 @@ async def family(slug: str):
         "by_year": _by_year(rows),
         "by_method": sorted(_agg(rows, "procurement_method").values(),
                             key=lambda a: -a["contracts"]),
-        "contracts": sorted(rows, key=lambda r: -r["value"]),
+        "contracts": sorted(rows, key=lambda r: (-r["value"], -_lim(r))),
         # City Record notices whose body names this product. ⚠ `notices_total` is
         # measured on the UNSLICED set, so the page can say "top N of M" instead
         # of presenting a capped list as the whole of it — the `by_vendor` defect
         # (25 of 88 rows under a heading implying all of them).
         "notices": notice_rows,
         "notices_total": notice_total,
+        # How old the Paid-through-masters figures are (audit M9 follow-up).
+        "as_of": await _master_as_of(rows),
     }
 
 
@@ -1852,12 +2846,12 @@ async def capability(cap: str):
     ⚠ This is the click the consolidation view was missing. Naming a function as
     fragmented and then dead-ending is worse than not naming it -- the reader
     cannot act on "32 network-security products" without seeing which 32."""
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return {"available": False, "reason": data.get("reason", "unavailable")}
     classes = data.get("classes") or {}
     rows = [r for r in data["rows"]
-            if (classes.get(r.get("family") or "") or {}).get("capability") == cap]
+            if _row_capability(r, classes) == cap]
     if not rows:
         return {"available": False, "reason": "no such function", "capability": cap}
 
@@ -1875,12 +2869,15 @@ async def capability(cap: str):
             "products": len(fams),
             "contracts": len(rows),
             "value": sum(r["value"] for r in rows),
-            "agencies": len({r.get("agency") for r in rows if r.get("agency")}),
-            "vendors": len({r.get("vendor_name") for r in rows if r.get("vendor_name")}),
+            "money": _money(rows),
+            "agencies": _n_agencies(rows),
+            "vendors": _n_vendors(rows),
         },
         "products": sorted(fams.values(), key=lambda a: -a["value"]),
         "agencies": sorted(_agg(rows, "agency").values(), key=lambda a: -a["value"]),
-        "contracts": sorted(rows, key=lambda r: -r["value"])[:200],
+        "contracts": sorted(rows, key=lambda r: (-r["value"], -_lim(r)))[:200],
+        # How old the Paid-through-masters figures are (audit M9 follow-up).
+        "as_of": await _master_as_of(rows),
     }
 
 
@@ -1903,8 +2900,19 @@ _UNTAGGED_CAPABILITY_LABEL = "Not yet tagged"
 _UNNAMED_AGENCY = "Agency not recorded"
 
 
+async def _agency_rows(rows, org):
+    """The rows of ONE organisation's published agency strings, or None when the
+    org is not in the section's scope. The strings come from routers.oce's one
+    resolver, so every Digital Services endpoint slices by the same set."""
+    from routers.oce import _ds_agency_spellings_for
+    agencies = set(await _ds_agency_spellings_for(org))
+    if not agencies:
+        return None
+    return [r for r in rows if r.get("agency") in agencies]
+
+
 @router.get("/data")
-async def data_lens():
+async def data_lens(org: int = 0):
     """"What data does the City buy?" — the section plan's §5c Phase A lens.
 
     TWO questions, deliberately never one total:
@@ -1932,24 +2940,28 @@ async def data_lens():
     same one owner the rollup and the drill-down use. Re-deriving it here is how
     a lens comes to disagree with the table it was reached from.
     """
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return {"available": False, "reason": data.get("reason", "unavailable")}
     rows = data["rows"]
+    if org:
+        rows = await _agency_rows(rows, org)
+        if rows is None:
+            return {"available": False, "reason": "not in the section's scope"}
     classes = data.get("classes") or {}
     prod_classes = data.get("product_classes") or {}
     labels = _capability_labels()
     lens = _data_lens_caps()
 
     def res(r):
-        return licenseclass.resolve(r.get("product"), r.get("family"),
+        return licenseclass.resolve_row(r,
                                     prod_classes, classes)
 
     def cls(r):
         return res(r)["class"]
 
     def cap_of(r):
-        return (classes.get(r.get("family") or "") or {}).get("capability") or ""
+        return _row_capability(r, classes) or ""
 
     # ---- A. bought as data/content -------------------------------------------
     crows = [r for r in rows if cls(r) == _CONTENT_CLASS]
@@ -1968,6 +2980,7 @@ async def data_lens():
         f["capability_label"] = (labels.get(f["capability"], f["capability"])
                                  if f["capability"] else _UNTAGGED_CAPABILITY_LABEL)
     cvalue = sum(r["value"] for r in crows)
+    cmoney = _money(crows)
 
     # ⚠⚠ WHAT KIND OF CONTENT, because "content" is not "data". 42 of these 216
     # contracts are COURSE LIBRARIES (LinkedIn Learning, Pluralsight, Skillsoft),
@@ -1981,8 +2994,10 @@ async def data_lens():
                                  "families": set()})
         a["contracts"] += 1
         a["value"] += r["value"]
+        _paid_ids(a, r)
         a["families"].add(r.get("family") or "")
     for a in kinds.values():
+        _paid_fields(a)
         a["families"] = len(a["families"])
         a["label"] = (labels.get(a["key"], a["key"]) if a["key"]
                       else _UNTAGGED_CAPABILITY_LABEL)
@@ -2014,7 +3029,17 @@ async def data_lens():
                                  "families": set()})
         a["contracts"] += 1
         a["value"] += r["value"]
+        _paid_ids(a, r)
         a["families"].add(r.get("family") or "")
+    # ⚠⚠ WHAT EACH AGENCY PAID, last full FY, both routes (2026-10-20): by committed
+    # DOE read $0 and sat last, while it paid $148M+ through its own master
+    # agreements. Per spelling here, then SUMMED by the org merge below; a number,
+    # never None, through the merge (`paid_loaded` restores None while cold).
+    paid_loaded = _paid_last_fy() is not None
+    for a in ag.values():
+        _paid_fields(a)
+        a["paid_last_fy"] = a["paid_last_fy"] or 0.0
+        a.pop("paid_own", None)
     # ⚠ An unnamed agency sorts LAST however big it is, on the same reasoning as
     # `other` in by_kind: "we do not know whose spend this is" is not a peer of
     # a named agency and must not outrank one.
@@ -2039,7 +3064,7 @@ async def data_lens():
     _unnamed = [a for a in ag.values() if not a["named"]]
     by_agency = await agencyalias.group_by_org(
         PostgresModelAsync, [a for a in ag.values() if a["named"]],
-        "key", ["contracts", "value"], logger,
+        "key", ["contracts", "value", "paid_last_fy"], logger,
         label_key="value", set_keys=("families",))
     for a in _unnamed:
         a["org_id"] = None
@@ -2048,6 +3073,8 @@ async def data_lens():
     for a in by_agency:
         a["families"] = len(a["families"])
         a["contracts"] = int(a["contracts"])
+        if not paid_loaded:
+            a["paid_last_fy"] = None
     by_agency = sorted(by_agency, key=lambda a: (not a["named"], -a["value"]))
 
     # ---- B. bought to work with data -----------------------------------------
@@ -2068,7 +3095,7 @@ async def data_lens():
         a[f"{side}_contracts"] += 1
         a[f"{side}_value"] += r["value"]
         if r.get("agency"):
-            a["agencies"].add(r["agency"])
+            a["agencies"].add(_agency_id(r))
         fam = r.get("family") or ""
         if fam:
             a["products"].add(fam)
@@ -2111,9 +3138,11 @@ async def data_lens():
             "class": _CONTENT_CLASS,
             "contracts": len(crows),
             "value": cvalue,
+            # Committed; the masters' registered amount is stated beside it.
+            "money": cmoney,
             "families": len(cfam),
-            "agencies": len({r.get("agency") for r in crows if r.get("agency")}),
-            "vendors": len({r.get("vendor_name") for r in crows if r.get("vendor_name")}),
+            "agencies": _n_agencies(crows),
+            "vendors": _n_vendors(crows),
             "expiring": sum(1 for r in crows if r["expiring"]),
             "rows": sorted(cfam.values(), key=lambda a: -a["value"]),
             "by_kind": by_kind,
@@ -2126,6 +3155,13 @@ async def data_lens():
             # "top 8" figure would be a second definition of the same claim, and
             # a constant nothing else consumes is how a seed comes to be inert.
             "concentration": _concentration(list(cfam.values()), cvalue),
+            # ⭐ What the page RANKS by (2026-10-20), exactly as the Products strip:
+            # FY paid, both routes, over all of this class's FY payments. Committed
+            # called INRIX largest (26.4%); by FY2026 paid it is LexisNexis (22.9%).
+            # {} while the scan is cold: the page then states the committed strip.
+            "concentration_paid": ({} if cmoney.get("paid_last_fy") is None else
+                                   _concentration(list(cfam.values()), cmoney["paid_last_fy"],
+                                                  key="paid_last_fy")),
             # ⚠⚠ THE PLAN'S §5c SAID "every row already tier-curated". MEASURED
             # ON PROD 2026-09-14 THAT IS FALSE: 11 of 100 families are curated,
             # carrying 87.5% of the value. Both halves of that are worth saying
@@ -2165,11 +3201,14 @@ async def data_lens():
             "class_source": "license_family_class / license_product_class (curated + auto)",
             "lens_source": "api/seed/license_capability_vocab.csv (data_lens)",
         },
+        # How old the Paid-through-masters figures are (audit M9 follow-up).
+        "as_of": await _master_as_of(rows),
     }
 
 @router.get("/contracts")
 async def contracts(family: str = "", agency: str = "", expiring: str = "",
                     purchase_class: str = Query("", alias="class"),
+                    method: str = "", org: int = 0,
                     sort: str = "value", limit: int = 200):
     """Contract-level rows, optionally scoped to one family, agency or class.
 
@@ -2180,26 +3219,52 @@ async def contracts(family: str = "", agency: str = "", expiring: str = "",
     PRODUCT grain with a family fallback -- the same resolver the rollup uses.
     Re-deriving it here (or worse, in SQL) would let the drill-down disagree with
     the table it was reached from, which is the entire reason that module exists.
+
+    ⚠ `method` is what the "Value by procurement route" pie links to, keyed
+    EXACTLY as `_agg(rows, "procurement_method")` groups the pie (a missing
+    method is "(unknown)"), so a slice and its drill-down count the same rows.
+    Until 2026-09-25 the pie linked to the Contracts page's `contract_method`,
+    which lists ALL tech contracts: measured on prod, the MWBE small-purchase
+    slice counted 735 licence contracts and its link listed 2,157.
+    `org` is the agency tab's slice, through the same `_agency_rows` the tab's
+    own pie is computed over.
     """
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return {"available": False, "rows": [], "total": 0}
     rows = data["rows"]
+    if org:
+        rows = await _agency_rows(rows, org)
+        if rows is None:
+            return {"available": False, "rows": [], "total": 0,
+                    "reason": "not in the section's scope"}
+    if method:
+        # ⚠ Through the route owner, as the pie groups: a slice labelled "Sole Source"
+        # lists the "SOLE SOURCE" rows too, and an old link carrying a raw spelling
+        # still lands on its route.
+        want = procmethod.route(method) or method
+        rows = [r for r in rows
+                if (procmethod.route(r.get("procurement_method")) or "(unknown)") == want]
     if family:
         rows = [r for r in rows if (r.get("family") or "") == family]
     if agency:
-        rows = [r for r in rows if (r.get("agency") or "") == agency]
+        # ⚠ The agency's IDENTITY: a row label (the org's name for a merged agency)
+        # or any one published spelling selects every spelling of that agency.
+        groups = {_agency_id(r) for r in rows
+                  if agency in ((r.get("agency") or "").strip(), r.get("agency_label"))}
+        rows = ([r for r in rows if _agency_id(r) in groups] if groups
+                else [r for r in rows if (r.get("agency") or "") == agency])
     if purchase_class:
         prod_classes = data.get("product_classes") or {}
         fam_classes = data.get("classes") or {}
         rows = [r for r in rows
-                if licenseclass.resolve(r.get("product"), r.get("family"),
+                if licenseclass.resolve_row(r,
                                         prod_classes, fam_classes)["class"]
                 == purchase_class]
     if expiring in ("1", "true", "yes"):
         rows = [r for r in rows if r["expiring"]]
     keys = {
-        "value": lambda r: -r["value"],
+        "value": lambda r: (-r["value"], -_lim(r)),
         "end": lambda r: (r.get("end_date") or "")[-4:] or "9999",
         "agency": lambda r: (r.get("agency") or ""),
         "product": lambda r: (r.get("product") or ""),
@@ -2208,13 +3273,412 @@ async def contracts(family: str = "", agency: str = "", expiring: str = "",
     total = len(rows)
     return {
         "available": True, "total": total, "family": family, "agency": agency,
-        "class": purchase_class,
+        "class": purchase_class, "method": method, "org": org,
         "value": sum(r["value"] for r in rows),
+        "money": _money(rows),
         # ⚠ Report the cap explicitly. A silently truncated list reads as a
         # complete one -- the "no silent caps" rule this codebase already has.
         "truncated": total > limit,
         "rows": rows[:limit],
+        # How old the Paid-through-masters figures are (audit M9 follow-up).
+        "as_of": await _master_as_of(rows),
     }
+
+
+# How one master stands, from _paid_coverage's own counters (the one owner): the
+# chat reads the same verdict the Products page's Paid cell is built from.
+_MASTER_STATUS = (("masters_measured", "measured"), ("masters_cb_total", "checkbook_total"),
+                  ("masters_partial", "partial"), ("masters_missing", "untraced"))
+
+
+def _orders_by_year(order_ids):
+    """[{fy, paid}] paid on these orders in each fiscal year, oldest first, from the
+    cached per-id-per-year map; None while the payment scan has not run (never [])."""
+    by_fy = _SPEND_CACHE.get("paid_by_id_fy") if _paid_by_id() is not None else None
+    if by_fy is None:
+        return None
+    tot = {}
+    for o in order_ids:
+        for fy, paid in (by_fy.get(o) or {}).items():
+            tot[int(fy)] = tot.get(int(fy), 0.0) + float(paid or 0.0)
+    return [{"fy": fy, "paid": tot[fy]} for fy in sorted(tot)]
+
+
+# ⚠⚠ EVERY TECHNOLOGY MASTER'S TOTALS (2026-10-17), computed by refresh_master_orders.py in
+# its own container (master_paid_* tables): the api's in-memory per-order scan was OOM-killed
+# at 3 GB with all 1,166 masters' ~700,000 orders. Read whole (small) and kept an hour. The
+# Products page's masters keep the per-order path; every OTHER master's page and reconcile
+# line reads these.
+_MASTER_TOTALS = {"available": False, "ts": 0.0, "total": {}, "year": {}, "agency": {},
+                  "payee": {}, "top": {}, "cb": {}, "ctype": {}}
+_MASTER_TOTALS_TTL = 3600
+
+
+async def _load_master_totals():
+    """The job's per-master totals plus Checkbook's own figures for every traced master.
+    Missing tables (the job has not written them yet) leave it unavailable, and those
+    masters read "not tracked here", exactly as before."""
+    global _MASTER_TOTALS
+    if _MASTER_TOTALS["available"] and time.time() - _MASTER_TOTALS["ts"] < _MASTER_TOTALS_TTL:
+        return _MASTER_TOTALS
+    try:
+        q = PostgresModelAsync.select_safe
+        tot = await q("SELECT master_id AS m, paid::float8 AS paid, orders_paid, orders_linked, lake_as_of "
+                      "FROM master_paid_total") or []
+        yr = await q("SELECT master_id AS m, fy, paid::float8 AS paid FROM master_paid_year") or []
+        ag = await q("SELECT master_id AS m, agency, orders, paid::float8 AS paid FROM master_paid_agency") or []
+        py = await q("SELECT master_id AS m, payee, orders, paid::float8 AS paid FROM master_paid_payee") or []
+        top = await q("SELECT master_id AS m, order_id, agency, payee, paid::float8 AS paid, rank "
+                      "FROM master_top_orders") or []
+        # Checkbook's contract type (2026-10-18): a REQUIREMENTS contract's amount is an estimate.
+        ct = await q("SELECT contract_id AS m, contract_type FROM checkbook_masters") or []
+        cb = await q("SELECT master_id AS m, found, cb_spent_to_date::float8 AS spent, "
+                     "cb_current_amount::float8 AS amount FROM checkbook_master_spent") or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[licenses] master totals unavailable: %s", exc_str(exc))
+        return _MASTER_TOTALS
+    group = lambda rows, key, fields: {m: sorted(v, key=key) for m, v in _group(rows, fields).items()}
+    try:
+        fresh = {
+            "available": bool(tot), "ts": time.time(),
+            "total": {r["m"]: dict(r) for r in tot},
+            "year": group(yr, lambda x: x["fy"], ("fy", "paid")),
+            "agency": group(ag, lambda x: -(x["paid"] or 0), ("agency", "orders", "paid")),
+            "payee": group(py, lambda x: -(x["paid"] or 0), ("payee", "orders", "paid")),
+            "top": group(top, lambda x: x["rank"], ("order_id", "agency", "payee", "paid", "rank")),
+            "cb": {r["m"]: {"found": bool(r["found"]), "spent": r["spent"], "amount": r["amount"]} for r in cb},
+            "ctype": {r["m"]: r["contract_type"] or "" for r in ct},
+        }
+    except (KeyError, TypeError) as exc:
+        # Rows of an unexpected shape read exactly like absent tables: "not tracked here".
+        logger.warning("[licenses] master totals unreadable: %s", exc_str(exc))
+        return _MASTER_TOTALS
+    _MASTER_TOTALS = fresh
+    return _MASTER_TOTALS
+
+
+def requirements_contract(contract_type) -> bool:
+    """Checkbook's contract type names a requirements contract ("DOITT-REQUIREMENTSCONTRACT(RC)",
+    "DEPT OF ED-REQUIREMENT CONTRACT", "REQUIREMENTS-GOODS"): its registered amount is the
+    agency's estimate of need, not a cap (measured 10-18: 804 of 1,166 technology masters)."""
+    return "REQUIREMENT" in str(contract_type or "").upper()
+
+
+def _group(rows, fields):
+    out = {}
+    for r in rows:
+        out.setdefault(r["m"], []).append({f: r[f] for f in fields})
+    return out
+
+
+def _totals_status(paid, spent, linked):
+    """The Products page's verdict words, from totals: measured at 80% of Checkbook."""
+    if spent is None:
+        return "untraced"
+    if spent <= 0 or paid >= _MASTER_PAID_MIN_COVERAGE * spent:
+        return "measured"
+    return "partial"
+
+
+async def _technology_masters():
+    """{id: row} every master on the Master agreements list (its own cached payload); {}
+    when it cannot be read, so a caller says "not tracked here", never fails."""
+    from routers import oce as _oce
+    try:
+        lst = await _oce.get_digital_reform_masters()
+        return {re.sub(r"[^A-Z0-9]", "", str(r.get("contract_id") or "").upper()): r
+                for r in (lst.get("rows") or []) if contractkind.is_master(r.get("contract_id"))}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[licenses] technology master list unavailable: %s", exc_str(exc))
+        return {}
+
+
+def _master_from_totals(key, row, T, limit):
+    """One non-Products master in master_orders' shape, from the job's totals."""
+    tot = T["total"].get(key) or {}
+    cb = T["cb"].get(key) or {}
+    spent = cb.get("spent") if cb.get("found") else None
+    paid = float(tot.get("paid") or 0.0)
+    linked = int(tot.get("orders_linked") or 0)
+    top = T["top"].get(key, [])[:limit]
+    return {
+        "contract_id": row.get("contract_id"), "normalized_contract_id": key,
+        "title": row.get("title") or row.get("contract_title") or "", "vendor_name": row.get("vendor_name") or "",
+        "vendor_id": row.get("vendor_id"), "agency": row.get("agency") or "",
+        "start_date": row.get("start_date") or "", "end_date": row.get("end_date") or "",
+        "authorized_limit": float(row.get("ceiling") or 0.0), "limit_source": "passport",
+        "source": row.get("source") or "passport", "family": "", "slug": "",
+        "status": _totals_status(paid, spent, linked),
+        "paid_orders": paid, "paid_own": None, "cb_spent": spent,
+        "orders_total": linked,
+        "orders": [{"order_id": o["order_id"], "agency": o["agency"] or "", "payee": o["payee"] or "",
+                    "paid": o["paid"]} for o in top],
+        "by_agency": T["agency"].get(key, []),
+        "by_year": [{"fy": y["fy"], "paid": y["paid"]} for y in T["year"].get(key, [])],
+        "payees": T["payee"].get(key, []),
+        "totals_from_job": True,
+    }
+
+
+def _orders_by_payee(orders, top=10):
+    """[{payee, orders, paid}] who was paid on these orders, most first: each order counted
+    under the payee it paid most (orders rarely pay two). Orders with no payment are left out."""
+    by = {}
+    for o in orders:
+        if not o.get("paid"):
+            continue
+        p = by.setdefault(o.get("payee") or "", {"payee": o.get("payee") or "", "orders": 0, "paid": 0.0})
+        p["orders"] += 1
+        p["paid"] += o["paid"]
+    return sorted(by.values(), key=lambda p: -p["paid"])[:top]
+
+
+# A registered amount below this is a placeholder, not an estimate: U S Bank's
+# MA185720141201607 is registered at $1 with $191.9M spent, which would read "191,921,014
+# times". Measured 10-18: 1 of 208 past-estimate rows; the next smallest is $75,000.
+NOMINAL_REGISTERED = 1000.0
+
+
+def requirements_estimates(T, tech):
+    """Requirements contracts ranked by Checkbook's spent-to-date beyond their registered
+    estimate (2026-10-18). INFORMATION, never a finding: a requirements contract's registered
+    amount is the agency's estimate of need, not a cap, so spending above it is how these
+    contracts work (the reconcile page's "spent above the limit" was removed for exactly
+    this). Rows: masters Checkbook found, of a requirements type, with both figures > 0."""
+    rows, with_spend, req, nominal = [], 0, 0, 0
+    for mid, cb in (T.get("cb") or {}).items():
+        if not cb.get("found") or not requirements_contract((T.get("ctype") or {}).get(mid)):
+            continue
+        row = tech.get(mid)
+        if row is None:
+            continue
+        req += 1
+        amount, spent = float(cb.get("amount") or 0), float(cb.get("spent") or 0)
+        if amount <= 0 or spent <= 0:
+            continue
+        with_spend += 1
+        if amount < NOMINAL_REGISTERED:
+            nominal += 1                   # stated on the page, never ranked
+            continue
+        if spent <= amount:
+            continue
+        rows.append({
+            "contract_id": row.get("contract_id"), "normalized_contract_id": mid,
+            "title": row.get("title") or row.get("contract_title") or "",
+            "vendor_name": row.get("vendor_name") or "", "vendor_id": row.get("vendor_id"),
+            "agency": row.get("agency") or "", "org_id": row.get("org_id"),
+            "end_date": row.get("end_date") or "",
+            "registered_amount": amount, "spent": spent,
+            "times_estimate": round(spent / amount, 1),
+            "beyond_estimate": spent - amount,
+        })
+    rows.sort(key=lambda r: -r["beyond_estimate"])
+    return {"requirements": req, "with_spending": with_spend, "past_estimate": len(rows),
+            "nominal": nominal, "rows": rows}
+
+
+@router.get("/requirements-estimates")
+async def requirements_estimates_endpoint(limit: int = Query(100, ge=1, le=2000)):
+    """Requirements contracts whose spending ran past their registered estimate, as
+    information (see requirements_estimates). Checkbook's figures, ranked by the amount
+    spent beyond the estimate; `times_estimate` is spent / registered amount."""
+    T = await _load_master_totals()
+    if not T.get("cb"):
+        return {"available": False, "reason": "Checkbook's master figures have not loaded"}
+    tech = await _technology_masters()
+    if not tech:
+        return {"available": False, "reason": "the master agreement list is unavailable"}
+    out = requirements_estimates(T, tech)
+    # `times_estimate` is CALCULATED (Databook divides two Checkbook figures): the page marks it.
+    # `as_of`: when Checkbook was asked for these figures, which the page prints (audit M9).
+    return {"available": True, "provenance": "derived", **out, "rows": out["rows"][:limit],
+            "as_of": await masterfigures.as_of(PostgresModelAsync, [r["normalized_contract_id"] for r in out["rows"]])}
+
+
+@router.get("/master-orders")
+async def master_orders(master: str = "", vendor_id: str = "", limit: int = 25):
+    """The orders placed under master agreements, traced to each agreement through
+    Checkbook's `parent_contract_id` (refresh_master_orders.py): one master (`master`,
+    any spelling of its id), or every master one vendor holds (`vendor_id`, the PASSPort
+    supplier id, through `vendorids.unique_map` as every row here: a shared name has no
+    id and matches nothing). Read by the MCP tools (procurement plan P2.4).
+
+    ⚠⚠ ONLY THE MASTERS THE PRODUCTS PAGE SHOWS ARE TRACED: refresh_master_orders.py
+    reads its set from this router's payload, so any other master (hardware, services,
+    non-technology) is `tracked: false`, which a reader is told as "not tracked here",
+    never as $0. Paid is None while the payment scan has not run (`paid_loaded`).
+    Nothing is computed here that _paid_coverage / _master_paid do not already compute
+    for the page: each master's verdict is _paid_coverage over that one master.
+    """
+    data = await _loaded()
+    if not data.get("available"):
+        return {"available": False, "reason": data.get("reason", "unavailable")}
+    key = re.sub(r"[^A-Z0-9]", "", (master or "").upper())
+    vid = str(vendor_id or "").strip()
+    if not key and not vid:
+        return {"available": False, "reason": "pass master or vendor_id"}
+    # Starts the payment scan when cold (never awaited: see _spend_by_year).
+    await _spend_by_year(data["rows"])
+    paid_by_id = _paid_by_id()
+    limit = max(1, min(int(limit or 25), 200))
+    seen, out = set(), []
+    for r in data["rows"]:
+        nid = str(r.get("normalized_contract_id") or "").upper()
+        if not nid or nid in seen or not _is_m(r):
+            continue
+        if not ((key and nid == key) or (vid and str(r.get("vendor_id") or "") == vid)):
+            continue
+        seen.add(nid)
+        cov = _paid_coverage({nid: _lim(r)}, paid_by_id)
+        status = next((name for k, name in _MASTER_STATUS if cov.get(k)), "untraced")
+        own, _via = _row_paid(r, paid_by_id)
+        kids = _MASTER_ORDERS["children"].get(nid, [])
+        payee_of = (_SPEND_CACHE.get("payee_by_order") or {}) if paid_by_id is not None else {}
+        orders = sorted(({"order_id": o, "agency": _MASTER_ORDERS.get("order_agency", {}).get(o) or "",
+                          "payee": payee_of.get(o) or "",
+                          "paid": (paid_by_id.get(o, 0.0) if paid_by_id is not None else None)}
+                         for o in kids), key=lambda o: (-(o["paid"] or 0.0), o["order_id"]))
+        # Who placed them: every order, by the ordering agency as Checkbook spells it.
+        by_ag = {}
+        for o in orders:
+            a = by_ag.setdefault(o["agency"], {"agency": o["agency"], "orders": 0,
+                                               "paid": 0.0 if paid_by_id is not None else None})
+            a["orders"] += 1
+            if paid_by_id is not None:
+                a["paid"] += o["paid"] or 0.0
+        cb = _MASTER_ORDERS["cb"].get(nid) or {}
+        out.append({
+            "contract_id": r.get("contract_id"), "normalized_contract_id": nid,
+            "title": r.get("contract_title") or "", "vendor_name": r.get("vendor_name") or "",
+            "vendor_id": r.get("vendor_id"), "agency": r.get("agency") or "",
+            "start_date": r.get("start_date") or "", "end_date": r.get("end_date") or "",
+            "authorized_limit": _lim(r), "limit_source": r.get("limit_source") or "passport",
+            "source": r.get("source") or "passport", "family": r.get("family") or "", "slug": r.get("slug") or "",
+            "status": status,
+            # Paid through its orders (Checkbook's own total for a Checkbook-only master
+            # whose orders are not traced yet: status checkbook_total), and under its own id.
+            "paid_orders": cov["paid_via_masters"], "paid_own": own,
+            "cb_spent": cb.get("spent") if cb.get("found") else None,
+            "orders_total": len(kids), "orders": orders[:limit],
+            # Paid on its traced orders in each fiscal year (the master agreement page's
+            # chart): traced orders only, so a `checkbook_total` master's years are partial.
+            "by_year": _orders_by_year(kids),
+            "payees": _orders_by_payee(orders) if paid_by_id is not None else None,
+            "by_agency": sorted(by_ag.values(), key=lambda a: (-(a["paid"] or 0.0), -a["orders"])),
+        })
+    from_totals = False
+    T = await _load_master_totals()
+    if key and not out:
+        row = (await _technology_masters()).get(key) if T["available"] else None
+        # ⚠ A master the job found NO orders for has no totals row: it reads "not tracked
+        # here" (tracked: false), never "$0, partial" (measured 10-18: 433 of 1,166).
+        if row is not None and key in T["total"]:
+            out.append(_master_from_totals(key, row, T, limit))
+            from_totals = True
+    for m in out:
+        # ⚠ WHO ORDERED, BY ORGANISATION (audit M10): Checkbook names one agency under
+        # two strings (Dell's ELA listed DCAS twice), so the rows merge on org id
+        # through the one owner. Paid stays None while payments load.
+        if m.get("by_agency"):
+            loaded = any(a.get("paid") is not None for a in m["by_agency"])
+            merged = await agencyalias.group_by_org(
+                PostgresModelAsync, m["by_agency"], "agency",
+                ["orders", "paid"] if loaded else ["orders"], logger,
+                label_key="paid" if loaded else "orders")
+            m["by_agency"] = sorted(({**a, "orders": int(a["orders"])} for a in merged),
+                                    key=lambda a: (-(a.get("paid") or 0.0), -a["orders"]))
+        nid = m["normalized_contract_id"]
+        ctype = (T.get("ctype") or {}).get(nid, "")
+        cbx = (T.get("cb") or {}).get(nid) or _MASTER_ORDERS["cb"].get(nid) or {}
+        m["contract_type"] = ctype
+        m["requirements"] = requirements_contract(ctype)
+        m["registered_amount"] = cbx.get("amount") if cbx.get("found") else None
+    out.sort(key=lambda m: -(m["paid_orders"] or 0.0))
+    return {
+        "available": True, "master": master, "vendor_id": vid,
+        # How old Checkbook's figure and the order totals are; the page prints it (audit M9).
+        "as_of": await masterfigures.as_of(PostgresModelAsync, [m["normalized_contract_id"] for m in out]),
+        "map_available": bool(_MASTER_ORDERS.get("available")),
+        "paid_loaded": paid_by_id is not None or from_totals,
+        "tracked": bool(out),
+        "masters": out,
+        "summary": _paid_coverage({m["normalized_contract_id"]: m["authorized_limit"]
+                                   for m in out if not m.get("totals_from_job")}, paid_by_id),
+    }
+
+
+def reconcile_items(T, tech):
+    """The reconcile page's items and context, over EVERY master on the Master agreements list
+    (`tech`, {normalized id: row}) from the job's totals and Checkbook's figures (`T`, from
+    _load_master_totals). Pure, so the rules are tested without a database.
+
+    - `no_orders` (an ITEM): Checkbook reports money spent through the agreement, yet no
+      order traced to it (no order in Checkbook's contract records names it as parent, as far
+      as the PIN and order-by-order searches find).
+    - `partly_traced` (CONTEXT, never an item): orders were traced, but the City payments on
+      them account for less than _MASTER_PAID_MIN_COVERAGE of Checkbook's figure. Not two
+      records disagreeing: the payment records Databook holds may not reach every year an
+      order was paid in, which is our gap, not the City's. Counted and stated, so the page
+      never says every agreement's spending is traced when only one order of it was.
+    """
+    items, partly, partly_gap = [], 0, 0.0
+    cbs, tots = T.get("cb") or {}, T.get("total") or {}
+    for mid, row in tech.items():
+        cb = cbs.get(mid) or {}
+        spent = cb.get("spent") if cb.get("found") else None
+        if spent is None or spent <= 0:
+            continue
+        tot = tots.get(mid) or {}
+        linked = int(tot.get("orders_linked") or 0)
+        paid = float(tot.get("paid") or 0.0)
+        if linked == 0:
+            items.append({"kind": "no_orders", "contract_id": row.get("contract_id"), "normalized_contract_id": mid,
+                          "title": row.get("title") or row.get("contract_title") or "",
+                          "vendor_name": row.get("vendor_name") or "", "vendor_id": row.get("vendor_id"),
+                          "agency": row.get("agency") or "", "org_id": row.get("org_id"),
+                          "end_date": row.get("end_date") or "", "source": row.get("source") or "passport",
+                          "cb_spent": spent})
+        elif paid < _MASTER_PAID_MIN_COVERAGE * spent:
+            partly += 1
+            partly_gap += spent - paid
+    items.sort(key=lambda i: -i["cb_spent"])
+    return {"masters_checked": len(tech), "items": items,
+            "partly_traced": {"count": partly, "gap": partly_gap,
+                              "threshold_pct": round(100 * _MASTER_PAID_MIN_COVERAGE)}}
+
+
+@router.get("/reconcile")
+async def reconcile():
+    """WHAT DOESN'T RECONCILE (owner, 2026-10-16): master agreements whose City records
+    disagree with each other, for the public page /sites/digital-services/reconcile.
+
+    Owner decision: public from day one, no reviewer sign-off per item, because every item is
+    CALCULATED from City records (never AI output), marked so and stated without a conclusion.
+    Our own pipeline gaps are NOT items: they belong in Workspace data health.
+
+    ⚠⚠ EVERY MASTER ON THE LIST (audit M8, 2026-10-20). This was scoped to the Products
+    page's 346 licence masters, because only they were searched order by order; since
+    #832 refresh_master_orders.py traces every master on the Master agreements list, so
+    the check reads the job's totals for all of them (reconcile_items).
+
+    ⚠⚠ NO "SPENT ABOVE THE LIMIT" (removed 2026-10-18, owner). All 194 agreements it listed
+    were REQUIREMENTS CONTRACTS (Checkbook's contract type), whose registered amount is the
+    agency's ESTIMATE of need, not a cap: spending above it is not two records disagreeing.
+    Each master agreement page states that multiple instead, worded as an estimate.
+    """
+    T = await _load_master_totals()
+    if not T.get("available") or not T.get("cb"):
+        return {"available": False, "reason": "the master-order totals have not loaded"}
+    tech = await _technology_masters()
+    if not tech:
+        return {"available": False, "reason": "the master agreement list is unavailable"}
+    out = reconcile_items(T, tech)
+    items = out["items"]
+    return {"available": True, "masters_checked": out["masters_checked"],
+            "counts": {"no_orders": len(items)} if items else {}, "items": items,
+            "partly_traced": out["partly_traced"],
+            # How old Checkbook's figures and the order totals are; the page prints it (audit M9).
+            "as_of": await masterfigures.as_of(PostgresModelAsync, list(tech))}
 
 
 @router.get("/capabilities/export")
@@ -2227,13 +3691,13 @@ async def capabilities_export():
     export existed, so the one view nobody else publishes was the one view you
     could not download.
     """
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return Response("error,no license data\n", media_type="text/csv")
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["function", "function_label", "distinct_products", "agencies",
-                "contracts", "value", "flagged_worth_consolidating"])
+                "contracts", "committed_value", "flagged_worth_consolidating"])
     for a in _capability_rollup(data["rows"], data.get("classes") or {}):
         w.writerow([a["key"], a["label"], a["products"], a["agencies"],
                     a["contracts"], round(a["value"], 2),
@@ -2247,23 +3711,31 @@ async def capabilities_export():
 @router.get("/export")
 async def export():
     """Contract-level CSV, matching what the page shows."""
-    data = await _load()
+    data = await _loaded()
     if not data.get("available"):
         return Response("error,no license data\n", media_type="text/csv")
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["contract_id", "family", "product", "purpose", "agency", "vendor_name",
-                "award_amount", "current_amount", "start_date", "end_date",
+                "award_amount", "current_amount",
+                # The raw amounts above are kept; these two say what each one IS.
+                "master_agreement", "committed", "authorized_limit",
+                "start_date", "end_date",
                 "expiring_before_2030", "procurement_method", "competitively_bid",
-                "ai_model", "unidentified_product"])
-    for r in sorted(data["rows"], key=lambda x: -x["value"]):
+                "ai_model", "unidentified_product",
+                # The day Checkbook NYC was asked for this row's registered amount, where the
+                # amount is Checkbook's (a master PASSPort lists at $0, or one only Checkbook
+                # holds); blank where it is PASSPort's (audit M9 follow-up).
+                "checkbook_as_of"])
+    for r in sorted(data["rows"], key=lambda x: (-x["value"], -_lim(x))):
         w.writerow([r.get("contract_id"), r.get("family"), r.get("product"),
                     r.get("purpose"), r.get("agency"), r.get("vendor_name"),
                     r.get("award_amount"), r.get("current_amount"),
+                    "yes" if _is_m(r) else "no", round(r["value"], 2), round(_lim(r), 2),
                     r.get("start_date"), r.get("end_date"),
                     "yes" if r["expiring"] else "no", r.get("procurement_method"),
                     "yes" if r["competitive"] else "no", r.get("ai_model"),
-                    "yes" if r.get("is_generic") else "no"])
+                    "yes" if r.get("is_generic") else "no", _checkbook_checked(r)])
     return Response(
         buf.getvalue(), media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="nyc-software-licenses.csv"'})

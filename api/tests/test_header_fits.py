@@ -15,6 +15,13 @@ The two breakpoints are SWEPT, not chosen: with the search box hidden the header
 fits from **1024**; as shipped it fits from **1228**. So the drawer runs to
 1023.98 and the search box is hidden to 1227.98.
 
+⚠ RE-MEASURED 2026-10-29: the nav grew (ten links, Finances and "Capital
+Projects", plus the sign-in link) and the header overflowed again, signed out, at
+1024-1110, 1240-1366 and 1400-1446 (by up to 72px). Swept anew: the bare nav needs
+**1108**, the full header **1446**, 1496 with the search box focused (it widens
+50px). So the drawer runs to **1119.98** and the search box is hidden to
+**1499.98**; after, 0 widths from 360 to 1980 scroll sideways on four pages.
+
 ⚠ This reads the stylesheet, which is all a unit test can see. Whether the
 header fits is geometry — 0 of 66 combinations scroll sideways with this
 change, against 30 of 60 before — and that measurement is in the commit.
@@ -59,24 +66,24 @@ def _media_blocks():
 
 
 def test_the_nav_drawer_runs_to_the_width_at_which_the_bare_nav_fits():
-    """Swept: with the search box hidden the header fits from 1024 up, so below
-    that the drawer is the only layout that works."""
+    """Swept (2026-10-29): with the search box hidden the header fits from 1108 up,
+    so below 1120 the drawer is the only layout that works."""
     drawers = [c for c, b in _media_blocks() if '.db-nav-toggle' in b and 'inline-flex' in b]
     assert drawers, 'no media query turns the nav drawer on any more'
-    assert any(re.search(r'max-width:\s*1023\.98px', c) for c in drawers), (
-        'the nav drawer breakpoint is no longer 1023.98 — at 992-1023 even the '
+    assert any(re.search(r'max-width:\s*1119\.98px', c) for c in drawers), (
+        'the nav drawer breakpoint is no longer 1119.98 — below 1108 even the '
         'bare nav does not fit and the page scrolls sideways: ' + repr(drawers))
 
 
 def test_the_header_search_is_hidden_until_the_full_header_fits():
-    """Swept: as shipped the header needs 1228, and the search box is the only
-    piece that does not fit below it."""
+    """Swept (2026-10-29): the full header needs 1446, 1496 with the search box
+    focused, and the search box is the only piece that does not fit below it."""
     hits = [c for c, b in _media_blocks()
             if re.search(r'\.db-header-search\s*\{[^}]*display:\s*none', b)]
     assert hits, 'nothing hides the header search box at narrow widths any more'
-    assert any(re.search(r'max-width:\s*1227\.98px', c) for c in hits), (
-        'the search box is no longer hidden up to 1227.98, so the header needs '
-        '1228px on a viewport that may be 1024: ' + repr(hits))
+    assert any(re.search(r'max-width:\s*1499\.98px', c) for c in hits), (
+        'the search box is no longer hidden up to 1499.98, so the header needs '
+        '1496px on a viewport that may be 1240: ' + repr(hits))
 
 
 def test_the_header_row_may_not_wrap():

@@ -9,12 +9,17 @@ measured four times on capital maps.
 import io
 import os
 import re
+import importlib.util as _ilu  # noqa: E402
+_ab_spec = _ilu.spec_from_file_location(  # tests/ is a package: load the helper by path
+    'agencybands', __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)), 'agencybands.py'))
+_ab = _ilu.module_from_spec(_ab_spec); _ab_spec.loader.exec_module(_ab)
+outside_agency_bands = _ab.outside_agency_bands
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VIEW = os.path.join(ROOT, 'app/resources/views/procurement/digital-reform.blade.php')
 CTRL = os.path.join(ROOT, 'app/app/Http/Controllers/ProcurementController.php')
 CHARTS = os.path.join(ROOT, 'app/public/js/db-charts.js')
-NAV = os.path.join(ROOT, 'app/resources/views/sub/menubar.blade.php')
+NAV = os.path.join(ROOT, 'app/app/Custom/SiteNav.php')  # the header's nav config lives in App\Custom\SiteNav since C1 (sub/menubar reads it)
 
 BANDS = ['s-contracts', 's-products', 's-data', 's-agreements', 's-vendors']
 
@@ -90,38 +95,39 @@ def test_the_bands_follow_the_submenu_order():
         'the page bands and the submenu disagree about order'
 
 
-def test_call_centers_is_unlinked_but_its_route_still_exists():
-    """⚠ OWNER DECISION: out of the submenu, NOT deleted — "let's return to it
-    later". A route that 404s would lose the work; a nav entry would contradict
-    the decision. Both halves are asserted, because doing one without the other
-    is the failure in each direction."""
+def test_call_centers_is_linked_from_products_but_stays_out_of_the_menus():
+    """Unlinked 2026-09-16 (owner: "return to it later"); linked again 2026-10-12
+    (owner), from the Products page's software-by-function section, where its
+    question (one job across every kind of purchase) belongs. Still not a menu item:
+    neither the section's submenu nor the site's top menu lists it."""
     nav = _read(NAV)
     assert "route('research.digital-reform.call-centers')" not in nav, \
         'call centers is back in the submenu'
     routes = _read(os.path.join(ROOT, 'app/routes/web.php'))
-    assert "research.digital-reform.call-centers" in routes, \
-        'the call-centers ROUTE was deleted — it is meant to be unlinked, not lost'
+    assert "research.digital-reform.call-centers" in routes, 'the call-centers ROUTE was deleted'
+    products = _read(os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-licenses.blade.php'))
+    i = products.index('Software by function, across agencies')
+    assert "route('research.digital-reform.call-centers')" in products[i:i + 1200], \
+        'the Products page no longer links the call-centers lens from its function section'
+
 
 
 def test_the_agreements_rename_moved_the_label_and_the_url_together():
     """⚠ A label and a path that disagree is how a section ends up with two names
-    for one page. The old path must 302 rather than 404: it is linked from the
-    storyboard, the Products page and the queue."""
+    for one page. Renamed twice, both times by the owner: "Master Agreements" ->
+    "Agreements" (2026-09-16), then back to "Master agreements" (2026-10-12), the term
+    the story teaches. The route NAME never changed; the other path must 301 with its
+    query rather than 404, because it is linked from outside."""
     routes = _read(os.path.join(ROOT, 'app/routes/web.php'))
-    assert "'/research/digital-reform/agreements'" in routes
-    assert "name('research.digital-reform.agreements')" in routes
-    assert "'/research/digital-reform/master-agreements'" in routes and \
-        "redirect()->route('research.digital-reform.agreements'" in routes, \
-        'the old path no longer redirects — every existing link to it breaks'
-    # ⚠⚠ OWN-PROSE FIRING, HIT WHILE WRITING THIS. The menubar comment RECORDING
-    # the rename contains the exact string "Master Agreements", so the first
-    # draft failed on a correct file. A mention is prose; a label is code.
-    # ⚠ Only whole-line `//` comments are stripped — a bare `//` split would eat
-    # the `https://` inside a URL, which is the refinement this repo already
-    # paid for once.
+    assert "Route::get('/sites/digital-services/master-agreements', [ProcurementController::class, 'digitalReformMasterAgreements'])->name('research.digital-reform.agreements')" in routes
+    assert "Route::get('/sites/digital-services/agreements', function () {" in routes and \
+        "redirect()->route('research.digital-reform.agreements', request()->query(), 301)" in routes, \
+        'the 2026-09-16 path no longer redirects: every link to it breaks'
     nav = _nav_code()
-    assert "['Agreements'," in nav, 'the submenu label was not renamed'
-    assert 'Master Agreements' not in nav, 'the old label is still rendered'
+    assert "['Master agreements', route('research.digital-reform.agreements')" in nav, 'the submenu label was not renamed'
+    assert "Request::is('sites/digital-services/master-agreements')" in nav, 'the submenu no longer marks the page active'
+    assert "['Agreements'," not in nav, 'the old label is still rendered'
+
 
 
 def test_a_pie_never_exceeds_the_validated_palette():
@@ -442,16 +448,18 @@ def test_the_agreements_band_states_that_its_year_bars_do_not_add_up():
 def test_the_agreements_band_never_renders_a_zero_for_an_untracked_drawdown():
     """⚠⚠ "Not tracked here", NEVER "$0". Measured 2026-09-18 against the
     spending lake itself: ZERO of the 182 agreements carry a payment under their
-    own contract id, and only 8 carry any Checkbook figure at all. A rendered $0
-    would assert the City has paid nothing against an agreement it may be drawing
-    on heavily — it would invert this page's own finding."""
+    own contract id. A rendered $0 for an agreement with no figure would assert
+    the City has paid nothing against an agreement it may be drawing on heavily.
+    ⚠ Audit H9 (2026-10-20): Checkbook's spent-to-date first, then the payments
+    traced through its orders (marked), and only with NEITHER "Not tracked here"."""
     view = _view_markup()
     band = _band(view, 's-agreements')
-    assert "=== null" in band and 'Not tracked here' in band, \
-        'an untracked drawdown no longer renders as "not tracked"'
+    assert 'Not tracked here' in band, 'an untracked drawdown no longer renders as "not tracked"'
     i = band.index('Not tracked here')
-    assert "$r['spent']" in band[max(0, i - 400):i], \
-        'the "not tracked" branch is no longer gated on the spend being absent'
+    before = band[max(0, i - 600):i]
+    assert "($r['spent'] ?? null) !== null" in before and "($r['paid_orders'] ?? null) !== null" in before, \
+        'the "not tracked" branch is no longer reached only when BOTH figures are absent'
+    assert 'through its orders' in before, 'a traced-orders figure is shown without saying so'
 
 
 def test_the_agreements_band_computes_nothing():
@@ -465,14 +473,14 @@ def test_the_agreements_band_computes_nothing():
     i = ctrl.index("'digital_reform_ov_agreements_v")
     assert 'self::_agreementsBookBlocks(' in ctrl[i:ctrl.index('});', i)], \
         'the Overview builds its Agreements band itself again'
-    assert ctrl.count('self::_agreementsBookBlocks(') == 2, 'the Agreements book is built two ways'
+    assert outside_agency_bands(ctrl, 'self::_agreementsBookBlocks(') == 2, 'the Agreements book is built two ways'
     i = ctrl.index('private static function _agreementsBookBlocks(')
     blk = ctrl[i:ctrl.index('private static function', i + 10)]
     # ⚠⚠ COMMENTS STRIPPED. The comment inside that block NAMES the served keys
     # it reads, so the first draft passed against a block that had stopped
     # reading one of them — the own-prose guard failure, in a new organ.
     blk = "\n".join(l for l in blk.split("\n") if not l.strip().startswith('//'))
-    for key in ('by_vendor_active', 'soonest', 'ceiling_by_year', 'active', 'drawdown'):
+    for key in ('by_vendor_active', 'soonest', 'ceiling_by_year', 'active', 'ended', 'as_of'):
         assert key in blk, f'the agreements block no longer reads the served `{key}`'
     assert 'usort' not in blk, \
         'the agreements block sorts its own rows again — the endpoint serves the order'
@@ -570,7 +578,7 @@ def test_every_page_using_the_pie_factory_paints_its_legends():
 def test_the_vendors_page_leads_with_the_band_at_the_default_ranking():
     """2026-09-23: the Vendors page leads with the Overview's Vendors band.
 
-    ⚠⚠ The band's list is headed "Largest by awarded value", so it must be the
+    ⚠⚠ The band's list is headed "Largest by committed value", so it must be the
     DEFAULT ranking however the reader has sorted, searched or paged the table
     below — otherwise page 2 sorted by name renders arbitrary vendors under a
     "largest" heading (the reason the old top-5 strip carried `$vIsTop`)."""
@@ -582,7 +590,7 @@ def test_the_vendors_page_leads_with_the_band_at_the_default_ranking():
     page = _read(page_p)
     assert page.index("@include('procurement.partials.vendors-book')") < page.index('id="digital-vendors"')
     ctrl = _read(CTRL)
-    assert ctrl.count('self::_vendorsBookBlocks(') == 2, 'the Vendors book is built two ways'
+    assert outside_agency_bands(ctrl, 'self::_vendorsBookBlocks(') == 2, 'the Vendors book is built two ways'
     i = ctrl.index('public function digitalReformVendors(')
     body = ctrl[i:ctrl.index('public function', i + 10)]
     for k in ('vendor_q', 'vendor_page', 'vendor_sort', 'vendor_order'):

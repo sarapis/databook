@@ -6,11 +6,12 @@
 
 @section('content')
 <div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+    <div class="container" style="padding-bottom: var(--db-space-5);">
 
-        <div class="db-eyebrow">Procurement</div>
-        <h1>Agencies</h1>
-        <p class="db-page-lead">Search and filter agencies by procurement activity.</p>
+        <x-db.page-head title="Agencies" description="Search and filter agencies by procurement activity." />
+        {{-- ⚠ Audit B2: committed money and the contracts it covers, each counted once; a master
+             agreement's registered amount is its own column, never added in. --}}
+        <p class="db-text-muted" style="font-size: var(--db-text-sm);">Committed is the current value of registered ordinary contracts, each contract counted once. A master agreement's registered amount is not money committed, so it has its own column and is not added in.</p>
 
         {{-- Filter bar --}}
         <form action="{{ route('procurement.agencies') }}" method="GET" class="db-filter-bar mt-3 mb-4">
@@ -21,7 +22,7 @@
             <div class="db-field">
                 <label for="f-sort">Sort By</label>
                 <select id="f-sort" name="sort">
-                    <option value="amount" {{ $sort == 'amount' ? 'selected' : '' }}>Total Spending</option>
+                    <option value="amount" {{ $sort == 'amount' ? 'selected' : '' }}>Committed</option>
                     <option value="count" {{ $sort == 'count' ? 'selected' : '' }}>Contract Count</option>
                     <option value="name" {{ $sort == 'name' ? 'selected' : '' }}>Agency Name</option>
                 </select>
@@ -50,7 +51,8 @@
                         <tr>
                             <th>Agency Name</th>
                             <th class="db-num">Contracts</th>
-                            <th class="db-num">Total Spending</th>
+                            <th class="db-num">Committed</th>
+                            <th class="db-num">Registered amount (master agreements)</th>
                             <th>Top Vendor</th>
                         </tr>
                     </thead>
@@ -85,11 +87,12 @@
                             </td>
                             <td class="db-num">{{ number_format($agency['contract_count'] ?? 0) }}</td>
                             <td class="db-num fw-semibold">${{ number_format($agency['total_value'] ?? 0, 0) }}</td>
+                            <td class="db-num text-muted">@if(($agency['registered_count'] ?? 0) > 0)${{ number_format($agency['registered_amount'] ?? 0, 0) }} <span class="small">({{ number_format($agency['registered_count']) }})</span>@else — @endif</td>
                             <td class="text-truncate text-muted" style="max-width: 250px;">{{ $agency['top_vendor'] ?? '—' }}</td>
                         </tr>
                         @empty
                         <tr>
-                            <td colspan="4">
+                            <td colspan="5">
                                 <div class="db-empty">
                                     <div class="db-empty-icon"><i class="bi bi-search"></i></div>
                                     <div class="db-empty-title">No agencies found</div>

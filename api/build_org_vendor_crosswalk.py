@@ -338,8 +338,17 @@ async def build(conn, plan, apply):
                         org_name = EXCLUDED.org_name,
                         matched_variant = EXCLUDED.matched_variant,
                         passport_supplier_id = EXCLUDED.passport_supplier_id,
-                        candidate_supplier_id = EXCLUDED.candidate_supplier_id,
-                        vendor_name = EXCLUDED.vendor_name,
+                        -- ⚠ A human NO keeps the pair's proposal in the candidate
+                        -- column (never the join column), so a later YES recorded
+                        -- in the Workspace still has the id to link.
+                        candidate_supplier_id = CASE WHEN EXCLUDED.match_tier = 'rejected'
+                            THEN coalesce(EXCLUDED.candidate_supplier_id,
+                                          org_vendor_crosswalk.candidate_supplier_id,
+                                          org_vendor_crosswalk.passport_supplier_id)
+                            ELSE EXCLUDED.candidate_supplier_id END,
+                        vendor_name = CASE WHEN EXCLUDED.match_tier = 'rejected'
+                            THEN coalesce(EXCLUDED.vendor_name, org_vendor_crosswalk.vendor_name)
+                            ELSE EXCLUDED.vendor_name END,
                         match_tier = EXCLUDED.match_tier,
                         match_score = EXCLUDED.match_score,
                         curated_note = EXCLUDED.curated_note,
@@ -350,7 +359,27 @@ async def build(conn, plan, apply):
                     r["passport_supplier_id"], r["candidate_supplier_id"],
                     r["vendor_name"], r["match_tier"], r["match_score"],
                     r["curated"], r["curated_note"])
+            # ⚠ THE DATABASE TIER (2026-10-08): decisions made in the Workspace
+            # and not yet in the seed this box holds. Applied when recorded;
+            # re-applied here, in the same transaction, so the rebuild cannot
+            # undo one. reviewqueue.apply_recorded says which wins and why.
+            rec = await _rq().apply_recorded(conn, _rq().OrgVendorQueue())
+            plan.append(f"recorded decisions: {len(rec['applied'])} applied, "
+                        f"{rec['already']} already held, {len(rec['seed_wins'])} yield to a "
+                        f"later seed edit" + (f", FAILED: {rec['failed']}" if rec["failed"] else "")
+                        + (f", NOT re-applied, the candidate changed since the decision: "
+                           f"{rec['changed']}" if rec.get("changed") else "")
+                        + (f", NOT re-applied, a YES from before decisions recorded their "
+                           f"supplier (decide again): {rec['unverified']}" if rec.get("unverified") else ""))
     return rows + curated_rows, counts
+
+
+def _rq():
+    try:
+        import reviewqueue
+    except ImportError:
+        from modules import reviewqueue
+    return reviewqueue
 
 
 async def verify(conn):

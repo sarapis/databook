@@ -76,12 +76,14 @@ def test_the_replacement_queue_excludes_families_already_curated():
     scope doc's §2 records being made three times in three days.
     """
     src = io.open(SRC, encoding='utf-8').read()
-    body = src[src.index('class LicenseReplacementQueue'):]
-    sql = body[body.index('await conn.fetch('):body.index('out = []')]
-    norm = ' '.join(sql.split()).lower()
-    assert 'not exists' in norm and "d.tier = 'curated'" in norm, (
-        'the replacement queue no longer excludes families that already have a '
+    body = src[src.index('class LicenseReplacementQueue'):src.index('class AssessmentRehomeQueue')]
+    # Since 2026-10-21 per assessment UNIT (owner ruling 5): a unit whose reviewed row
+    # (seed or Workspace) exists is not listed, unless it was decided here.
+    fetch = body[body.index('    async def fetch('):body.index('out = []')]
+    assert 'au.fold(iid) not in decided' in fetch and 'await self._decided_units(conn)' in fetch, (
+        'the replacement queue no longer excludes units that already have a '
         'curated answer, so it re-asks settled questions')
+    assert '"a.tier = \'curated\'"' in body[body.index('async def _decided_units'):]
 
 
 def test_seed_key_is_the_org_id_for_org_vendors_and_the_name_elsewhere():
@@ -145,7 +147,9 @@ def test_a_rejection_produces_a_row_in_the_shape_the_seed_already_uses():
     it2 = _item(mod, lr, item_id='Everbridge', subject='Everbridge', evidence=ev)
     rej2 = lr.seed_rows(it2, mod.Decision(item_id='Everbridge', verb='reject',
                                           note='looked, found nothing', actor='d'))[0]
-    assert len(rej2) == 8, f'the row has {len(rej2)} columns; the seed has 8'
+    assert len(rej2) == 11, f'the row has {len(rej2)} columns; the seed has 11'
+    assert rej2[:2] == ['Everbridge', 'publisher'], 'the row does not name its unit first'
+    rej2 = [rej2[0]] + rej2[4:]          # the eight columns the seed had before the unit
     assert rej2[1] == '' and rej2[3] == 'none', (
         'a rejected replacement does not match the empty-candidate/none shape '
         'the eight existing curated rejections use')
@@ -166,10 +170,12 @@ def test_amend_carries_the_reviewers_confidence_and_is_not_inert():
     it = _item(mod, lr, item_id='Everbridge', subject='Everbridge', evidence=ev)
     acc = lr.seed_rows(it, mod.Decision(item_id='Everbridge', verb='accept',
                                         note='n', actor='d'))[0]
+    acc = [acc[0]] + acc[4:]             # past the unit columns (owner ruling 5)
     assert acc[3] == 'partial', "accept did not carry the catalogue's confidence"
     for value in ('strong', 'adjacent'):
         row = lr.seed_rows(it, mod.Decision(item_id='Everbridge', verb='amend',
                                             value=value, note='n', actor='d'))[0]
+        row = [row[0]] + row[4:]
         assert row[3] == value, (
             f'amend ignored the reviewer and wrote {row[3]!r}; the correction '
             'this queue exists for is a wrong CONFIDENCE')
@@ -203,7 +209,14 @@ REPO = os.path.realpath(os.path.join(ROOT, '..'))
 def _read_view(name):
     with io.open(os.path.join(REPO, 'app/resources/views/review', name),
                  encoding='utf-8') as fh:
-        return fh.read()
+        src = fh.read()
+    # The item page's decision buttons live in a partial (2026-10-05 redesign):
+    # read it as part of the page, so these guards still see every button.
+    if name == 'item.blade.php':
+        with io.open(os.path.join(REPO, 'app/resources/views/review/partials/verb-buttons.blade.php'),
+                     encoding='utf-8') as fh:
+            src += fh.read()
+    return src
 
 
 def _read_router():

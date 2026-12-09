@@ -1,0 +1,33 @@
+{
+  "why": "Time to hire re-measured after DCAS's own Notices of Examination filled the exam schedule's missing years (#1286, owner 2026-11-15): the cohort grows from 914 to 1,100 windows, 649 followed to a list, median 288 days (was 350), middle half 162 to 477 days (was 176 to 519). Home's dormant-titles figure follows the titles analysis (761 to 775), which the figures gate requires before the site can publish.",
+  "documents": {
+    "time-to-hire": [
+      [
+        "takes **<i data-figure=\"time_to_hire.median_days\">350</i> days**",
+        "takes **<i data-figure=\"time_to_hire.median_days\">288</i> days**"
+      ],
+      [
+        "take 176 to 519 days.",
+        "take 162 to 477 days."
+      ],
+      [
+        "**<i data-figure=\"time_to_hire.joined\">477</i> of <i data-figure=\"time_to_hire.windows\">914</i>** exams (<i data-figure=\"time_to_hire.joined_pct\">52</i>%)",
+        "**<i data-figure=\"time_to_hire.joined\">649</i> of <i data-figure=\"time_to_hire.windows\">1,100</i>** exams (<i data-figure=\"time_to_hire.joined_pct\">59</i>%)"
+      ],
+      [
+        "   914 windows. The schedule has no closes between January and June 2025, so the\n   cohort in practice ends in December 2024.",
+        "   <i data-figure=\"time_to_hire.windows\">1,100</i> windows. DCAS's schedule skips fiscal 2025 and nearly all of fiscal\n   2021, so 186 of them come from the exams' own Notices of Examination: an exam that\n   produced a list but has no window on the schedule takes the window its notice states\n   (added 2026-11-15)."
+      ]
+    ],
+    "start": [
+      [
+        "- **Half of time to hire can be measured, and only for half of exams.** From\n  application close to an established list takes a median of <i data-figure=\"time_to_hire.median_days\">350</i> days, and only <i data-figure=\"time_to_hire.joined\">477</i> of <i data-figure=\"time_to_hire.windows\">914</i> exams",
+        "- **Half of time to hire can be measured, and only for three in five exams.** From\n  application close to an established list takes a median of <i data-figure=\"time_to_hire.median_days\">288</i> days, and only <i data-figure=\"time_to_hire.joined\">649</i> of <i data-figure=\"time_to_hire.windows\">1,100</i> exams"
+      ],
+      [
+        "<i data-figure=\"titles.dormant\">761</i>",
+        "<i data-figure=\"titles.dormant\">775</i>"
+      ]
+    ]
+  }
+}

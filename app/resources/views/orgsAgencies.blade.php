@@ -2,7 +2,6 @@
 
 @section('head')
 	<meta name="description" content="Profiles of all NYC city agencies with data-driven insights." />
-	<meta rel="canonical" href="{!! route('orgsAgencies') !!}" />
 	<style>
 		/* Organizations index — db-* design system. Page-specific glue only. */
 		#orgsCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--db-space-2); }
@@ -45,21 +44,10 @@
 	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/buttons.colVis.min.js"></script>
 	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
 
-{{-- Navy hero band --}}
-<div class="db-hero">
-	<div class="inner_container">
-		<div class="container db-hero-inner">
-			<div class="db-hero-copy">
-				<div class="db-eyebrow" style="color:var(--db-accent);">Organizations</div>
-				<h1>NYC City Agencies</h1>
-				<p>Profiles of all NYC city agencies, built from open data sources. Or view the <a href="/organizations/chart" style="color:var(--db-accent);">org chart</a>.</p>
-			</div>
-		</div>
-	</div>
-</div>
-
 <div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-4); padding-bottom: var(--db-space-5);">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
+
+		<x-db.page-head title="City Agencies">Profiles of every City agency, built from open data. Or view the <a href="/organizations/chart">org chart</a>.</x-db.page-head>
 
 		{{-- Summary stats — .prj_stat count spans + ids (populated by globStatView) --}}
 		<div class="db-stat-grid" style="margin-bottom: var(--db-space-4);">
@@ -82,10 +70,6 @@
 			<div class="db-search">
 				<i class="bi bi-search"></i>
 				<input type="search" id="orgsSearch" placeholder="Search agencies…" aria-label="Search agencies">
-			</div>
-			<div class="db-field">
-				<label for="filter-tags-wrap">Tag</label>
-				<span id="filter-tags-wrap"></span>
 			</div>
 			<a href="{{ route('orgsAgencies') }}" class="db-btn db-btn-ghost db-btn-sm">Reset</a>
 		</div>
@@ -110,7 +94,6 @@
 						<tr>
 							<th>Organization</th>
 							<th>Type</th>
-							<th>Tags</th>
 							<th></th>
 						</tr>
 					</thead>
@@ -140,12 +123,6 @@
 			return 'bi-building';
 		}
 
-		function tagFlt(e, tag) {
-			$('#filter-tags').val(tag)
-			$('#filter-tags').trigger('change')
-			e.preventDefault()
-		}
-
 		function renderOrgCards() {
 			if (!table) return;
 			var rows = table.rows({search: 'applied'}).data();
@@ -168,7 +145,7 @@
 							'<div class="org-card-head">' +
 								'<div class="org-card-icon">' + logo + '</div>' +
 								'<div>' +
-									'<h3 class="org-card-name">' + (r['name'] || 'Unknown') + '</h3>' +
+									'<h3 class="org-card-name">' + (r['shown_name'] || r['name'] || 'Unknown') + '</h3>' +
 									'<div class="org-card-code">#' + r['id'] + '</div>' +
 								'</div>' +
 							'</div>' +
@@ -190,29 +167,22 @@
 				order: [[0, 'asc']],
 				dom: '<"toolbar">frtip',
 				ajax: function (url, cb) {
-					fapireq("{!! $url !!}", cb);
+					fapireq({{ Js::from($url) }}, cb);
 			    },
 
 				columns: [
                     // 0: Organization (name link)
                     {data: function (r) {
-                        return '<a href="/organization/' + r['id'] + '">' + (r['name'] || 'Unknown') + '</a>'
+                        return '<a href="/organization/' + r['id'] + '">' + (r['shown_name'] || r['name'] || 'Unknown') + '</a>'
                     }},
                     // 1: Type (db-badge) — searched by the City-Agency default + Type filter
                     {data: function (r) {
                         var type = r['type'] || '';
                         return '<span class="db-badge db-badge-' + orgTypeBadge(type) + '">' + (type || 'Organization') + '</span>'
                     }},
-                    // 2: Tags (chips) — searched by the Tags filter
-                    {data: function (r) {
-                        if (!r['tags']) return '';
-                        var rr = '';
-                        JSON.parse(unescape(r['tags'])).forEach(function (d) {
-                            rr += '<span class="tag-label" onclick="tagFlt(event, \'' + d + '\');">' + d + '</span>'
-                        })
-                        return rr
-                    }},
-                    // 3: Profile (button)
+                    // 2: Profile (button). There is no Tags column: the subject tags are legacy
+                    // values nobody reviewed, hidden until they are (owner, 2026-11-14; the api
+                    // drops them, orgprivate.UNREVIEWED_COLUMNS).
                     {
                         data: function (r) {
                             return '<a class="db-btn db-btn-outline db-btn-sm" href="/organization/' + r['id'] + '">Profile</a>'
@@ -234,31 +204,6 @@
 					// dropped from ~167 rows to 28 — no error anywhere. Do not
 					// reintroduce a client-side type filter; change the server's
 					// vocabulary instead.
-
-					// Tags filter — Tags is now column index 2
-					this.api().columns([2]).every(function () {
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-tags"><option value="">All tags</option></select>')
-							.appendTo($('#filter-tags-wrap'))
-							.on('change', function () {
-								var val = $(this).val()
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-
-						var tt = []
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							while ((t = rg.exec(d)) !== null) {
-								tt.push(t[1])
-							}
-						})
-						tt = [...new Set(tt)]
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+d+'</option>' )
-						});
-					});
 				}
 			});
 
@@ -295,7 +240,7 @@
 @section('scripts')
 	<script>
 		$(document).ready(function() {
-			globStatView({!! json_encode($globStats) !!})
+			globStatView({{ Js::from($globStats) }})
 		})
 	</script>
 @endsection

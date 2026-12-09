@@ -88,7 +88,7 @@ def test_vendor_lock_in_flag_thresholds():
     # Many agencies → lock-in.
     assert "vendor_lock_in" in _keys2(row, {"cnt": 2, "agencies": 6, "total": 1_000})
     # High total → lock-in.
-    assert "vendor_lock_in" in _keys2(row, {"cnt": 1, "agencies": 1, "total": 160_000_000})
+    assert "vendor_lock_in" in _keys2(row, {"cnt": 1, "agencies": 1, "committed_total": 160_000_000})
     # Moderate footprint (below all thresholds) → no flag.
     assert "vendor_lock_in" not in _keys2(row, {"cnt": 10, "agencies": 4, "total": 80_000_000})
 

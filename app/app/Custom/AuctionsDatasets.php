@@ -7,21 +7,20 @@ class AuctionsDatasets
 		'auctions' => [
 			'fullname' => 'Auctions',
 			'title' => 'Auctions',
-			#'sql' => 'SELECT * FROM auctions WHERE date("Auction Ends") >= date(now()) ORDER BY "Auction Ends"',
 			'fapireq' => '/get/auctions',
 			'hdrs' => ['Title', 'Time Left', 'Auction Ends', 'Current Price', '# of Bids', 'Source', 'Description'],
 			'flds' => [
-					'function (r) { return `<a href="${r["URL"]}" target="_blank">${r["Title"]}</a>` }',
+					'function (r) { return `<a href="${httpHref(r["URL"])}" target="_blank">${escHtml(r["Title"])}</a>` }',
 					'"Time Left"', 
-					'function (r) { return r["Auction Ends"].replace("T", " ").replace(".000Z", "") }',
+					'function (r) { return escHtml(DBDate.dateTime(r["Auction Ends"]) || "") }',
 					'"Current Price"', '"# of Bids"', 
-					'function (r) { return r["URL"].replace("https://www.p", "P").replace(/\/.*/g, "") }',
-					'function (r) { return r["Description"].substr(0, 200).replace(/[\r\n]+/g, "<br/>") + "..." }'
+					'function (r) { return escHtml(r["URL"].replace("https://www.p", "P").replace(/\/.*/g, "")) }',
+					'function (r) { return escHtml(r["Description"].substr(0, 200)).replace(/[\r\n]+/g, "<br/>") + "..." }'
 				],
 			'visible' => [true, true, true, true, true, true, true],
 			'filters' => [5 => null],
 			'details' => [],
-			'description' => 'We’re consolidating city auctions into a single location online. If you know of other places that auction city property, please <a href="http://wegov.nyc/contact" target="_black">let us know</a>.',
+			'description' => 'We’re consolidating city auctions into a single location online. If you know of other places that auction city property, please <a href="' . SiteLinks::CONTACT_URL . '" target="_blank" rel="nofollow">let us know</a>.',
 			'script' => '',
 		],
 	];

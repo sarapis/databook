@@ -1,0 +1,182 @@
+{
+ "_about": "The 16 boundary sets, ONE definition (owner, 2026-11-12; handoffs/MAP1-PARITY-2026-11.md). Each is app/public/data/<code>.geojson. id: the property a district page, /map's ?focus= and the overlaps table key on. name: how a reader names one shape. census: how its census tab is asked (legacy = the four original pages' own route; direct:<FactFinder path>; tracts = a selection over the tracts mostly inside it). index: false keeps a type's pages out of search and the sitemap (election districts, tracts: thousands of thin pages). page: legacy = the original /districts page (cd, cc, nta, sd), new = the district page in Databook's frame. labelzoom: the zoom from which /map names each district (fewer, bigger districts sooner; the tile build keeps a label point only from there). menu: the type's place in the Districts submenu: 0 leads it, before the four original types (Boroughs, owner 2026-11-13), 1 and up follow them (null: not listed; election districts and tracts are reached from overlaps). boroughs (cd only): a real community district is named with its borough, \"Manhattan Community District 7\" for 107 (owner, 2026-12-03): its first digit is the borough and the rest at most that borough's count; any other code (100, 213, a joint interest area) keeps \"Community District {code}\". api/seed and app/resources/data hold byte-identical copies (test_district_types.py).",
+ "types": {
+  "bb": {
+   "plural": "Boroughs",
+   "one": "Borough",
+   "id": "boro_code",
+   "name": "{borough}",
+   "census": "direct:boroughs/{boro_code}",
+   "index": true,
+   "page": "new",
+   "menu": 0,
+   "labelzoom": 9
+  },
+  "cd": {
+   "plural": "Community Districts",
+   "one": "Community District",
+   "id": "nameCol",
+   "name": "Community District {nameCol}",
+   "boroughs": {"1": ["Manhattan", 12], "2": ["Bronx", 12], "3": ["Brooklyn", 18], "4": ["Queens", 14], "5": ["Staten Island", 3]},
+   "census": "legacy",
+   "index": true,
+   "page": "legacy",
+   "menu": null,
+   "labelzoom": 11
+  },
+  "cc": {
+   "plural": "City Council Districts",
+   "one": "City Council District",
+   "id": "nameCol",
+   "name": "City Council District {nameCol}",
+   "census": "legacy",
+   "index": true,
+   "page": "legacy",
+   "menu": null,
+   "labelzoom": 11
+  },
+  "nta": {
+   "plural": "Neighborhoods (NTA)",
+   "one": "Neighborhood",
+   "id": "nameAlt",
+   "name": "{nameCol}",
+   "census": "legacy",
+   "index": true,
+   "page": "legacy",
+   "menu": null,
+   "labelzoom": 12.5
+  },
+  "sd": {
+   "plural": "School Districts",
+   "one": "School District",
+   "id": "nameCol",
+   "name": "School District {nameCol}",
+   "census": "legacy",
+   "index": true,
+   "page": "legacy",
+   "menu": null,
+   "labelzoom": 11
+  },
+  "pp": {
+   "plural": "Police Precincts",
+   "one": "Police Precinct",
+   "id": "nameCol",
+   "name": "Police Precinct {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 1,
+   "labelzoom": 11
+  },
+  "fb": {
+   "plural": "Fire Battalions",
+   "one": "Fire Battalion",
+   "id": "nameCol",
+   "name": "Fire Battalion {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 2,
+   "labelzoom": 11
+  },
+  "dsny": {
+   "plural": "Sanitation Districts",
+   "one": "Sanitation District",
+   "id": "nameAlt",
+   "name": "Sanitation District {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 3,
+   "labelzoom": 11
+  },
+  "hc": {
+   "plural": "Health Center Districts",
+   "one": "Health Center District",
+   "id": "nameCol",
+   "name": "Health Center District {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 4,
+   "labelzoom": 11
+  },
+  "sa": {
+   "plural": "State Assembly Districts",
+   "one": "State Assembly District",
+   "id": "nameCol",
+   "name": "State Assembly District {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 5,
+   "labelzoom": 11
+  },
+  "ss": {
+   "plural": "State Senate Districts",
+   "one": "State Senate District",
+   "id": "nameCol",
+   "name": "State Senate District {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 6,
+   "labelzoom": 10
+  },
+  "nycongress": {
+   "plural": "Congressional Districts",
+   "one": "Congressional District",
+   "id": "nameCol",
+   "name": "Congressional District {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 7,
+   "labelzoom": 10
+  },
+  "ed": {
+   "plural": "Election Districts",
+   "one": "Election District",
+   "id": "nameCol",
+   "name": "Election District {nameCol}",
+   "census": "tracts",
+   "index": false,
+   "page": "new",
+   "menu": null,
+   "labelzoom": 16
+  },
+  "bid": {
+   "plural": "Business Improvement Districts",
+   "one": "Business Improvement District",
+   "id": "slug",
+   "name": "{nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 9,
+   "labelzoom": 13
+  },
+  "zipcode": {
+   "plural": "ZIP Codes",
+   "one": "ZIP Code",
+   "id": "nameCol",
+   "name": "ZIP Code {nameCol}",
+   "census": "tracts",
+   "index": true,
+   "page": "new",
+   "menu": 8,
+   "labelzoom": 12.5
+  },
+  "ct": {
+   "plural": "Census Tracts",
+   "one": "Census Tract",
+   "id": "id",
+   "name": "Census tract {tract} ({borough})",
+   "census": "direct:tracts/{ffGeoid}",
+   "index": false,
+   "page": "new",
+   "menu": null,
+   "labelzoom": 14
+  }
+ }
+}

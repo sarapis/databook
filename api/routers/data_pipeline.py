@@ -4,21 +4,71 @@ Data Pipeline API routes — registry CRUD, health dashboard, manual triggers.
 Mounted as a FastAPI router at the /pipeline prefix.
 """
 
+import asyncio
+import json
+import logging
 import os
+import re
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Security, Query
+import aiohttp
+from cachetools import TTLCache
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security
 from fastapi.responses import JSONResponse
 
 from postgrex import PostgresModelAsync
 from modules.errfmt import exc_str
+from modules.pgint import Int4Id
 # ⚠ Vendor-name -> supplier id as a MAP, never a join: 48 names hold >1 row in
 # `vendors`, and a join duplicates the contract. See the module docstring.
 from modules import vendorids
+from modules import solicitationscope  # "Due Date" is M/D/YYYY TEXT: sort the parsed date
+from modules import provenance
+# The Council hearing calendar's rules (New York time, Deferred, agenda matters, the
+# committee -> agency map): one owner, shared with the MCP hearing tools.
+from modules import hearingcalendar
+from modules import datetext
+from modules import crolnotice
+from modules import agencyalias
+
+# Errors an ingest does not make stale (see the health status logic). Pinned to
+# data_scheduler's constants by test_pipeline_health_markers.py.
+LIVE_ERROR_MARKERS = ("metadata poll failed", "post-ingest hooks")
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/pipeline", tags=["Data Pipeline"])
+
+
+def _require_machine_key(request: Request) -> None:
+    """Every WRITE route here needs the machine key in the X-API-Key header.
+
+    ⚠ Until 2026-10-02 none of them checked anything, and nginx does not gate
+    /pipeline/ on api.databook.nyc (a GET to /pipeline/unmapped/1/resolve reached
+    FastAPI from the internet: 405). So anyone could deactivate a dataset or change
+    its natural_key/ingestion_mode (PATCH /registry/{table}), start full data checks
+    and stats rebuilds, create normalizer configs, and write notes on unmapped
+    entities. No legitimate caller was lost: the admin Data Health buttons POST
+    through Laravel's /api/{path} proxy, which is GET|HEAD only, so they already 405.
+    Header only: the ?api_key= form lands in the access log (#192).
+    """
+    try:
+        from modules import apikey
+    except ImportError:                                 # pragma: no cover
+        import apikey
+    try:
+        from config import Config
+        configured = (Config.fastapi or {}).get("key") or ""
+    except Exception:                                   # pragma: no cover
+        configured = ""
+    if not apikey.ok(request.headers.get("X-API-Key"), None, configured):
+        raise HTTPException(status_code=401, detail="X-API-Key required")
+
+
+_KEY = [Depends(_require_machine_key)]
 
 
 # =============================================================================
@@ -88,7 +138,7 @@ async def get_registry_entry(table_name: str):
     return {"dataset": rows[0]}
 
 
-@router.patch("/registry/{table_name}", summary="Update a dataset entry")
+@router.patch("/registry/{table_name}", summary="Update a dataset entry", dependencies=_KEY)
 async def update_registry_entry(
     table_name: str,
     is_active: Optional[bool] = None,
@@ -183,6 +233,15 @@ async def get_dataset_counts():
 # Data Health Dashboard
 # =============================================================================
 
+UNREGISTERED_SQL = """
+    SELECT lower(l.table_name) AS t, max(l.ingested_at)::date AS last_loaded
+    FROM ingestion_log l
+    WHERE l.status = 'success' AND l.ingested_at > now() - interval '400 days'
+      AND NOT EXISTS (SELECT 1 FROM dataset_registry r WHERE lower(r.table_name) = lower(l.table_name))
+    GROUP BY 1 ORDER BY 1
+"""
+
+
 @router.get("/health", summary="Data health dashboard")
 async def data_health():
     """
@@ -206,7 +265,7 @@ async def data_health():
                AND l.status = 'success') as log_last_ingested,
             (SELECT status FROM ingestion_log l
              WHERE l.table_name = r.table_name
-             ORDER BY l.ingested_at DESC LIMIT 1) as last_status,
+             ORDER BY l.ingested_at DESC, l.id DESC LIMIT 1) as last_status,
             (SELECT c.reltuples::bigint FROM pg_class c
              JOIN pg_namespace n ON c.relnamespace = n.oid
              WHERE c.relname = r.table_name AND n.nspname = 'public') as actual_row_count,
@@ -221,6 +280,23 @@ async def data_health():
 
     rows = registry.get('rows', [])
     now = datetime.now(timezone.utc)
+
+    # ⚠ Tables that LOADED but have no registry row at all are invisible here,
+    # unpolled by the scheduler, and on no health page: 5 normalizer tables were,
+    # until 2026-10-03 (setup_data_pipeline.NORMALIZER_DATASETS). Listed, so the
+    # next one is seen rather than discovered. A deactivated row still counts as
+    # registered: that is a decision, not a gap.
+    unregistered = (await _select(UNREGISTERED_SQL)).get('rows', [])
+
+    # The City file each table was last loaded from (modules/provenance). A table
+    # with no row carries `source_file: None` -- NOT recorded, never "unchanged".
+    source_files = {}
+    try:
+        exists = (await _select(provenance.EXISTS_SQL)).get('rows') or []
+        if exists and exists[0].get('ok'):
+            source_files = provenance.latest_by_table((await _select(provenance.LATEST_SQL)).get('rows'))
+    except Exception as e:  # noqa: BLE001 - the health page must render without it
+        logger.error("[health] source provenance unavailable: %s", exc_str(e))
 
     def _parse_ts(ts):
         """Parse a timestamp string or datetime into a tz-aware datetime."""
@@ -248,6 +324,7 @@ async def data_health():
             return f'{days}d ago'
 
     for row in rows:
+        row['source_file'] = source_files.get((row.get('table_name') or '').lower())
         # Build S3 URL from s3_key
         s3_key = row.get('s3_key')
         row['s3_url'] = (
@@ -275,7 +352,11 @@ async def data_health():
         #   - "HTTP 200" stored as error is not a real error
         #   - If data was successfully ingested AFTER the error, treat as resolved
         real_error = last_error and last_error.strip().upper() != 'HTTP 200'
-        if real_error and last_updated:
+        # ⚠ Two markers are recorded independently of an ingest and cleared only by their own
+        # success, so an ingest never makes them stale: a failed metadata poll (the source may have
+        # been retired) and post-ingest hooks still owed. They were hidden for every dataset ever
+        # ingested (review 2026-11-14 M5). Names: data_scheduler.METADATA_POLL_FAILED / HOOKS_PENDING.
+        if real_error and last_updated and not last_error.startswith(LIVE_ERROR_MARKERS):
             # Error happened but data was ingested — stale error, ignore
             real_error = False
 
@@ -326,6 +407,7 @@ async def data_health():
         'fy2021mmragencyresources': ['Organizations'],
         'locallaw251': ['Organizations'],
         'nyccouncildiscretionaryfunding': ['Organizations', 'Districts'],
+        'council_discretionary_public': ['Organizations', 'Districts'],
         'opendatareleasetracker': ['Organizations'],
         'expenseplan': ['Organizations'],
         'headcountactualsfunding': ['Organizations'],
@@ -363,7 +445,7 @@ async def data_health():
         'ceqrprojectmilestones': ['Projects'],
         # ── Districts (DistDatasets.php) ──────────────────────────
         # budgetrequestsregister, facilitydb, nyccouncildiscretionaryfunding,
-        # capitalprojectsdollarscomp, schoollocations, scacapitalprojectschedules
+        # capitalprojectsdollarscomp, scacapitalprojectschedules
         # already above
         'scademostats': ['Districts'],
         'demographics': ['Districts', 'Schools'],
@@ -371,7 +453,7 @@ async def data_health():
         'ccmembers': ['Districts'],
         'nyccommunityboards': ['Districts'],
         # ── Schools (SchoolDatasets.php) ──────────────────────────
-        'schoollocations': ['Schools', 'Districts'],
+        'school_register': ['Schools', 'Districts'],
         'attendance': ['Schools'],
         'scaenrollmentcapacity': ['Schools'],
         'temphousing': ['Schools'],
@@ -411,6 +493,10 @@ async def data_health():
     # existed while /pipeline/health and the admin Data Health page both showed
     # "total_alerts: 0". A failure here must be visible, not silent.
     normalizer_alerts = {}
+    # ⚠ None until the normalizer ANSWERED: an unreachable normalizer still summed to
+    # `total_alerts: 0`, a clean bill from a check that never ran (review 2026-11-14 L34). The
+    # counts are then null, `alerts_status` says "unknown" and `alerts_error` why.
+    alerts_error = None
     try:
         import httpx
         base = os.environ.get(
@@ -430,25 +516,27 @@ async def data_health():
                             normalizer_alerts.get(ds_id, 0) + 1
                         )
             else:
-                print(f"[health] normalizer /tasks returned "
-                      f"{resp.status_code}; alert counts unavailable")
+                alerts_error = f"normalizer /tasks returned HTTP {resp.status_code}"
+                print(f"[health] {alerts_error}; alert counts unavailable")
     except Exception as e:
         # Normalizer may genuinely be down — but say so rather than reporting 0
         # unresolved tasks as though that were a measurement.
+        alerts_error = f"normalizer /tasks unreachable ({type(e).__name__})"
         print(f"[health] normalizer /tasks unreachable ({type(e).__name__}: "
               f"{e}); alert counts unavailable")
+    alerts_known = alerts_error is None
 
     for row in rows:
         tn = row.get('table_name', '')
         row['sections'] = SECTION_MAP.get(tn, [])
         nid = row.get('normalizer_dataset_id')
-        row['alert_count'] = normalizer_alerts.get(nid, 0) if nid else 0
+        row['alert_count'] = (normalizer_alerts.get(nid, 0) if alerts_known else None) if nid else 0
 
     # Summary stats
     active = sum(1 for r in rows if r.get('status') == 'active')
     update_needed = sum(1 for r in rows if r.get('status') == 'update_needed')
     error = sum(1 for r in rows if r.get('status') == 'error')
-    total_alerts = sum(r.get('alert_count', 0) for r in rows)
+    total_alerts = sum(r.get('alert_count') or 0 for r in rows) if alerts_known else None
 
     # Flag rows where estimated vs actual row count diverges
     mismatched = 0
@@ -465,11 +553,15 @@ async def data_health():
 
     return {
         "summary": {
+            "unregistered_tables": [
+                {"table_name": u["t"], "last_loaded": str(u["last_loaded"])} for u in unregistered],
             "total_datasets": len(rows),
             "active": active,
             "update_needed": update_needed,
             "error": error,
             "total_alerts": total_alerts,
+            "alerts_status": "known" if alerts_known else "unknown",
+            "alerts_error": alerts_error,
             "row_count_mismatches": mismatched,
             "checked_at": now.isoformat(),
         },
@@ -541,102 +633,13 @@ async def verify_sync():
 
 
 
-# =============================================================================
-# Registry ↔ Normalizer Sync Check
-# =============================================================================
-
-@router.get("/sync-check", summary="Check registry ↔ normalizer config sync")
-async def sync_check():
-    """Detect orphaned normalizer_dataset_ids or S3 file issues.
-
-    Why: Datasets in the registry may reference normalizer IDs that
-    don't exist in the normalizer's config, or have empty S3 files.
-    This detects the mismatch before it causes silent import failures.
-    """
-    import aiohttp
-    import os
-
-    normalizer_url = os.environ.get(
-        "NORMALIZER_URL", "http://3.208.92.214:8090")
-
-    # Get all registry entries with normalizer IDs
-    registry = await _select("""
-        SELECT id, table_name, normalizer_dataset_id, s3_key
-        FROM dataset_registry
-        WHERE is_active = TRUE AND normalizer_dataset_id IS NOT NULL
-        ORDER BY table_name
-    """)
-    reg_rows = registry.get('rows', [])
-
-    # Fetch normalizer dataset list
-    normalizer_ids = set()
-    normalizer_error = None
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                f"{normalizer_url}/datasets",
-                timeout=aiohttp.ClientTimeout(total=10)
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    normalizer_ids = {
-                        d['id'] for d in data.get('datasets', data)
-                        if isinstance(d, dict) and 'id' in d
-                    }
-                else:
-                    normalizer_error = f"HTTP {resp.status}"
-    except Exception as e:
-        normalizer_error = str(e)
-
-    # Check S3 file sizes for datasets with S3 keys
-    S3_BUCKET = "https://databook2.s3.amazonaws.com/"
-    issues = []
-    for row in reg_rows:
-        nid = row.get('normalizer_dataset_id')
-        table = row.get('table_name')
-        s3_key = row.get('s3_key')
-        s3_url = f"{S3_BUCKET}{s3_key}" if s3_key else None
-
-        # Check normalizer config
-        if normalizer_ids and nid not in normalizer_ids:
-            issues.append({
-                'table_name': table,
-                'normalizer_dataset_id': nid,
-                'issue': 'orphaned_normalizer_id',
-                'detail': f'ID {nid} not found in normalizer config',
-            })
-
-        # Check S3 file
-        if s3_url:
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.head(
-                        s3_url,
-                        timeout=aiohttp.ClientTimeout(total=5)
-                    ) as resp:
-                        size = int(resp.headers.get('Content-Length', 0))
-                        if resp.status != 200 or size == 0:
-                            issues.append({
-                                'table_name': table,
-                                'normalizer_dataset_id': nid,
-                                'issue': 'empty_s3_file',
-                                'detail': f'S3 file is {size} bytes',
-                                's3_url': s3_url,
-                            })
-            except Exception:
-                pass
-
-    return {
-        "total_checked": len(reg_rows),
-        "issues_found": len(issues),
-        "normalizer_reachable": normalizer_error is None,
-        "normalizer_error": normalizer_error,
-        "normalizer_datasets_found": len(normalizer_ids),
-        "issues": issues,
-    }
+# ⚠ /pipeline/sync-check is RETIRED (review 2026-11-14 L5, owner): it compared the registry with
+# the pre-June Lightsail normalizer at a hardcoded IP, deleted 2026-10-12, so it
+# could only ever report that it had not checked. The normalizer now runs on the box
+# (/opt/normalizer). test_retired_sync_check.py.
 
 
-@router.post("/auto-populate", summary="Auto-populate missing normalizer configs")
+@router.post("/auto-populate", summary="Auto-populate missing normalizer configs", dependencies=_KEY)
 async def auto_populate():
     """Find registry datasets with no normalizer config and create them.
 
@@ -648,8 +651,10 @@ async def auto_populate():
     import os
     import re
 
-    normalizer_url = os.environ.get(
-        "NORMALIZER_URL", "http://3.208.92.214:8090")
+    # No default: the old one was the deleted Lightsail box (review 2026-11-14 L5).
+    normalizer_url = os.environ.get("NORMALIZER_URL", "").strip().rstrip("/")
+    if not normalizer_url:
+        return JSONResponse(status_code=503, content={"error": "NORMALIZER_URL is not set"})
 
     # Get registry entries with normalizer IDs
     registry = await _select("""
@@ -768,13 +773,13 @@ async def list_unmapped(
 
     return await _select(
         f"""SELECT * FROM unmapped_entities {where}
-            ORDER BY first_seen_at DESC LIMIT ${idx}""",
+            ORDER BY first_seen_at DESC, id DESC LIMIT ${idx}""",
         tuple(params) + (limit,)
     )
 
 
-@router.post("/unmapped/{entity_id}/resolve", summary="Mark entity as resolved")
-async def resolve_unmapped(entity_id: int, notes: str = ""):
+@router.post("/unmapped/{entity_id}/resolve", summary="Mark entity as resolved", dependencies=_KEY)
+async def resolve_unmapped(entity_id: Int4Id, notes: str = ""):
     """Mark an unmapped entity as resolved after manual mapping."""
     await PostgresModelAsync.execute("""
         UPDATE unmapped_entities
@@ -831,12 +836,18 @@ async def _build_briefing():
                      AND "EventDate" <> ''
                      AND "EventDate" ~ '^[0-9]{1,2}/'
                      AND TO_DATE(SPLIT_PART("EventDate", ' ', 1), 'MM/DD/YYYY')
-                         >= current_date - interval '7 days'
+                         >= (now() AT TIME ZONE 'America/New_York')::date - 7
                      AND TO_DATE(SPLIT_PART("EventDate", ' ', 1), 'MM/DD/YYYY')
-                         <= current_date + interval '7 days'
-                   ORDER BY TO_DATE(SPLIT_PART("EventDate", ' ', 1), 'MM/DD/YYYY')
-                   LIMIT 15"""
+                         <= (now() AT TIME ZONE 'America/New_York')::date + 7
+                   ORDER BY TO_DATE(SPLIT_PART("EventDate", ' ', 1), 'MM/DD/YYYY'), ctid
+                   LIMIT 200"""
             )
+            # ⚠ The window is NEW YORK's 7 days either side (the database clock is UTC),
+            # and it is never cut: a 15-row limit over a date-ascending order kept the
+            # OLDEST fifteen, so upcoming hearings fell off the feed (1 shown for a day
+            # with 31 upcoming in the week, 2026-10-13). 200 is a guard, not a page size.
+            # The time is crolnotice.event_when's: a midnight EventDate is the source's
+            # "no time given", never "12:00 AM" (defect 10's rule).
             for r in rows:
                 dt_raw = r.get("EventDate", "")
                 try:
@@ -844,12 +855,14 @@ async def _build_briefing():
                     iso = _dt.strptime(dt_raw.split(" ")[0], "%m/%d/%Y").strftime("%Y-%m-%d") if dt_raw else None
                 except Exception:
                     iso = None
+                when = crolnotice.event_when(dt_raw)
+                hm = when.split(" ", 1)[1] if when.endswith(("AM", "PM")) else ""   # "10:00 AM", or none
                 items.append({
                     "s": "hearing",
-                    "title": (r.get("ShortTitle") or "Untitled")[:120],
+                    "title": crolnotice.title(r),
                     "agency": _agency_abbr(r.get("wegov-org-name")),
                     "date": iso,
-                    "time": dt_raw,
+                    "time": hm,
                     "context": f"City Record #{r.get('RequestID', '')}",
                     "amount": None,
                     "url": f"https://a856-cityrecord.nyc.gov/RequestDetail/{r.get('RequestID', '')}"
@@ -868,7 +881,7 @@ async def _build_briefing():
                      AND "StartDate" ~ '^[0-9]{1,2}/'
                      AND TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY')
                          >= current_date - interval '7 days'
-                   ORDER BY TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY') DESC
+                   ORDER BY TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY') DESC, ctid
                    LIMIT 15"""
             )
             for r in rows:
@@ -911,7 +924,7 @@ async def _build_briefing():
                                AND current_date + interval '7 days'
                    )
                    ORDER BY ABS(TO_DATE(start_date, 'MM/DD/YYYY') - current_date),
-                          award_amount DESC NULLS LAST
+                          award_amount DESC NULLS LAST, ctid
                    LIMIT 15"""
             )
             for r in rows:
@@ -946,14 +959,14 @@ async def _build_briefing():
         # ── 4. Solicitations (due within ±7 days) ──
         try:
             rows = await _bq(
-                """SELECT "EPIN", "Procurement Name", "Agency", "Due Date",
+                f"""SELECT "EPIN", "Procurement Name", "Agency", "Due Date",
                           "RFx Status", "Procurement Method"
                    FROM solicitations
                    WHERE "Due Date" IS NOT NULL AND "Due Date" != ''
                      AND TO_DATE(SPLIT_PART("Due Date", ' ', 1), 'MM/DD/YYYY')
                          BETWEEN current_date - interval '7 days'
                              AND current_date + interval '7 days'
-                   ORDER BY "Due Date" ASC
+                   ORDER BY {solicitationscope.sql_date('"Due Date"')} ASC NULLS LAST, ctid
                    LIMIT 20"""
             )
             for r in rows:
@@ -984,7 +997,7 @@ async def _build_briefing():
                    FROM nycjobs
                    WHERE "Posting Date" IS NOT NULL
                      AND "Posting Date"::date >= current_date - interval '7 days'
-                   ORDER BY "Posting Date" DESC
+                   ORDER BY "Posting Date" DESC, ctid
                    LIMIT 15"""
             )
             for r in rows:
@@ -1027,7 +1040,7 @@ async def _build_briefing():
                      AND "StartDate" ~ '^[0-9]{1,2}/'
                      AND TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY')
                          >= current_date - interval '7 days'
-                   ORDER BY TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY') DESC
+                   ORDER BY TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY') DESC, ctid
                    LIMIT 10"""
             )
             for r in rows:
@@ -1087,7 +1100,7 @@ async def _build_briefing():
                            AND TO_DATE(older.start_date, 'MM/DD/YYYY')
                                < current_date - interval '7 days'
                      )
-                   ORDER BY v.award_amount DESC NULLS LAST
+                   ORDER BY v.award_amount DESC NULLS LAST, v.ctid
                    LIMIT 10"""
             )
             for r in rows:
@@ -1135,7 +1148,7 @@ async def _build_briefing():
                      AND TO_DATE(SPLIT_PART("TASK_END_DATE", ' ', 1), 'MM/DD/YYYY')
                          BETWEEN current_date - interval '7 days'
                              AND current_date + interval '7 days'
-                   ORDER BY "TASK_END_DATE"
+                   ORDER BY "TASK_END_DATE", ctid
                    LIMIT 15"""
             )
             for r in rows:
@@ -1160,75 +1173,41 @@ async def _build_briefing():
             print(f"[briefing] capital milestones error: {exc_str(e)}", flush=True)
 
         # ── 9. Council Hearings (jehiah/nyc_legislation events) ──
+        # ⚠ The /council page's own rows (get_hearings, below; #799), never a second
+        # reading of the mirror: the window, "held" and the dates are New York time, a
+        # hearing the Council's calendar marks deferred SAYS so in its title (the feed
+        # shows titles, not context), and agenda matters are counted without procedural
+        # items. This block used to read UTC, list a deferred hearing as if it would be
+        # held, and fetch one event file at a time (test_briefing_feed_council.py).
         try:
-            import aiohttp
-            from datetime import timedelta
-
-            now_dt = datetime.utcnow()
-            current_year = now_dt.year
-            window_start = now_dt - timedelta(days=7)
-            window_end = now_dt + timedelta(days=7)
-
-            events_url = f"https://api.github.com/repos/jehiah/nyc_legislation/contents/events/{current_year}"
-            headers = {"User-Agent": "DatabookNYC-Briefing/1.0"}
-
-            async with aiohttp.ClientSession() as session:
-                async with session.get(events_url, headers=headers,
-                                       timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                    if resp.status == 200:
-                        entries = await resp.json()
+            cal = await get_hearings(days_ahead=7, days_behind=7)
+            if isinstance(cal, dict):
+                for r in cal.get("events", []):
+                    # The body's own Legistar name ("Subcommittee on Zoning and Franchises",
+                    # "City Council"): never prefixed, which made "Committee on Subcommittee …".
+                    title = r.get("committee") or "City Council"
+                    if r.get("deferred"):
+                        title = f"DEFERRED: {title}"
+                        context = "Deferred on the Council's calendar: it will not be held as listed"
                     else:
-                        entries = []
-
-            for entry in entries:
-                fname = entry.get("name", "")
-                if not fname.endswith(".json"):
-                    continue
-                parts = fname.replace(".json", "").split("_")
-                if len(parts) < 4:
-                    continue
-                try:
-                    ev_date = datetime.strptime(parts[0], "%Y-%m-%d")
-                except ValueError:
-                    continue
-                if not (window_start <= ev_date <= window_end):
-                    continue
-
-                ev_time = f"{parts[1]}:{parts[2]}" if len(parts) > 2 else ""
-                ev_id = parts[-1] if parts[-1].isdigit() else ""
-                committee_slug = "-".join(parts[3:-1]) if len(parts) > 4 else parts[3] if len(parts) > 3 else ""
-                committee_name = committee_slug.replace("-", " ").title()
-
-                # Fetch event JSON for agenda count and committee name
-                try:
-                    raw_url = f"https://raw.githubusercontent.com/jehiah/nyc_legislation/master/events/{current_year}/{fname}"
-                    async with aiohttp.ClientSession() as session:
-                        async with session.get(raw_url, headers=headers,
-                                               timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                            if resp.status == 200:
-                                ev_data = await resp.json(content_type=None)
-                                committee_name = ev_data.get("BodyName", committee_name)
-                                agenda_count = sum(1 for it in ev_data.get("Items", [])
-                                                   if it.get("MatterFile") and it.get("AgendaSequence", 0) > 0)
-                            else:
-                                agenda_count = 0
-                except Exception:
-                    agenda_count = 0
-
-                iso_date = ev_date.strftime("%Y-%m-%d")
-                context = f"Council Hearing · {agenda_count} agenda item(s)" if agenda_count else "Council Hearing"
-                legistar_url = f"https://legistar.council.nyc.gov/MeetingDetail.aspx?LEGID={ev_id}&GID=61" if ev_id else ""
-
-                items.append({
-                    "s": "council",
-                    "title": f"Committee on {committee_name}" if not committee_name.startswith("Committee") else committee_name,
-                    "agency": "City Council",
-                    "date": iso_date,
-                    "time": ev_time,
-                    "context": context,
-                    "amount": None,
-                    "url": legistar_url
-                })
+                        n = r.get("agenda_count") or 0
+                        context = (f"Council hearing · {n} agenda matter{'s' if n != 1 else ''}"
+                                   if n else "Council hearing")
+                        if r.get("status") == "unknown":
+                            context += " · status unknown (its calendar entry could not be read)"
+                    items.append({
+                        "s": "council",
+                        "title": title,
+                        "agency": "City Council",
+                        "date": r.get("date"),
+                        "time": r.get("time") or "",
+                        "context": context,
+                        "deferred": bool(r.get("deferred")),
+                        "amount": None,
+                        "url": r.get("legistar_url") or hearingcalendar.CALENDAR_URL,
+                    })
+            else:
+                print("[briefing] council hearings: the calendar could not be read; none listed", flush=True)
         except Exception as e:
             print(f"[briefing] council hearings error: {exc_str(e)}", flush=True)
 
@@ -1266,7 +1245,7 @@ async def get_briefing_meta():
     }
 
 
-@router.post("/briefing/refresh", summary="Force-refresh briefing cache")
+@router.post("/briefing/refresh", summary="Force-refresh briefing cache", dependencies=_KEY)
 async def refresh_briefing():
     """Manually trigger a briefing cache rebuild."""
     import asyncio
@@ -1274,364 +1253,290 @@ async def refresh_briefing():
     return {"result": "OK", "message": "Briefing cache rebuild started"}
 
 
-@router.get("/hearings", summary="Get NYC Council hearing calendar")
-async def get_hearings(days_ahead: int = 30, days_behind: int = 14):
-    """Fetch upcoming and recent NYC Council hearings from jehiah/nyc_legislation.
+# ---------------------------------------------------------------------------
+# The /council page: the hearing calendar and the hearing data brief
+# ---------------------------------------------------------------------------
+# ⚠⚠ THE RULES ARE modules/hearingcalendar's, NEVER RE-DERIVED HERE. Until 2026-10-12
+# these two endpoints were the pre-#769 copies of the MCP hearing tools:
+#   - /hearings never surfaced Legistar's "Deferred": measured that night on the live
+#     endpoint, 5 of the 7 hearings listed for Oct 14-15 (22718, 22721, 22722, 22726,
+#     22727) were Deferred and the page showed each as "Upcoming";
+#   - its window and `is_past` ran on the server's UTC clock at midnight, and the page's
+#     "Today" was the browser's UTC date (after 20:00 in New York, tomorrow);
+#   - it listed procedural entries, and a bill once per calendar it was filed on;
+#   - every request listed the year from GitHub's contents API and then fetched every
+#     event file one at a time, uncached;
+#   - /hearing-briefing chose agencies by keyword (`%DEP%` matches every "Department":
+#     a Sanitation hearing carried DOE's $110B budget and "1918 open positions"),
+#     SUMMED every publication of the expense budget (~3x, wrong year) and read capital
+#     from the series retired in 2023.
+# Now: upcoming/held, the window and "today" are New York time (hearingcalendar.window,
+# split_events); each event carries its Legistar status (event_status); agendas are
+# hearingcalendar.agenda_matters; the brief attaches only the agency the committee
+# oversees (agencies_for_committee -> agencyalias), its procurement read from the
+# agency Procurement tab's own endpoint, and SAYS budget, capital and jobs are absent.
+# `tests/test_council_page.py` pins each.
+# READ FROM THE STORE (Following plan §7, Phase 6): `council_hearings` (modules/councilhearings), loaded four
+# times a day by refresh_council_legislation.py from the nyc_legislation archive the bills come from, with each
+# event's status and agenda already folded by hearingcalendar (event_status, agenda_matters) at load. Until
+# 2026-12-03 every page view listed GitHub and read each event file (~80 requests, 5 minutes' cache). An empty or
+# unreadable store is a 502, never an empty calendar.
+_HEARINGS_SQL = ("SELECT event_id, body_name, starts_at, location, status, agenda_status, legistar_url, agenda_file, "
+                 "video_url, matters, recorded, procedural FROM council_hearings WHERE starts_at >= $1 AND starts_at <= $2")
+_HEARING_SQL = ("SELECT event_id, body_name, starts_at, location, status, agenda_status, legistar_url, agenda_file, "
+                "video_url, matters, recorded, procedural FROM council_hearings WHERE event_id = $1")
+_HEARINGS_SYNC_SQL = "SELECT max(mirror_synced_at) AS synced, (SELECT count(*) FROM council_hearings) AS n FROM council_legislation_sync"
 
-    Returns structured JSON for the hearing calendar frontend page.
-    """
-    import aiohttp
-    from datetime import timedelta
 
-    now = datetime.utcnow()
-    window_start = now - timedelta(days=days_behind)
-    window_end = now + timedelta(days=days_ahead)
-    current_year = now.year
+def _rows(result) -> list:
+    return list(result.get("rows", []) if isinstance(result, dict) else (result or []))
 
-    years_to_check = [current_year]
-    if window_start.year < current_year:
-        years_to_check.insert(0, window_start.year)
-    if window_end.year > current_year:
-        years_to_check.append(window_end.year)
 
-    headers = {"User-Agent": "DatabookNYC-Hearings/1.0"}
-    events = []
-
-    for year in years_to_check:
-        url = f"https://api.github.com/repos/jehiah/nyc_legislation/contents/events/{year}"
+def _json(v, empty):
+    if isinstance(v, str):
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, headers=headers,
-                                       timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                    entries = await resp.json() if resp.status == 200 else []
-        except Exception:
-            entries = []
+            return json.loads(v)
+        except ValueError:
+            return empty
+    return v if v is not None else empty
 
-        for entry in entries:
-            fname = entry.get("name", "")
-            if not fname.endswith(".json"):
-                continue
-            parts = fname.replace(".json", "").split("_")
-            if len(parts) < 4:
-                continue
-            try:
-                ev_date = datetime.strptime(parts[0], "%Y-%m-%d")
-            except ValueError:
-                continue
-            if not (window_start <= ev_date <= window_end):
-                continue
 
-            ev_time = f"{parts[1]}:{parts[2]}" if len(parts) > 2 else ""
-            ev_id = parts[-1] if parts[-1].isdigit() else ""
-            committee_slug = "-".join(parts[3:-1]) if len(parts) > 4 else parts[3] if len(parts) > 3 else ""
-            committee_name = committee_slug.replace("-", " ").title()
+def _stored_event(r: dict) -> dict:
+    """A stored row as hearingcalendar's event ({start, date_str, time, event_id, year, …}), New York time."""
+    start = r["starts_at"]
+    if isinstance(start, str):
+        start = datetime.fromisoformat(start)
+    start = start.astimezone(hearingcalendar.NY)
+    return {**r, "start": start, "date_str": start.strftime("%Y-%m-%d"), "time": start.strftime("%H:%M"),
+            "event_id": str(r["event_id"]), "year": start.year, "committee_slug": hearingcalendar.committee_slug(r["body_name"])}
 
-            # Fetch event JSON for full details
-            try:
-                raw_url = f"https://raw.githubusercontent.com/jehiah/nyc_legislation/master/events/{year}/{fname}"
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(raw_url, headers=headers,
-                                           timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                        if resp.status == 200:
-                            ev_data = await resp.json(content_type=None)
-                            committee_name = ev_data.get("BodyName", committee_name)
-                            location = ev_data.get("Location", "")
-                            agenda_status = ev_data.get("AgendaStatusName", "")
-                            agenda_file = ev_data.get("AgendaFile", "")
-                            video_path = ev_data.get("VideoPath", "")
-                            legistar_url = ev_data.get("InSiteURL", "")
-                            items = []
-                            for it in ev_data.get("Items", []):
-                                if it.get("MatterFile") and it.get("AgendaSequence", 0) > 0:
-                                    intro_link = ""
-                                    mf = it.get("MatterFile", "")
-                                    if mf.startswith("Int "):
-                                        intro_link = f"https://intro.nyc/{mf.replace('Int ', '')}"
-                                    items.append({
-                                        "matter_file": mf,
-                                        "matter_name": (it.get("MatterName") or it.get("Title") or "")[:120],
-                                        "matter_type": it.get("MatterType", ""),
-                                        "intro_link": intro_link,
-                                    })
-                        else:
-                            location = ""
-                            agenda_status = ""
-                            agenda_file = ""
-                            video_path = ""
-                            legistar_url = ""
-                            items = []
-            except Exception:
-                location = ""
-                agenda_status = ""
-                agenda_file = ""
-                video_path = ""
-                legistar_url = ""
-                items = []
 
-            if not legistar_url and ev_id:
-                legistar_url = f"https://legistar.council.nyc.gov/MeetingDetail.aspx?LEGID={ev_id}&GID=61"
+async def _hearing_synced():
+    """(when the mirror last synced, as 'October 12, 2026, 4:45 pm' in New York (datetext), or None; how many hearings
+    the store holds)."""
+    row = (_rows(await _select(_HEARINGS_SYNC_SQL)) or [{}])[0]
+    v = row.get("synced")
+    if isinstance(v, str):
+        v = datetime.fromisoformat(v)
+    if isinstance(v, datetime) and v.tzinfo is None:
+        v = v.replace(tzinfo=timezone.utc)
+    return (datetext.date_time(v) if v else None), int(row.get("n") or 0)
 
-            events.append({
-                "date": ev_date.strftime("%Y-%m-%d"),
-                "time": ev_time,
-                "committee": committee_name,
-                "location": location,
-                "event_id": ev_id,
-                "agenda_status": agenda_status,
-                "agenda_items": items,
-                "agenda_count": len(items),
-                "legistar_url": legistar_url,
-                "agenda_file": agenda_file,
-                "video_path": video_path,
-                "is_past": ev_date < now,
-            })
 
-    events.sort(key=lambda x: x["date"])
+def _matter_row(m: dict) -> dict:
+    f = m["file"]
+    return {"matter_file": f, "matter_name": (m.get("name") or "")[:160], "matter_type": m.get("type") or "",
+            "action": m.get("action") or "",
+            "intro_link": f"https://intro.nyc/{f[4:]}" if f.startswith("Int ") else ""}
 
+
+def _hearing_row(ev: dict, is_past: bool) -> dict:
+    """One stored hearing for the page. `status` is 'deferred' or '' (hearingcalendar.event_status, at load)."""
+    status = ev.get("status") or ""
+    on_agenda = [_matter_row(m) for m in _json(ev.get("matters"), []) if isinstance(m, dict) and m.get("file")]
     return {
-        "events": events,
-        "window": {
-            "start": window_start.strftime("%Y-%m-%d"),
-            "end": window_end.strftime("%Y-%m-%d"),
-        },
-        "total": len(events),
+        "date": ev["date_str"],
+        "time": ev["time"],
+        "when": hearingcalendar.when_text(ev["start"]),
+        "committee": ev.get("body_name") or "",
+        "location": ev.get("location") or "",
+        "event_id": ev["event_id"],
+        "year": ev["year"],
+        "status": status,
+        "deferred": status == "deferred",
+        "agenda_status": ev.get("agenda_status") or "",
+        "agenda_items": on_agenda,
+        "agenda_count": len(on_agenda),
+        "recorded_items": [_matter_row(m) for m in _json(ev.get("recorded"), []) if isinstance(m, dict) and m.get("file")],
+        "procedural_count": int(ev.get("procedural") or 0),
+        "legistar_url": ev.get("legistar_url") or "",
+        "agenda_file": ev.get("agenda_file") or "",
+        "video_path": ev.get("video_url") or "",
+        "is_past": is_past,
     }
 
 
-# Theme-to-agency mapping for cross-referencing hearing topics with Databook
-_HEARING_THEME_MAP = {
-    "transportation": {"agencies": ["%transportation%", "%DOT%"], "label": "Transportation & Infrastructure"},
-    "street": {"agencies": ["%transportation%", "%DOT%"], "label": "Street Safety & Infrastructure"},
-    "traffic": {"agencies": ["%transportation%", "%DOT%"], "label": "Traffic & Street Safety"},
-    "sanitation": {"agencies": ["%sanitation%"], "label": "Sanitation & Waste Management"},
-    "waste": {"agencies": ["%sanitation%"], "label": "Sanitation & Waste Management"},
-    "housing": {"agencies": ["%housing%", "%HPD%", "%NYCHA%"], "label": "Housing & Development"},
-    "homeless": {"agencies": ["%homeless%", "%DHS%"], "label": "Homelessness Services"},
-    "education": {"agencies": ["%education%", "%DOE%"], "label": "Education"},
-    "school": {"agencies": ["%education%", "%DOE%", "%school construction%"], "label": "Schools & Education"},
-    "police": {"agencies": ["%police%", "%NYPD%"], "label": "Public Safety & Policing"},
-    "fire": {"agencies": ["%fire%", "%FDNY%"], "label": "Fire & Emergency Services"},
-    "health": {"agencies": ["%health%", "%DOHMH%"], "label": "Public Health"},
-    "parks": {"agencies": ["%parks%", "%DPR%"], "label": "Parks & Recreation"},
-    "environment": {"agencies": ["%environment%", "%DEP%"], "label": "Environmental Protection"},
-    "water": {"agencies": ["%environment%", "%DEP%"], "label": "Water & Environmental"},
-    "buildings": {"agencies": ["%buildings%", "%DOB%"], "label": "Buildings & Construction"},
-    "construction": {"agencies": ["%buildings%", "%DOB%", "%design and construction%", "%DDC%"], "label": "Construction & Infrastructure"},
-    "budget": {"agencies": ["%budget%", "%OMB%"], "label": "Budget & Finance"},
-    "technology": {"agencies": ["%technology%", "%OTI%", "%DoITT%"], "label": "Technology & Innovation"},
-    "consumer": {"agencies": ["%consumer%", "%DCWP%"], "label": "Consumer Protection"},
-    "correction": {"agencies": ["%correction%", "%DOC%"], "label": "Criminal Justice & Corrections"},
-    "youth": {"agencies": ["%youth%", "%DYCD%"], "label": "Youth & Community Development"},
-    "child": {"agencies": ["%child%", "%ACS%"], "label": "Children & Family Services"},
-    "planning": {"agencies": ["%planning%", "%DCP%"], "label": "City Planning & Land Use"},
-    "zoning": {"agencies": ["%planning%", "%DCP%"], "label": "Zoning & Land Use"},
-}
+_UNREADABLE = ("The Council hearing calendar could not be read right now. "
+               "This is not an empty calendar; try again shortly.")
+
+
+@router.get("/hearings", summary="Get NYC Council hearing calendar")
+async def get_hearings(days_ahead: int = 30, days_behind: int = 14):
+    """NYC Council hearings from Databook's stored copy of Legistar (`council_hearings`), for the /council page:
+    those held in the last `days_behind` days, then the upcoming ones through the end of day `days_ahead`, oldest
+    first, all in New York time.
+
+    `today` is New York's date (the page marks "Today" from it, never from the browser's clock). Each event carries
+    `status` ('deferred' when its own Legistar file says so); `deferred_count` counts the deferred UPCOMING events,
+    and `calendar_synced` is when the mirror last synced: a hearing can be deferred after that, so the page links
+    the Council's calendar (`calendar_url`).
+    """
+    days_ahead = max(0, min(days_ahead, 60))
+    days_behind = max(0, min(days_behind, 60))
+    now, end, start = hearingcalendar.window(None, days_ahead, days_behind)
+    try:
+        synced, held_total = await _hearing_synced()
+        events = [_stored_event(r) for r in _rows(await _select(_HEARINGS_SQL, (start, end)))]
+    except Exception as e:
+        logger.error(f"[hearings] the stored calendar is unreadable: {exc_str(e)}")
+        return JSONResponse({"error": _UNREADABLE}, status_code=502)
+    if not held_total:
+        logger.error("[hearings] council_hearings is empty")
+        return JSONResponse({"error": _UNREADABLE}, status_code=502)
+    upcoming, held = hearingcalendar.split_events(events, now, days_ahead, days_behind)
+    rows = [_hearing_row(e, True) for e in reversed(held)] + [_hearing_row(e, False) for e in upcoming]
+    up_rows = [r for r in rows if not r["is_past"]]
+    return {
+        "events": rows,
+        "today": now.date().isoformat(),
+        "now": now.isoformat(timespec="minutes"),
+        "timezone": "America/New_York",
+        "window": {"start": start.date().isoformat(), "end": end.date().isoformat()},
+        "total": len(rows),
+        "upcoming_count": len(up_rows),
+        "held_count": len(rows) - len(up_rows),
+        "deferred_count": sum(1 for r in up_rows if r["deferred"]),
+        "unknown_count": 0,
+        "unread_years": [],
+        "calendar_synced": synced,
+        "calendar_url": hearingcalendar.CALENDAR_URL,
+    }
+
+
+async def _find_hearing(event_id: str):
+    """The stored hearing with this Legistar id, as hearingcalendar's event, or None. Raises when unreadable."""
+    try:
+        eid = int(event_id)
+    except ValueError:
+        return None
+    if not 0 < eid < 2**31:
+        return None
+    rows = _rows(await _select(_HEARING_SQL, (eid,)))
+    return _stored_event(rows[0]) if rows else None
+
+
+def _org_slug(text: str) -> str:
+    """The org profile URL's slug, as the MCP builds it (the id is what resolves)."""
+    s = re.sub(r"[^a-z0-9\s-]", "", (text or "").lower().strip())
+    return re.sub(r"-+", "-", re.sub(r"[\s_]+", "-", s))[:50]
+
+
+# Said absent, never left to read as "none" (as get_hearing_briefing since #769): the old
+# blocks summed every expense-budget publication (~3x), read capital from the series
+# retired in 2023 (thousands printed as dollars) and counted undated job postings.
+_BRIEF_NOT_INCLUDED = (
+    "Budget: not included (not yet read per agency by org id here)",
+    "Capital projects: not included (same reason)",
+    "Job postings: not included (the postings table states no posting date)",
+)
+
+
+async def _brief_agency(oid: int, label: str, name: str) -> dict:
+    """One overseen agency: its Procurement tab's own figures (the tab and the brief
+    agree by construction) and its City Record notices of the last 30 days. A source
+    that fails is `available: False`, which the page says; never 0 or "none"."""
+    from routers.oce import get_agency_procurement
+    profile = f"/o/{oid}-{_org_slug(label)}"
+    out = {"org_id": oid, "name": label, "profile_url": profile,
+           "procurement": {"available": False, "url": f"{profile}/procurement-highlights"},
+           "notices": {"available": False, "rows": []}}
+    try:
+        d = await get_agency_procurement(name=name)
+    except Exception as e:
+        logger.error(f"[hearing-brief] procurement for org {oid} unavailable: {exc_str(e)}")
+        d = None
+    st = (d or {}).get("stats") or {}
+    if st.get("committed") is not None:
+        top = sorted((c for c in (d.get("contracts") or []) if c.get("amount_kind") == "committed"),
+                     key=lambda c: -float(c.get("value") or 0))[:3]
+        out["procurement"].update({
+            "available": True,
+            "committed": float(st["committed"]),
+            "committed_count": int(st.get("committed_count") or 0),
+            "ceiling": float(st.get("ceiling") or 0),
+            "ceiling_count": int(st.get("ceiling_count") or 0),
+            "top": [{"contract_id": str(c.get("contract_id") or c.get("ctr_id") or ""),
+                     "title": (c.get("contract_title") or "Untitled")[:80],
+                     "vendor": c.get("vendor") or "",
+                     "value": float(c.get("value") or 0),
+                     "url": "/procurement/contract/" + urllib.parse.quote(
+                         str(c.get("contract_id") or c.get("ctr_id") or ""), safe="")}
+                    for c in top],
+        })
+    try:
+        result = await _select("""
+            SELECT start_date_parsed, "SectionName", "ShortTitle", "RequestID"
+            FROM crol
+            WHERE "wegov-org-id" = $1 AND start_date_parsed >= current_date - 30
+            ORDER BY start_date_parsed DESC, "RequestID" DESC
+            LIMIT 3
+        """, (str(oid),))
+    except Exception as e:
+        logger.error(f"[hearing-brief] City Record notices for org {oid} failed: {exc_str(e)}")
+    else:
+        rows = result.get("rows", []) if isinstance(result, dict) else (result or [])
+        out["notices"] = {"available": True, "rows": [
+            {"date": str(r.get("start_date_parsed") or "")[:10],
+             "section": r.get("SectionName") or "",
+             "title": (r.get("ShortTitle") or "untitled")[:90],
+             "url": f"https://a856-cityrecord.nyc.gov/RequestDetail/{r.get('RequestID', '')}"}
+            for r in rows]}
+    return out
 
 
 @router.get("/hearing-briefing/{event_id}", summary="Generate data briefing for a hearing")
-async def get_hearing_briefing_api(event_id: str, year: int = 2026):
-    """Cross-reference a hearing's agenda with Databook data (contracts, budget,
-    capital projects, CROL notices, jobs) and return a structured briefing."""
-    import aiohttp
-
-    headers = {"User-Agent": "DatabookNYC-Briefing/1.0"}
-
-    # 1. Find the event file
-    dir_url = f"https://api.github.com/repos/jehiah/nyc_legislation/contents/events/{year}"
+async def get_hearing_briefing_api(event_id: str, year: Optional[int] = None):
+    """A data brief for one Council hearing, as the MCP's get_hearing_briefing: its
+    agenda matters, and ONLY the agency its committee oversees (the curated committee
+    map, resolved to the org through agencyalias), with that agency's procurement as
+    its Procurement tab states it and its City Record notices of the last 30 days. A
+    committee that oversees no single agency gets the agenda and `agency_note`.
+    Budget, capital projects and job postings are listed in `not_included`."""
+    event_id = str(event_id).strip()
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(dir_url, headers=headers,
-                                   timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                entries = await resp.json() if resp.status == 200 else []
-    except Exception:
-        return JSONResponse({"error": "Could not reach GitHub API"}, status_code=502)
+        ev = await _find_hearing(event_id)
+    except Exception as e:
+        logger.error(f"[hearing-brief] the stored calendar is unreadable: {exc_str(e)}")
+        return JSONResponse({"error": "The Council hearing calendar could not be read right now."}, status_code=502)
+    if not ev:
+        return JSONResponse({"error": f"Event {event_id} is not on the Council's calendar."}, status_code=404)
 
-    target_file = None
-    for e in entries:
-        if e.get("name", "").endswith(f"_{event_id}.json"):
-            target_file = e["name"]
-            break
-    if not target_file:
-        return JSONResponse({"error": f"Event {event_id} not found in {year}"}, status_code=404)
-
-    # 2. Fetch event data
-    raw_url = f"https://raw.githubusercontent.com/jehiah/nyc_legislation/master/events/{year}/{target_file}"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(raw_url, headers=headers,
-                                   timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                event = await resp.json(content_type=None) if resp.status == 200 else None
-    except Exception:
-        event = None
-    if not event:
-        return JSONResponse({"error": "Could not fetch event data"}, status_code=502)
-
-    committee = event.get("BodyName", "Unknown Committee")
-    event_date = (event.get("Date") or "")[:10]
-
-    # 3. Collect bills and extract themes
-    bills = []
-    bill_titles = []
-    for item in event.get("Items", []):
-        matter_name = item.get("MatterName") or item.get("Title") or ""
-        matter_file = item.get("MatterFile", "")
-        if matter_name and not item.get("RollCallFlag"):
-            bill_titles.append(matter_name)
-            intro_link = ""
-            if matter_file.startswith("Int "):
-                intro_link = f"https://intro.nyc/{matter_file.replace('Int ', '')}"
-            bills.append({
-                "matter_file": matter_file,
-                "matter_name": matter_name[:120],
-                "intro_link": intro_link,
-            })
-
-    # Extract themes
-    found_themes = {}
-    for text in bill_titles + [committee]:
-        lower = text.lower()
-        for keyword, theme in _HEARING_THEME_MAP.items():
-            if keyword in lower and theme["label"] not in found_themes:
-                found_themes[theme["label"]] = theme
-    themes = list(found_themes.values())
-
-    # 4. Query Databook for each theme
-    theme_data = []
-    for theme_info in themes[:5]:
-        label = theme_info["label"]
-        agency_patterns = theme_info["agencies"]
-        theme_result = {"label": label, "contracts": [], "budget": [], "capital_projects": [], "crol": [], "open_jobs": 0}
-
-        # Contracts
-        try:
-            conditions = " OR ".join(f"agency ILIKE ${i+1}" for i in range(len(agency_patterns)))
-            params = tuple(agency_patterns) + (5,)
-            result = await _select(f"""
-                SELECT contract_title, vendor_name, agency, award_amount, ctr_id
-                FROM contracts
-                WHERE ({conditions})
-                ORDER BY award_amount DESC NULLS LAST
-                LIMIT ${len(agency_patterns)+1}
-            """, params)
-            rows = result.get("rows", []) if isinstance(result, dict) else result
-            for r in rows:
-                theme_result["contracts"].append({
-                    "title": (r.get("contract_title") or "Untitled")[:60],
-                    "vendor": (r.get("vendor_name") or "N/A")[:40],
-                    "amount": float(r["award_amount"]) if r.get("award_amount") else None,
-                    "ctr_id": r.get("ctr_id", ""),
-                })
-        except Exception as e:
-            print(f"[hearing-brief] contracts error: {exc_str(e)}", flush=True)
-
-        # Budget
-        try:
-            conditions = " OR ".join(f""""Agency Name" ILIKE ${i+1}""" for i in range(len(agency_patterns)))
-            result = await _select(f"""
-                SELECT "Agency Name",
-                       SUM(CAST(NULLIF("Current Modified Budget Amount", '') AS NUMERIC)) as total_budget,
-                       "Fiscal Year"
-                FROM expensebudgetonnycopendata
-                WHERE ({conditions})
-                  AND "Fiscal Year" = (SELECT MAX("Fiscal Year") FROM expensebudgetonnycopendata)
-                GROUP BY "Agency Name", "Fiscal Year"
-                ORDER BY total_budget DESC LIMIT 3
-            """, tuple(agency_patterns))
-            rows = result.get("rows", []) if isinstance(result, dict) else result
-            for r in rows:
-                theme_result["budget"].append({
-                    "agency": r.get("Agency Name", ""),
-                    "total": float(r["total_budget"]) if r.get("total_budget") else 0,
-                    "fy": r.get("Fiscal Year"),
-                })
-        except Exception as e:
-            print(f"[hearing-brief] budget error: {exc_str(e)}", flush=True)
-
-        # Capital projects
-        try:
-            # ⚠⚠ ALL FOUR COLUMN NAMES HERE WERE WRONG, AND THE BRIEF NEVER
-            # SAID SO. `project_id`, `short_description`, `total_plan_commtmts`
-            # and `man_agency_name` do not exist on `capitalprojectslist` —
-            # measured 2026-09-06, the query raises `column "project_id" does
-            # not exist`. It sits inside the `except Exception` below, which
-            # only prints, so EVERY hearing brief ever generated has carried an
-            # empty capital section and nothing surfaced it. Same family as the
-            # search group that returned [] for eight weeks.
-            # The real names are projectid / description / plannedcommit_total /
-            # magencyname, and `tests/test_hearing_brief_capital.py` pins them
-            # against the live schema so a rename breaks the build, not the brief.
-            #
-            # ⚠⚠ AND `plannedcommit_total` IS TEXT, so ordering it without a cast
-            # sorts LEXICOGRAPHICALLY. Fixing only the column names would have
-            # shipped a "largest capital projects" list reading $9.98M / $9.96M /
-            # $995K where the real top three are $1.84B / $1.68B / $1.08B — off
-            # by two orders of magnitude, and plausible enough to go unnoticed.
-            # Measured 2026-09-06 on Parks + DOT.
-            conditions = " OR ".join(f"magencyname ILIKE ${i+1}" for i in range(len(agency_patterns)))
-            params = tuple(agency_patterns) + (3,)
-            result = await _select(f"""
-                SELECT projectid, description, plannedcommit_total as budget, magencyname
-                FROM capitalprojectslist
-                WHERE ({conditions})
-                ORDER BY NULLIF(btrim(plannedcommit_total), '')::numeric DESC NULLS LAST
-                LIMIT ${len(agency_patterns)+1}
-            """, params)
-            rows = result.get("rows", []) if isinstance(result, dict) else result
-            for r in rows:
-                theme_result["capital_projects"].append({
-                    "project_id": r.get("projectid", ""),
-                    "description": (r.get("description") or "N/A")[:60],
-                    "budget": float(r["budget"]) if r.get("budget") else None,
-                })
-        except Exception as e:
-            print(f"[hearing-brief] capital error: {exc_str(e)}", flush=True)
-
-        # CROL notices
-        try:
-            conditions = " OR ".join(f""""wegov-org-name" ILIKE ${i+1}""" for i in range(len(agency_patterns)))
-            params = tuple(agency_patterns) + (3,)
-            result = await _select(f"""
-                SELECT "ShortTitle", "SectionName", "RequestID"
-                FROM crol
-                WHERE ({conditions})
-                  AND "StartDate" <> ''
-                  AND "StartDate" ~ '^[0-9]{{1,2}}/'
-                  AND TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY') >= current_date - interval '90 days'
-                ORDER BY TO_DATE(SPLIT_PART("StartDate", ' ', 1), 'MM/DD/YYYY') DESC
-                LIMIT ${len(agency_patterns)+1}
-            """, params)
-            rows = result.get("rows", []) if isinstance(result, dict) else result
-            for r in rows:
-                theme_result["crol"].append({
-                    "title": (r.get("ShortTitle") or "N/A")[:60],
-                    "section": r.get("SectionName", ""),
-                    "request_id": r.get("RequestID", ""),
-                })
-        except Exception as e:
-            print(f"[hearing-brief] crol error: {exc_str(e)}", flush=True)
-
-        # Jobs count
-        try:
-            conditions = " OR ".join(f""""Agency" ILIKE ${i+1}""" for i in range(len(agency_patterns)))
-            result = await _select(f"""
-                SELECT COUNT(*) as cnt FROM nycjobs WHERE ({conditions})
-            """, tuple(agency_patterns))
-            rows = result.get("rows", []) if isinstance(result, dict) else result
-            if rows:
-                theme_result["open_jobs"] = rows[0].get("cnt", 0)
-        except Exception as e:
-            print(f"[hearing-brief] jobs error: {exc_str(e)}", flush=True)
-
-        theme_data.append(theme_result)
-
-    return {
-        "committee": committee,
-        "date": event_date,
-        "event_id": event_id,
-        "bills": bills,
-        "themes": theme_data,
-        "theme_count": len(theme_data),
+    row = _hearing_row(ev, ev["start"] < hearingcalendar.now_ny())
+    committee = row["committee"]
+    out = {
+        "committee": committee, "date": row["date"], "time": row["time"], "when": row["when"],
+        "location": row["location"], "event_id": event_id, "year": ev["year"],
+        "status": row["status"], "deferred": row["deferred"], "is_past": row["is_past"],
+        "bills": row["agenda_items"] + row["recorded_items"],
+        "agencies": [], "agencies_not_shown": 0, "agency_note": "",
+        "context_note": ("Context about the agency, not about any bill on the agenda: none of these "
+                         "figures is linked to an agenda item."),
+        "not_included": list(_BRIEF_NOT_INCLUDED),
+        "calendar_url": hearingcalendar.CALENDAR_URL,
     }
+    strings = hearingcalendar.agencies_for_committee(committee)
+    if not strings:
+        out["agency_note"] = (f"Not attached: the {committee} oversees no single City agency on Databook's "
+                              "committee map, so no agency's contracts or notices are shown (a keyword "
+                              "match would attach unrelated agencies). The agenda is the brief.")
+        return out
+
+    omap = await agencyalias.resolve_many(PostgresModelAsync, strings, logger)
+    org_ids = list(dict.fromkeys(omap[s] for s in strings if s in omap))
+    first_string = {}
+    for s in strings:
+        if s in omap:
+            first_string.setdefault(omap[s], s)
+    unresolved = [s for s in strings if s not in omap]
+    if unresolved:
+        logger.error(f"[hearing-brief] committee agency strings resolve to no org: {unresolved}")
+        out["not_included"].append("Agency data for " + "; ".join(unresolved) + ": its name resolves to no org")
+    names = await agencyalias.org_names(PostgresModelAsync, org_ids, logger)
+    out["agencies"] = list(await asyncio.gather(*(
+        _brief_agency(oid, names.get(oid) or first_string[oid], first_string[oid]) for oid in org_ids[:3])))
+    out["agencies_not_shown"] = max(0, len(org_ids) - 3)
+    return out
+
 
 
 def _agency_abbr(name: str) -> str:
@@ -1693,18 +1598,23 @@ def _format_amount(val) -> str:
 # Manual Triggers
 # =============================================================================
 
-@router.post("/check", summary="Trigger a full data check")
-async def trigger_data_check():
-    """
-    Manually trigger a data check cycle.
+# The two manual triggers, shared by these machine-key routes and the signed-in
+# admin's (routers/pipeline_admin.py, the Data Health buttons). Each refuses with
+# 409 while a run it would collide with is going: two runs DROP+RENAME the same
+# table at once (data_scheduler.full_check_running; _SINGLE_RUNNING below).
+_SINGLE_RUNNING: set = set()
 
-    Polls all active datasets for changes and ingests any that have been
-    updated at their source. Runs asynchronously — returns immediately.
-    """
+
+def start_full_check():
+    """Start a full check cycle in the background, or refuse (409) if one runs."""
     import asyncio
-    from data_scheduler import run_data_check
-
-    asyncio.create_task(run_data_check())
+    import data_scheduler
+    if data_scheduler.full_check_running() or _SINGLE_RUNNING:
+        busy = "a full data check" if data_scheduler.full_check_running() \
+            else "a single-dataset check (" + ", ".join(sorted(_SINGLE_RUNNING)) + ")"
+        return JSONResponse(status_code=409, content={
+            "result": "Busy", "error": f"{busy} is already running; try again when it finishes"})
+    asyncio.create_task(data_scheduler.run_data_check())
     return {
         "result": "OK",
         "message": "Data check started in background. "
@@ -1712,7 +1622,18 @@ async def trigger_data_check():
     }
 
 
-@router.post("/rebuild-stats", summary="Rebuild homepage statistics")
+@router.post("/check", summary="Trigger a full data check", dependencies=_KEY)
+async def trigger_data_check():
+    """
+    Manually trigger a data check cycle.
+
+    Polls all active datasets for changes and ingests any that have been
+    updated at their source. Runs asynchronously — returns immediately.
+    """
+    return start_full_check()
+
+
+@router.post("/rebuild-stats", summary="Rebuild homepage statistics", dependencies=_KEY)
 async def trigger_rebuild_stats():
     """Manually recompute cached homepage statistics.
 
@@ -1736,7 +1657,7 @@ async def trigger_rebuild_stats():
     asyncio.create_task(_rebuild())
     return {"result": "OK", "message": "Stats rebuild started in background"}
 
-@router.post("/check/{table_name}", summary="Check a single dataset")
+@router.post("/check/{table_name}", summary="Check a single dataset", dependencies=_KEY)
 async def trigger_single_check(
     table_name: str,
     skip_normalizer: bool = False
@@ -1752,8 +1673,21 @@ async def trigger_single_check(
     Runs asynchronously — returns immediately while processing continues
     in the background. Monitor results via /pipeline/registry.
     """
+    return await start_single_check(table_name, skip_normalizer)
+
+
+async def start_single_check(table_name: str, skip_normalizer: bool = False):
+    """Start one dataset's check in the background; 404 if it is not in the
+    registry, 409 while a full cycle or a check of the same table is running."""
+    import data_scheduler
     from data_scheduler import get_db_connection
     import asyncio
+
+    if data_scheduler.full_check_running() or table_name in _SINGLE_RUNNING:
+        busy = "a full data check" if data_scheduler.full_check_running() \
+            else f"a check of '{table_name}'"
+        return JSONResponse(status_code=409, content={
+            "result": "Busy", "error": f"{busy} is already running; try again when it finishes"})
 
     conn = await get_db_connection()
     try:
@@ -1762,7 +1696,6 @@ async def trigger_single_check(
             table_name
         )
         if not row:
-            await conn.close()
             return JSONResponse(status_code=404,
                                 content={"error": f"'{table_name}' not in registry"})
 
@@ -1810,8 +1743,13 @@ async def trigger_single_check(
                                 last_error=result.get('error'))
                             print(f"[single-check] {table}: raw import "
                                   f"failed — {result.get('error')}")
-                    elif (ds.get('normalizer_dataset_id')
-                          and ds.get('needs_normalization', True)):
+                    # ⚠ Routed by normalizer_dataset_id, as the scheduler's own cycle
+                    # routes (data_scheduler._run_data_check). This keyed on
+                    # needs_normalization, which gates the unmapped-entity scan, not the
+                    # ingest path: a manual check of a normalizer-built table flagged
+                    # false took the raw Socrata path and dropped its "wegov-org-id"
+                    # (2026-10-06; data_scheduler._refuse_if_enrichment_lost now refuses it).
+                    elif ds.get('normalizer_dataset_id'):
                         nid = ds['normalizer_dataset_id']
                         import os
                         base = os.environ.get(
@@ -1835,9 +1773,16 @@ async def trigger_single_check(
             except Exception as e:
                 print(f"[single-check] Error processing {table}: {exc_str(e)}")
             finally:
+                _SINGLE_RUNNING.discard(table)
                 await bg_conn.close()
 
-        asyncio.create_task(_process_single(table_name, skip_normalizer))
+        # Marked before the task starts, so a second click cannot slip in between.
+        _SINGLE_RUNNING.add(table_name)
+        try:
+            asyncio.create_task(_process_single(table_name, skip_normalizer))
+        except Exception:
+            _SINGLE_RUNNING.discard(table_name)
+            raise
         return {
             "result": "OK",
             "message": f"Processing '{table_name}' in background. "

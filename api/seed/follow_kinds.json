@@ -1,0 +1,371 @@
+{
+  "_": [
+    "What can be followed (docs/FOLLOWING-EXPANSION-PLAN.md §3, G1): one entry per kind. modules/follows.py reads it for",
+    "KINDS and OPTIONS; the app reads its copy (App\\Custom\\FollowKinds) for the Follow button and panel.",
+    "app/resources/data/follow_kinds.json is a byte-identical copy: test_follow_kinds.py fails if they differ.",
+    "A new kind is an entry here PLUS its target rule and match rule in modules/follows.py (TARGETS, MATCH): the test",
+    "fails until both exist. `options` are the panel's checkboxes, in order; `on` false is an option offered unticked.",
+    "`group` is the Feed's From group (work, places, more). `how_often` is the one sentence the panel prints (G3).",
+    "`detect`: all = the detector reads every target, so a feed has history before anyone follows; followed = only",
+    "followed targets are read (G5). `counted_publicly`: only these kinds may appear in a public count of followers (G6).",
+    "`max_lines` is the most lines one follow gets in one email; the rest is 'and N more on the page' (G3).",
+    "`rollup_above`: a target with more single items than this in a week gets one rolled-up line instead (G2).",
+    "An option's `tab` groups the panel's checkboxes under that tab's name (the organization follow, §5a option A).",
+    "`signed_in_only`: made only by a signed-in person (no email form, no confirmation link).",
+    "`choices`: a kind's other questions, one radio group each, stored in the follow's params (its target rule checks them)."
+  ],
+  "max_lines": 5,
+  "rollup_above": 5,
+  "groups": [
+    {"key": "work", "label": "Work"},
+    {"key": "places", "label": "Places"},
+    {"key": "more", "label": "More follows"}
+  ],
+  "kinds": [
+    {
+      "kind": "title",
+      "noun": "title",
+      "button": "Follow this title",
+      "group": "work",
+      "lead": "Get an email when something changes for this civil service title.",
+      "how_often": "A title's news is a few items a month at most. The City publishes job postings once a week, on Tuesdays.",
+      "detect": "all",
+      "counted_publicly": true,
+      "options": [
+        {"key": "exam_window", "label": "An exam's application window is announced", "on": true},
+        {"key": "list_established", "label": "A new eligible list is established", "on": true},
+        {"key": "certified", "label": "Names are certified from one of its lists", "on": true},
+        {"key": "posting_new", "label": "Each new City job posting in this title", "on": true}
+      ],
+      "choices": [
+        {"key": "postings", "label": "Job postings", "default": "each", "values": [
+          {"value": "each", "label": "Each one, in my email"},
+          {"value": "weekly", "label": "One weekly summary"}
+        ]}
+      ]
+    },
+    {
+      "kind": "list_position",
+      "noun": "list",
+      "button": "Track my place",
+      "group": "work",
+      "lead": "Get an email when certifications from this list come near your list number.",
+      "how_often": "A list is certified from a few times a year; DCAS publishes certifications weekly.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "near", "label": "A certification reaches within my margin of my list number", "on": true},
+        {"key": "past", "label": "A certification sends list numbers past mine", "on": true},
+        {"key": "expiring", "label": "90 days before the list expires", "on": true}
+      ]
+    },
+    {
+      "kind": "job_search",
+      "noun": "search",
+      "button": "Follow this search",
+      "group": "work",
+      "lead": "Get an email when a new City job posting matches these filters. The list below is what matches today. Some postings name no borough Databook can confirm; a borough search leaves those out.",
+      "how_often": "The City publishes job postings once a week, on Tuesdays; a busy search is one line listing its new postings.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "posting_new", "label": "A new City job posting matches", "on": true}
+      ],
+      "choices": [
+        {"key": "borough", "label": "Boroughs", "multiple": true, "hint": "Tick one or more. None ticked: any borough.", "values": [
+          {"value": "Bronx", "label": "Bronx"},
+          {"value": "Brooklyn", "label": "Brooklyn"},
+          {"value": "Manhattan", "label": "Manhattan"},
+          {"value": "Queens", "label": "Queens"},
+          {"value": "Staten Island", "label": "Staten Island"}
+        ]}
+      ]
+    },
+    {
+      "kind": "saved_posting",
+      "noun": "saved posting",
+      "button": "Save",
+      "group": "work",
+      "signed_in_only": true,
+      "lead": "Saved postings are listed under Work, and Databook emails you three days before one is listed to close.",
+      "how_often": "Once or twice per posting: three days before it is listed to close, and if it leaves the City's list early.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "posting_closing", "label": "Three days before it is listed to close", "on": true},
+        {"key": "posting_unlisted", "label": "It is no longer listed before its closing date", "on": true}
+      ]
+    },
+    {
+      "kind": "org",
+      "noun": "organization",
+      "button": "Follow this organization",
+      "group": "more",
+      "lead": "Choose what to hear about this organization, by tab. Busy streams come as one line a week.",
+      "how_often": "An agency has from one to about 25 items a week across these; contracts come as one line a week.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "org_news", "tab": "News", "label": "Its news, notices and meetings, as it posts them", "on": true},
+        {"key": "org_contracts", "tab": "Procurement", "label": "Contracts registered and amended (one line a week)", "on": true},
+        {"key": "org_solicitations", "tab": "Procurement", "label": "New solicitations, and when one is released for responses", "on": true},
+        {"key": "org_hearings", "tab": "Notices", "label": "City Record: public hearings and meetings", "on": true},
+        {"key": "org_rules", "tab": "Notices", "label": "City Record: proposed and final agency rules", "on": true},
+        {"key": "org_notices_other", "tab": "Notices", "label": "City Record: procurement, contract award and special materials notices", "on": false},
+        {"key": "org_postings", "tab": "Jobs", "label": "New City job postings (one line when there are more than 5)", "on": true},
+        {"key": "org_budget", "tab": "Budget", "label": "Each budget publication (Preliminary, Executive, Adopted)", "on": true},
+        {"key": "org_headcount", "tab": "Workforce", "label": "OMB publishes a new budgeted headcount", "on": true},
+        {"key": "org_payroll", "tab": "Workforce", "label": "A new fiscal year of payroll", "on": true},
+        {"key": "org_capital", "tab": "Projects", "label": "Its capital projects: one line for each City update (three a year)", "on": true},
+        {"key": "org_mmr", "tab": "Performance", "label": "A new year of Mayor's Management Report indicators", "on": true},
+        {"key": "org_datasets", "tab": "Data", "label": "A dataset made public on NYC Open Data", "on": true}
+      ]
+    },
+    {
+      "kind": "vendor",
+      "noun": "vendor",
+      "button": "Follow this vendor",
+      "group": "more",
+      "lead": "Get an email when this vendor has a new contract or an amendment, when the City pays it more, and six months before one of its contracts ends.",
+      "how_often": "Most vendors register a contract about once a year; City payments are loaded weekly.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "vendor_contract_new", "label": "A new contract is registered with it", "on": true},
+        {"key": "amount_changed", "label": "One of its contracts is amended (its registered amount changes)", "on": true},
+        {"key": "paid", "label": "The City pays it more", "on": true},
+        {"key": "ending_soon", "label": "Six months before one of its contracts ends", "on": true}
+      ]
+    },
+    {
+      "kind": "capital_project",
+      "noun": "capital project",
+      "button": "Follow this project",
+      "group": "more",
+      "lead": "Get an email when the City's Capital Projects Dashboard shows this project in a new phase, finishing later or earlier, or with its budget changed by 5% or more.",
+      "how_often": "The City publishes project updates three times a year (its Capital Projects Dashboard), so a project has a few items a year at most.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "capital_phase", "label": "It moves to a new phase (for example Design to Construction)", "on": true},
+        {"key": "capital_forecast", "label": "Its forecast completion moves", "on": true},
+        {"key": "capital_budget", "label": "Its budget changes by 5% or more", "on": true},
+        {"key": "capital_spend", "label": "Its spending to date rises (progress, most updates)", "on": false}
+      ]
+    },
+    {
+      "kind": "place_district",
+      "noun": "district",
+      "button": "Follow this district",
+      "group": "places",
+      "lead": "Get one line a week counting this district's HPD violations, DOB permits, requests to 311, rodent inspections, evictions and restaurant inspections, NYPD complaints each quarter when NYPD publishes them, and one line for each kind of change when the City publishes an update to its capital projects.",
+      "how_often": "One count line a week, where the City's data covers this kind of district. Capital project updates come three times a year; a council district has about 13 projects change in each.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "capital_new", "label": "Projects new in the City's Capital Projects Dashboard", "on": true},
+        {"key": "capital_phase", "label": "Projects that move to a new phase", "on": true},
+        {"key": "capital_later", "label": "Projects whose forecast completion moves 90 days or more later", "on": true},
+        {"key": "capital_budget", "label": "Projects whose budget changes by 5% or more", "on": true},
+        {"key": "district_counts", "label": "Counts: a weekly line (HPD violations, DOB permits, 311, rodent inspections, evictions, restaurant inspections), and NYPD complaints each quarter", "on": true}
+      ]
+    },
+    {
+      "kind": "place_building",
+      "noun": "building",
+      "button": "Follow this building",
+      "group": "places",
+      "lead": "Get an email when the City records something new at this building: HPD violations, vacate orders and housing court cases, and DOB permits.",
+      "how_often": "Among buildings with any, the median gets a new HPD violation about once every three weeks and a DOB permit about twice a year.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "hpd_violation_c", "label": "HPD violations, class C (immediately hazardous)", "on": true},
+        {"key": "hpd_violation", "label": "Every other HPD violation (class A, B and I)", "on": false},
+        {"key": "vacate_order", "label": "HPD vacate orders", "on": true},
+        {"key": "hpd_litigation", "label": "HPD housing court cases", "on": true},
+        {"key": "dob_permit", "label": "DOB's first permit for new work at the lot", "on": true}
+      ]
+    },
+    {
+      "kind": "near",
+      "noun": "area",
+      "button": "Follow what happens near here",
+      "group": "places",
+      "lead": "Get an email when something is planned or built within a short walk of this place: capital projects, new buildings and demolitions. Busy records come as one count a week: housing violations, DOB permits and requests to 311.",
+      "how_often": "Within half a mile, a few items a month in most of the city, and one count line a week.",
+      "detect": "all",
+      "counted_publicly": false,
+      "signed_in_only": true,
+      "options": [
+        {"key": "near_capital", "label": "Capital projects: new, a new phase, finishing 90 days or more later, or a budget change of 5% or more", "on": true},
+        {"key": "near_new_buildings", "label": "DOB's first permit for a new building", "on": true},
+        {"key": "near_demolitions", "label": "DOB's first permit for a full demolition", "on": true},
+        {"key": "near_counts", "label": "Each week within the radius: HPD violations, DOB permits issued, requests to 311, rodent inspections and restaurant inspections, and evictions in the weeks the City maps enough of them", "on": true}
+      ]
+    },
+    {
+      "kind": "school",
+      "noun": "school",
+      "button": "Follow this school",
+      "group": "more",
+      "lead": "Get an email when the School Construction Authority lists new work at this school's building, a phase starts or finishes, its schedule or budget moves, or the Health Department inspects its cafeteria.",
+      "how_often": "Quiet: a few items a year for most schools. SCA updates its project schedules about monthly; cafeterias are inspected a few times a year.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "sca_project", "label": "A new School Construction Authority project at its building", "on": true},
+        {"key": "sca_phase", "label": "A project phase starts or is completed", "on": true},
+        {"key": "sca_later", "label": "A phase's planned finish moves by 90 days or more", "on": true},
+        {"key": "sca_budget", "label": "A phase's budget changes by 5% or more", "on": true},
+        {"key": "cafeteria", "label": "A Health Department inspection of its cafeteria", "on": true}
+      ]
+    },
+    {
+      "kind": "facility",
+      "noun": "facility",
+      "button": "Follow this facility",
+      "group": "more",
+      "lead": "Get an email when City Planning's Facilities Database changes this facility's record, its building gets new hazardous violations, a vacate order, a housing court case or a DOB permit, a capital project mapped at it changes, or the organization that runs it registers a new contract with the City.",
+      "how_often": "Quiet: a few items a year. The Facilities Database is published once a year; capital projects three times a year.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "facility_record", "label": "Its record changes (name, type, who runs it, the overseeing agency, capacity), or it is no longer listed", "on": true},
+        {"key": "facility_building", "label": "Its building: hazardous HPD violations, vacate orders, housing court cases, DOB permits", "on": true},
+        {"key": "facility_capital", "label": "A capital project mapped at it: new, a new phase, finishing 90+ days later, a budget change", "on": true},
+        {"key": "facility_operator", "label": "Who runs it: a new contract registered with that organization, or a change in one's registered amount (only when its name in the Facilities Database matches exactly one PASSPort vendor)", "on": true}
+      ]
+    },
+    {
+      "kind": "council_bill",
+      "noun": "bill",
+      "button": "Follow this bill",
+      "group": "more",
+      "lead": "Get an email when this Council bill moves: a hearing, an amendment, a committee vote, the Council's vote, the Mayor's action, and when it becomes law.",
+      "how_often": "A bill has a dozen steps at most in its whole life, most of them weeks apart.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "council_hearing_scheduled", "label": "A hearing on it is scheduled, moved or deferred", "on": true},
+        {"key": "council_hearing", "label": "A committee holds a hearing on it", "on": true},
+        {"key": "council_amended", "label": "It is amended, or an amendment is proposed", "on": true},
+        {"key": "council_committee_vote", "label": "A committee votes on it", "on": true},
+        {"key": "council_passed", "label": "The Council passes it", "on": true},
+        {"key": "council_mayor", "label": "The Mayor signs it, returns it unsigned or vetoes it", "on": true},
+        {"key": "council_law", "label": "It becomes law under the City Charter rule", "on": true},
+        {"key": "council_filed", "label": "It is filed at the end of the session, or withdrawn", "on": true},
+        {"key": "council_laid_over", "label": "A committee lays it over (puts it off)", "on": false}
+      ]
+    },
+    {
+      "kind": "council_committee",
+      "noun": "committee",
+      "button": "Follow this committee",
+      "group": "more",
+      "lead": "Get an email when bills are referred to this Council committee, and when it holds hearings and votes.",
+      "how_often": "A committee has two or three items a week in the median, about ten in the busiest (Housing and Buildings). They come in your daily email.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "council_referred", "label": "A bill is referred to it", "on": true},
+        {"key": "council_hearing_scheduled", "label": "It schedules a hearing, or moves or defers one", "on": true},
+        {"key": "council_hearing", "label": "It holds a hearing on a bill", "on": true},
+        {"key": "council_amended", "label": "It amends a bill", "on": true},
+        {"key": "council_committee_vote", "label": "It votes on a bill", "on": true},
+        {"key": "council_laid_over", "label": "It lays a bill over (puts it off)", "on": false}
+      ]
+    },
+    {
+      "kind": "council_member",
+      "noun": "Council member",
+      "button": "Follow this Council member",
+      "group": "more",
+      "lead": "Get an email when a bill this Council member leads moves (introduced, heard, amended, voted on, passed, signed, becomes law), and when a committee they sit on schedules, moves or defers a hearing. Only the public record of the office.",
+      "how_often": "In September to November 2026 a member's own bills took 17 steps in the median (about one a week; the busiest member, 50), and the committees a member sits on held about two hearings a week between them. They come in your daily email.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "member_led", "label": "Each step of a bill they lead", "on": true},
+        {"key": "member_hearings", "label": "A committee they sit on schedules, moves or defers a hearing", "on": true},
+        {"key": "member_cosponsored", "label": "Each step of a bill they co-sponsor (a bill has six sponsors in the median)", "on": false}
+      ]
+    },
+    {
+      "kind": "council_topic",
+      "noun": "topic",
+      "button": "Follow these words",
+      "group": "more",
+      "lead": "Get an email when a new Council bill's name or title has these words, and when a matching bill moves: a hearing, an amendment, a vote, the Mayor's action, becoming law.",
+      "how_often": "The Council introduces about 13 bills a week; a topic hears only the ones whose words match. They come in your daily email.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "council_introduced", "label": "A new bill matches", "on": true},
+        {"key": "council_progress", "label": "A matching bill has a hearing, an amendment, a vote, the Mayor's action, or becomes law", "on": true}
+      ]
+    },
+    {
+      "kind": "notices",
+      "noun": "search",
+      "button": "Follow these words",
+      "group": "more",
+      "lead": "Get an email when a City Record notice's title or agency has these words. Court notices and changes in personnel are never included: they name private people.",
+      "how_often": "The City Record publishes about 120 notices a week; a search hears only the ones whose words match. They come in your daily email.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "org_hearings", "label": "Public hearings and meetings", "on": true},
+        {"key": "org_rules", "label": "Agency rules", "on": true},
+        {"key": "org_notices_other", "label": "Procurement and contract award notices", "on": false}
+      ]
+    },
+    {
+      "kind": "contract",
+      "noun": "contract",
+      "button": "Follow this contract",
+      "group": "more",
+      "lead": "Get an email when its registered amount or end date changes, when the City pays more on it, and six months before it ends.",
+      "how_often": "Most contracts change a few times a year; City payments are loaded weekly.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "amount_changed", "label": "Its registered amount changes (an amendment)", "on": true},
+        {"key": "end_changed", "label": "Its end date changes (an extension)", "on": true},
+        {"key": "ending_soon", "label": "Six months before it ends", "on": true},
+        {"key": "paid", "label": "The City pays more on it", "on": true}
+      ]
+    },
+    {
+      "kind": "project",
+      "noun": "project",
+      "button": "Follow this project",
+      "group": "work",
+      "lead": "Get this project's posts, its published decisions, its new and revised pages, the City news it follows and, if you choose, its new questions, in your daily email.",
+      "how_often": "A project posts a few times a month at most; its decisions, questions and pages come when the team publishes them. The City news a project follows can be a few items a week: they come as one email with the rest.",
+      "detect": "followed",
+      "counted_publicly": false,
+      "options": [
+        {"key": "project_post", "label": "A new post", "on": true},
+        {"key": "project_decision", "label": "A decision is published", "on": true},
+        {"key": "project_question", "label": "A new question is asked", "on": false},
+        {"key": "project_document", "label": "A page is added or revised", "on": true},
+        {"key": "project_data", "label": "City news on what the project follows (exams, lists, agencies, the Council)", "on": true}
+      ]
+    },
+    {
+      "kind": "search",
+      "noun": "search",
+      "button": "Follow this search",
+      "group": "more",
+      "lead": "Get an email when a new solicitation matches these filters, and when a matching one is released for responses. The list below is what matches today.",
+      "how_often": "The City posts new solicitations most working days; a search hears only the ones that match.",
+      "detect": "all",
+      "counted_publicly": false,
+      "options": [
+        {"key": "solicitation_new", "label": "A new solicitation matches", "on": true},
+        {"key": "solicitation_released", "label": "A matching solicitation is released for responses", "on": true}
+      ]
+    }
+  ]
+}

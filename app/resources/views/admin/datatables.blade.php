@@ -47,6 +47,7 @@
                             <th class="db-num">Last Ingested</th>
                             <th>Status</th>
                             <th>Source</th>
+                            <th>Last City file</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -63,7 +64,7 @@
                             </td>
                             <td class="db-num" data-order="{{ $table['last_ingested'] ?? '1970-01-01' }}">
                                 @if($table['last_ingested'])
-                                    {{ \Carbon\Carbon::parse($table['last_ingested'])->format('M d, Y H:i') }}
+                                    {{ \App\Custom\DateText::dateTime($table['last_ingested']) }}
                                 @else
                                     <span class="text-danger">Never</span>
                                 @endif
@@ -88,30 +89,39 @@
                                     <span class="text-muted">-</span>
                                 @endif
                             </td>
+                            @php $sf = ($sources ?? [])[strtolower($table['table_name'])] ?? null; @endphp
+                            <td class="small" data-order="{{ $sf['fetched_at'] ?? '' }}">
+                                @if($sf)
+                                    {{ \App\Custom\DateText::date((string) $sf['fetched_at']) }}
+                                    <div class="text-muted">SHA-256 <code title="{{ $sf['sha256'] ?? '' }}">{{ substr((string) ($sf['sha256'] ?? ''), 0, 12) }}…</code>
+                                    @if(!empty($sf['downloadable'])) &middot; <a href="{{ rtrim(config('services.databook_api.public_url', 'https://api.databook.nyc'), '/') }}/provenance/files/{{ $sf['sha256'] }}">download</a>@endif</div>
+                                @elseif($table['source_url'])
+                                    {{-- A City dataset whose file has not been hashed yet. --}}
+                                    <span class="text-muted">not hashed yet</span>
+                                @else
+                                    {{-- Built by Databook from other tables, or not loaded from a City file. --}}
+                                    <span class="text-muted">no City file recorded</span>
+                                @endif
+                            </td>
                         </tr>
                         @endforeach
                     </tbody>
                 </table>
             </div>
             <div class="db-table-footer">
-                <span><i class="bi bi-info-circle me-1"></i>Row counts may be estimates for tables not recently analyzed. Last updated: {{ now()->format('M d, Y H:i:s') }}</span>
+                <span><i class="bi bi-info-circle me-1"></i>Row counts may be estimates for tables not recently analyzed. Last updated: {{ \App\Custom\DateText::dateTime(now()) }}</span>
             </div>
         </div>
 
     </div>
 </div>
 
-<!-- DataTables CSS -->
-<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/1.13.7/css/dataTables.bootstrap5.min.css">
-<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/2.4.2/css/buttons.bootstrap5.min.css">
-
-<!-- DataTables JS -->
-<script src="https://cdn.datatables.net/1.13.7/js/jquery.dataTables.min.js"></script>
-<script src="https://cdn.datatables.net/1.13.7/js/dataTables.bootstrap5.min.js"></script>
-<script src="https://cdn.datatables.net/buttons/2.4.2/js/dataTables.buttons.min.js"></script>
-<script src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.bootstrap5.min.js"></script>
-<script src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.html5.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+{{-- The site's ONE DataTables (sub/head: 1.10.23) and its design-system pager, plus Buttons for the CSV
+     export only. Until 2026-12-01 this page loaded a SECOND DataTables (1.13.7) with its Bootstrap 5 skin:
+     every pager button drew twice, a 32px box (our theme on .paginate_button) around Bootstrap's 38px
+     .page-link (report 16, "two stacked button sets of different sizes") — test_page_reports.py. --}}
+<script src="https://cdn.datatables.net/buttons/1.6.5/js/dataTables.buttons.min.js"></script>
+<script src="https://cdn.datatables.net/buttons/1.6.5/js/buttons.html5.min.js"></script>
 
 <script>
 $(document).ready(function() {
@@ -120,13 +130,12 @@ $(document).ready(function() {
         lengthMenu: [[25, 50, 100, -1], [25, 50, 100, "All"]],
         order: [[2, 'desc']], // Sort by size descending
         dom: '<"db-table-toolbar"f<"db-spacer">B>rt<"db-table-footer"lip>',
-        buttons: [
-            {
-                extend: 'csv',
-                text: '<i class="bi bi-download"></i> Export',
-                className: 'db-btn db-btn-outline db-btn-sm'
-            }
-        ],
+        // The design system's button, not Buttons' own `dt-button` look.
+        buttons: {
+            dom: {button: {tag: 'button', className: 'db-btn db-btn-outline db-btn-sm'}},
+            buttons: [{extend: 'csv', text: '<i class="bi bi-download" aria-hidden="true"></i> Export',
+                       titleAttr: 'Download this list of tables as a CSV file'}]
+        },
         language: {
             search: "",
             searchPlaceholder: "Filter tables…",

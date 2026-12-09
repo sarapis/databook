@@ -103,8 +103,17 @@ def rollup(rows, value_of=None):
     """[{segment, slug, contracts, value, licences, active_contracts, active_value}]
     ordered by value, plus the bar's capped view.
 
-    `rows` are dicts with `is_license`, `function_category`, `ended` and a value.
-    Returns (segments, bar) where `bar` folds sub-threshold segments into OTHER.
+    `rows` are dicts with `is_license`, `function_category`, `ended`, `is_master`
+    and a value. Returns (segments, bar) where `bar` folds sub-threshold segments
+    into OTHER.
+
+    ⚠⚠ `value` IS COMMITTED MONEY. A master agreement's figure is a CEILING, not
+    spend (#294), so it is summed into its OWN `ceiling` key and never into
+    `value`; the contract still COUNTS (#261: masters stay counted, only the
+    summing stops). Measured locally 2026-09-25 before this split: $3,199.7M of the
+    $10,383.5M the segments summed to was ceiling, and it moved the ORDER —
+    Staffing/consulting led on headroom. A row with no `is_master` key is treated
+    as committed, so a caller that has not been updated cannot silently drop money.
 
     ⚠ Counted over the FULL set and capped only for the bar, with the folded count
     carried — reading a count off a truncated list is the count-before-you-cap
@@ -124,10 +133,16 @@ def rollup(rows, value_of=None):
     for r in rows:
         key = segment_of(r.get("is_license"), r.get("function_category"))
         a = acc.setdefault(key, {"segment": key, "slug": slug(key), "contracts": 0,
-                                 "value": 0.0, "active_contracts": 0, "active_value": 0.0})
-        v = val(r)
+                                 "value": 0.0, "active_contracts": 0, "active_value": 0.0,
+                                 "masters": 0, "ceiling": 0.0})
+        raw = val(r)
+        master = bool(r.get("is_master"))
+        v = 0.0 if master else raw
         a["contracts"] += 1
         a["value"] += v
+        if master:
+            a["masters"] += 1
+            a["ceiling"] += raw
         if not r.get("ended"):
             a["active_contracts"] += 1
             a["active_value"] += v

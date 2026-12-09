@@ -269,6 +269,15 @@ def test_no_surface_re_derives_the_master_rule_itself():
                             and isinstance(node.args[0], _ast.Constant)
                             and str(node.args[0].value).upper() in {"MA", "MMA"}):
                         offenders.append(f"{rel}:{node.lineno} startswith(...)")
+                    # ⚠ A PREFIX TUPLE, however it is spelled at the call. The call-site
+                    # check above missed routers/licenses.py for months: it called
+                    # `startswith(_MASTER_PREFIXES)` with `_MASTER_PREFIXES = ("MA", "MMA")`,
+                    # a Name, not a Constant. Any tuple/list/set literal naming a master
+                    # kind outside contractkind is a second copy of the rule.
+                    if (isinstance(node, (_ast.Tuple, _ast.List, _ast.Set))
+                            and any(isinstance(e, _ast.Constant) and str(e.value).upper() in {"MA", "MMA"}
+                                    for e in node.elts)):
+                        offenders.append(f"{rel}:{node.lineno} MA/MMA literal collection")
                     # an inline SQL IN-list, which lives in a real string literal
                     if (isinstance(node, _ast.Constant)
                             and isinstance(node.value, str)

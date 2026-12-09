@@ -28,7 +28,6 @@ GUARDED = [
     "data_scheduler.py",
     "main.py",
     "mcp_server.py",
-    "chatbot.py",
     os.path.join("routers", "data_pipeline.py"),
     os.path.join("routers", "oce.py"),
 ]

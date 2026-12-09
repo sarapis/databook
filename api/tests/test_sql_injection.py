@@ -133,7 +133,7 @@ def main_sql(monkeypatch):
 
     async def fake_select(sql, params=()):
         calls.append((sql, list(params)))
-        return []
+        return {'rows': []}                       # select's own shape
     monkeypatch.setattr(main, 'select', fake_select)
     return calls
 
@@ -145,14 +145,14 @@ def _status(exc_info):
 @pytest.mark.parametrize('tbl', ["users WHERE $1<>'' --", 'users', 'pg_user'])
 def test_the_titles_route_refuses_a_table_it_does_not_serve(main_sql, tbl):
     with pytest.raises(main.HTTPException) as e:
-        asyncio.run(main.get_subdataset_related_to_civil_title('1', tbl))
+        asyncio.run(main.get_subdataset_related_to_civil_title('1', tbl, offset=0))
     assert _status(e) == 404 and main_sql == []
 
 
 def test_the_titles_route_still_serves_its_tables(main_sql):
-    for tbl in ('positionschedule', 'civillist', 'nycjobs', 'civillistactive'):
-        asyncio.run(main.get_subdataset_related_to_civil_title('1', tbl))
-    assert len(main_sql) == 4
+    for tbl in ('positionschedule', 'civillist', 'nycjobs', 'civillistactive', 'provisionals_by_title'):
+        asyncio.run(main.get_subdataset_related_to_civil_title('1', tbl, offset=0))
+    assert len(main_sql) == 5
 
 
 @pytest.mark.parametrize('tbl', ["pg_user WHERE $1<>'' --", 'users'])
@@ -251,14 +251,27 @@ def test_import_csv_refuses_a_hostile_table_before_touching_anything(keyed, monk
     assert r.status_code == 400
 
 
-def test_upload_refuses_a_hostile_table_from_the_url(keyed, monkeypatch):
+def test_upload_is_retired_and_never_reaches_an_importer(keyed, monkeypatch):
+    # Retired 2026-09-25: an authenticated call answers 410 and names the
+    # replacement; nothing downloads and no DDL runs, whatever the url says.
     monkeypatch.setattr(main, 'CsvDataset', type('CsvDataset', (), {
-        'url2fn': staticmethod(lambda u: 'x";drop table users;--'),
+        'url2fn': staticmethod(lambda u: pytest.fail('parsed the url')),
         '__init__': lambda self: pytest.fail('reached the importer')}))
+    monkeypatch.setattr(main, 'import_crol_async', lambda *a, **k: pytest.fail('reached crol'))
     r = asyncio.run(main.upload_csv_dataset(
         url='https://example.org/x%22;drop.csv', idxs='', api_key=None,
         x_api_key='k', request=None, user=None))
-    assert r.status_code == 400
+    assert r.status_code == 410
+    assert _json.loads(r.body)['use'] == 'POST /import-csv'
+
+
+def test_retired_upload_still_refuses_an_anonymous_caller(monkeypatch):
+    # 401, not 410: an anonymous request must not be able to raise the ERROR.
+    monkeypatch.setattr(main, '_api_key_ok', lambda *a, **k: False)
+    r = asyncio.run(main.upload_csv_dataset(
+        url='https://example.org/x.csv', idxs='', api_key=None,
+        x_api_key=None, request=None, user=None))
+    assert r.status_code == 401
 
 
 def test_import_csv_doubles_a_quote_in_a_csv_header():

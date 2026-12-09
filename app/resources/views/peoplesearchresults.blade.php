@@ -2,8 +2,9 @@
 
 
 @section('head')
+	{{-- A name search's results: never a search-engine page of its own. --}}
+	<meta name="robots" content="noindex,follow">
 	<meta name="description" content="The roles, positions and pay of NYC's civil servants" />
-	<meta rel="canonical" href="{!! route('people') !!}" />
 @endsection
 
 
@@ -29,7 +30,7 @@
 					order: [],
 					dom: '<"toolbar container-flex"<"row">>frtip',
 					ajax: function (url, cb) {
-						fapireq("{!! $url !!}", cb);
+						fapireq(@json($url), cb);
 					},
 						
 					columns: [
@@ -45,44 +46,16 @@
 					],
 					
 					initComplete: function () {
-						this.api().columns([1,2,3]).every(function (c,a,i) {
-							var delim = {};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? '^'+val+'$': '', true, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
-						});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// ⚠ exact now ESCAPES the value: the old '^'+val+'$' read a value holding
+						// `(` or `.` as a regex, so such an option matched the wrong rows or none.
+						// The old insertAfter('#myTable_filter') is gone: this page has no #myTable.
+						DBTable.columnFilters(this.api(), { columns: [1, 2, 3], exact: true });
 					
 					{{--	@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -97,7 +70,7 @@
 		@endif
 		
 		function peopleFormSubmit() {
-			var url = '{!! route('peopleSearchTbl', ['req'=>'RRRR', 'tbl'=>'TTTT']) !!}'
+			var url = {{ Js::from(route('peopleSearchTbl', ['req'=>'RRRR', 'tbl'=>'TTTT'])) }}
 			var req = $('#peopleSearch').val().toLowerCase()
 			var tbl = 'all'
 			url = url.replace('RRRR', encodeURIComponent(req).replaceAll('%20', '+')).replace('TTTT', tbl)
@@ -113,7 +86,7 @@
 		<div class="db-filter-bar mt-3 mb-2">
 			<div class="db-search">
 				<i class="bi bi-search"></i>
-				<input type="search" id="peopleSearch" placeholder="Search people…" aria-label="Search people" @if($req ?? null ) value="{!! $req !!}" @endif>
+				<input type="search" id="peopleSearch" placeholder="Search people…" aria-label="Search people" @if($req ?? null ) value="{{ $req }}" @endif>
 			</div>
 			<button type="button" class="db-btn db-btn-primary" onclick="peopleFormSubmit();"><i class="bi bi-search"></i> Search</button>
 		</div>

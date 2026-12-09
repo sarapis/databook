@@ -10,6 +10,17 @@ class OrgsDatasets
 		'expense-budget' => [											#expensebudgetonnycopendata
 			'fullname' => 'Expense Budget on NYC Open Data',
 			'table' => 'expensebudgetonnycopendata',					// Carto table
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['Publication Date', 'text'], ['Fiscal Year', 'text'], ['Budget Code Name', 'text'],
+					['Object Class Name', 'text'], ['Object Code Name', 'text'], ['Adopted Budget Amount', 'num'],
+					['Current Modified Budget Amount', 'num'], ['Financial Plan Amount', 'num']],
+				'search' => ['Budget Code Name', 'Object Class Name', 'Object Code Name', 'Unit Appropriation Name', 'Responsibility Center Name'],
+				'order' => [5, 'desc'],
+				'latest' => [0, 1],
+				'format' => [0 => 'toDashDate'],
+			],
 			'hdrs' => ['Publication Date', 'Fiscal Year', 'Budget Code Name', 'Object Class Name', 'Object Code Name', 'Adopted Budget Amount', 'Current Modified Budget Amount', 'Financial Plan Amount'],										// datatables header
 			'visible' => [true, true, true, true, true, true, true, true],	// column visibility
 			'flds' => [
@@ -69,17 +80,17 @@ class OrgsDatasets
 					// ⚠ THE CANONICAL, AGENCY-CONCATENATED ID. 1,160 bare FMS ids are
 					// carried by more than one agency across 2,371 rows, so a link built
 					// from `fms_id` alone lands on a different agency's project.
-					'function (r) { return `<a href="/p/${r.id}_${slug(r.description)}">${r.id}</a>` }',
+					'function (r) { return `<a href="/p/${escHtml(r.id)}_${slug(r.description)}">${escHtml(r.id)}</a>` }',
 					// ⚠⚠ EVERY CELL RETURNS A STRING, NEVER null. 4,095 spine rows carry no
 					// description, 5,152 no borough, 5,193 no asset category — all
 					// legitimate — and a null hands DataTables something it tries to sort
 					// and search, which threw `n.slice is not a function` on the category
 					// pages while the rows still RENDERED.
-					'function (r) { return r["description"] || "" }',
-					'function (r) { return r["type_category"] || "" }',
-					'function (r) { return r["borough"] || "" }',
+					'function (r) { return escHtml(r["description"]) }',
+					'function (r) { return escHtml(r["type_category"]) }',
+					'function (r) { return escHtml(r["borough"]) }',
 					// ⚠ A blank phase means NYC publishes no schedule, not "no phase".
-					'function (r) { return r["current_phase"] || "Not published" }',
+					'function (r) { return escHtml(r["current_phase"] || "Not published") }',
 					// ⚠ `data-content` is the SORT KEY — money columns are not monotonic in
 					// their visible text ($100K sorts above $79.8M). Multiplier 1, not 1000.
 					'function (r) { return `<span data-content="${toFin(r["planned_total_usd"], 1)}">${toFinShortK(r["planned_total_usd"], 1)}</span>` }',
@@ -162,6 +173,16 @@ class OrgsDatasets
 		'requests' => [						#budgetrequestsregister
 			'fullname' => 'Register of Community Board Budget Requests API',
 			'table' => 'budgetrequestsregister',
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['Publication', 'text'], ['Borough', 'text'], ['Community Board', 'text'], ['Priority', 'num'],
+					['Tracking  Code', 'text'], ['Request', 'text'], ['wegov-cd-id', 'num'], ['wegov-nta-code', 'text']],
+				'search' => ['Request', 'Explanation', 'Tracking  Code', 'Community Board', 'Response'],
+				'order' => [0, 'desc'],
+				'latest' => [],
+				'format' => [0 => 'toDashDate'],
+			],
 			'hdrs' => ['Publication Date', 'Borough', 'C Board', 'Priority', 'Tracking Code', 'Request', 'Council District', 'NTA'],
 			'visible' => [true, true, true, true, true, true, false, false],
 			'flds' => [
@@ -194,7 +215,7 @@ class OrgsDatasets
 			'hdrs' => ['Job ID', 'Title', 'Job Category', 'Salary From', 'Salary To', 'Last Updated'],
 			'flds' => [
 				#'function (r) { return `<a href="https://a127-jobs.nyc.gov/index_new.html?keyword=${r["Job ID"]}" rel="nofollow">${r["Job ID"]}</a>` }',
-				'function (r) { return `<a href="https://cityjobs.nyc.gov/jobs?q={${r["Job ID"]}}" rel="nofollow" target="_blank">${r["Job ID"]}</a>` }',
+				'function (r) { return `<a href="https://cityjobs.nyc.gov/jobs?q={${escHtml(r["Job ID"])}}" rel="nofollow" target="_blank">${escHtml(r["Job ID"])}</a>` }',
 				'"Business Title"',
 				'"Job Category"',
 				'function (r) { return toFin(r["Salary Range From"]) }',
@@ -229,7 +250,7 @@ class OrgsDatasets
 			'hdrs' => ['Job ID', 'Title', 'Job Category', 'Salary From', 'Salary To', 'Last Updated'],
 			'flds' => [
 				#'function (r) { return `${r["Job ID"]}` }',
-				'function (r) { return `<a href="https://cityjobs.nyc.gov/jobs?q=${r["Job ID"]}" rel="nofollow" target="_blank">${r["Job ID"]}</a>` }',
+				'function (r) { return `<a href="https://cityjobs.nyc.gov/jobs?q=${escHtml(r["Job ID"])}" rel="nofollow" target="_blank">${escHtml(r["Job ID"])}</a>` }',
 				'"Business Title"',
 				'"Job Category"',
 				'function (r) { return toFin(r["Salary Range From"]) }',
@@ -315,7 +336,7 @@ class OrgsDatasets
 							else if (a != b)
 								status = "Bad"
 						}
-						return status ? `<span class="${status.toLowerCase()}">${a}</span>` : status
+						return status ? `<span class="${status.toLowerCase()}">${escHtml(a)}</span>` : status
 					}',
 				'"Desired Direction"',
 				'function (r) { 
@@ -362,7 +383,7 @@ class OrgsDatasets
 			'hdrs' => ['Name', 'Type', 'Category', 'Open Data Plan', 'Last Updated', 'Visits', 'Row Count', 'Column Count', 'URL', 'Last Updated Timestamp'],
 			'visible' => [true, true, true, true, true, true, false, false, false, false],
 			'flds' => [
-				'function (r) { return `<a href="${r["url"]}" target="_blank" rel="nofollow">${r["Name"]}</a>` }',
+				'function (r) { return `<a href="${httpHref(r["url"])}" target="_blank" rel="nofollow">${escHtml(r["Name"])}</a>` }',
 				'"Type"', '"Category"', '"Legislative Compliance: Dataset from the Open Data Plan?"', '"Last Data Updated Date (UTC)"', '"Visits"', '"Row Count"', '"Column Count"', '"url"',
 				'function (r) { return Date.parse(r["Last Data Updated Date (UTC)"]) }',
 			],
@@ -396,12 +417,23 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		],
 		'city-council-discretionary' => [									#nyccouncildiscretionaryfunding
 			'fullname' => 'New York City Council Discretionary Funding',
-			'table' => 'nyccouncildiscretionaryfunding',
+			// FY2009-FY2027 from the Council's disclosure (2026-10-19); see DistDatasets.
+			'table' => 'council_discretionary_public',
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['Fiscal Year', 'text'], ['Source', 'text'], ['Council Member', 'text'],
+					['Legal Name of Organization', 'text'], ['Status', 'text'], ['Amount ($)', 'num'], ['Borough', 'text'],
+					['Council District', 'num'], ['NTA', 'text']],
+				'search' => ['Legal Name of Organization', 'Council Member', 'Program Name', 'Purpose of Funds', 'Source'],
+				'order' => [0, 'desc'],
+				'latest' => [],
+			],
 			'hdrs' => ['Fiscal Year', 'Source', 'Council Member', 'Legal Name of Organization', 'Status', 'Amount ($)', 'Borough', 'Council District', 'NTA'],
 			'visible' => [true, true, true, true, true, true, true, true, false],
 			'flds' => [
 				'"Fiscal Year"', '"Source"', '"Council Member"',
-				'function (r) { return `<a href="https://projects.propublica.org/nonprofits/organizations/${r["EIN"]}" target="_blank" rel="nofollow">${r["Legal Name of Organization"]}</a>` }',
+				'function (r) { return `<a href="https://projects.propublica.org/nonprofits/organizations/${escHtml(r["EIN"])}" target="_blank" rel="nofollow">${escHtml(r["Legal Name of Organization"])}</a>` }',
 				'"Status"', '"Amount ($)"', '"Borough"', '"Council District"', '"NTA"'
 			],
 			'filters' => [0 => null, 1 => null, 2 => null, 6 => null, 7 => null],
@@ -441,7 +473,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'hdrs' => ['Name', 'Original Plan Date', 'Latest Plan Date', 'Release Status', 'Release Date', 'Latest Open Data Plan', 'URL', 'Frequency'],
 			'visible' => [true, true, true, true, true, true, false, false],
 			'flds' => [
-				'function (r) { return `<a href="${r["URL"]}" target="_blank" rel="nofollow">${r["Dataset Name"]}</a>` }',
+				'function (r) { return `<a href="${httpHref(r["URL"])}" target="_blank" rel="nofollow">${escHtml(r["Dataset Name"])}</a>` }',
 				'function (r) { return usToDashDate(r["Original Plan Date"]) }',
 				'function (r) { return usToDashDate(r["Latest Plan Date"]) }',
 				'"Release Status"',
@@ -520,6 +552,15 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		'publications' => [						#govpublist
 			'fullname' => 'Government Publications Listing',
 			'table' => 'govpublist',
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['Title', 'text'], ['Sub-Title', 'text'], ['Subject', 'text'], ['Description', 'text'],
+					['Date Published', 'mdy'], ['Report Type', 'text'], ['Associated Year - Calendar', 'text'], ['Last Modified', 'mdy']],
+				'search' => ['Title', 'Sub-Title', 'Subject', 'Description'],
+				'order' => [4, 'desc'],
+				'latest' => [],
+			],
 			'hdrs' => ['Title', 'Sub-Title', 'Subject', 'Description', 'Date Published', 'Report Type', 'Associated Year - Calendar', 'Last Modified'],
 			'visible' => [true, true, true, true, true, true, true, true],
 			'flds' => ['"Title"', '"Sub-Title"', '"Subject"', '"Description"', '"Date Published"', '"Report Type"', '"Associated Year - Calendar"', '"Last Modified"'],
@@ -543,7 +584,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'hdrs' => ['Name', 'Description', 'Frequency', 'Local Law', 'Charter Code', 'Last Published Date'],
 			'visible' => [true, true, true, true, true, true, true, true],
 			'flds' => [
-				'function (r) { return `<a href="${r["See All Reports"]}" target="_blank" rel="nofollow">${r["Name"]}</a>` }',
+				'function (r) { return `<a href="${httpHref(r["See All Reports"])}" target="_blank" rel="nofollow">${escHtml(r["Name"])}</a>` }',
 				'"Description"', '"Frequency"', '"Local Law"', '"Charter Code"', '"Last Published Date"'
 			],
 			'filters' => [],
@@ -577,7 +618,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 				//'function (r) { return toDashDate(r["PUBLICATION DATE"]); }',
 				'function (r) { return toUsDateNowrap(r["PUBLICATION DATE"]); }',
 				'"AGENCY CODE"', '"AGENCY NAME"', '"UA CODE"', '"UA NAME"',
-				'function (r) { return `<a href="/t/${r["TITLE CODE"]}-${slug(r["TITLE CODE NAME"])}">${r["TITLE CODE NAME"]}</a>` }',
+				'function (r) { return `<a href="/t/${escHtml(r["TITLE CODE"])}-${slug(r["TITLE CODE NAME"])}">${escHtml(r["TITLE CODE NAME"])}</a>` }',
 				'"POSITIONS"',
 				'function (r) { return toFin(r["MINMUM SALARY"]) }',
 				'function (r) { return toFin(r["MEAN SALARY"]) }',
@@ -596,34 +637,57 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		'demographics' => [						#ll18payanddemo
 			'fullname' => 'Local Law 18 Pay and Demographics Report - Agency Report Table',
 			'table' => 'll18payanddemo',
-			'hdrs' => ['Agency Name', 'EEO-4 Job Category', 'Pay Band', 'Employee Status', 'Race', 'Ethnicity', 'Gender', 'Number of Employees'],
+			// The table holds one snapshot PER YEAR (2018 onward). The year column and
+			// its filter must stay visible, and the tab opens on the newest year:
+			// rows from different years interleaved read as one workforce, and a sum
+			// over them overstates every group — test_demographics_tab.py.
+			'hdrs' => ['Year', 'Agency Name', 'EEO-4 Job Category', 'Pay Band', 'Employee Status', 'Race', 'Ethnicity', 'Gender', 'Number of Employees'],
 			'flds' => [
-				'"Agency Name"', '"Equal Employment Opportunity (EEO)-4 Job Category"',
-				'function (r) { 
-							var bb = r["Pay Band"].split("-")
-							return bb ? toFin(bb[0]) + "-" + toFin(bb[1]) : "";
+				'"Data Year"', '"Agency Name"', '"Equal Employment Opportunity (EEO)-4 Job Category"',
+				// A band is "100000-104999" (salaried, $5,000 wide) or "30.0-30.49"
+				// ($0.50 wide). toFin() rounds to whole dollars, so until 2026-10-19
+				// every narrow band read "$30-$30": keep cents when a bound has
+				// them — test_demographics_pay_band_keeps_cents.
+				'function (r) {
+							var pb = r["Pay Band"] || "", bb = pb.split("-")
+							if (bb.length != 2) return escHtml(pb)
+							var d = (bb[0] + bb[1]).indexOf(".") >= 0 ? 2 : 0
+							var f = function (b) {
+								var v = parseFloat(b)
+								return isNaN(v) ? escHtml(b) : "$" + v.toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d})
+							}
+							return f(bb[0]) + "-" + f(bb[1])
 						}',
 				'"Employee Status"', '"Race"', '"Ethnicity"', '"Gender"', '"Number of Employees"'
 			],
-			'visible' => [false, true, true, true, true, true, true, true],
-			'filters' => [1 => null, 4 => null, 6 => null],
+			'visible' => [true, false, true, true, true, true, true, true, true],
+			'filters' => [0 => null, 2 => null, 5 => null, 7 => null],
 			'details' => [],
-			'description' => 'The Agency Report Table aggregates pay and employment characteristics in accordance with the requirements of Local Law 18 of 2019. The Table covers over 180,000 City employees and is a point-in-time snapshot of employees who were either active or on temporary leave (parental leave, military leave, illness, etc.) as of December 31st, 2018. To protect the privacy of employees, the sign “<5” is used instead of the actual number for groups of less than five (5) employees, in accordance with the Citywide Privacy Protection Policies and Protocols.<br/>The Pay and Demographics Report and the list of agencies included is available on the <a href="https://moda-nyc.github.io/Project-Library/projects/pay-and-demographics/" target="_blank" rel="nofollow">MODA Open Source Analytics Library</a>.',
-			'script' => '',
+			'description' => 'The Agency Report Table aggregates pay and employment characteristics in accordance with the requirements of Local Law 18 of 2019. The City publishes one point-in-time snapshot a year, of employees who were either active or on temporary leave (parental leave, military leave, illness, etc.) as of December 31st of that year, beginning with 2018; it covers over 180,000 City employees at the agencies the law names. This tab opens on the newest year: pick another year from the Year filter, and compare years side by side rather than adding them together. To protect the privacy of employees, the sign “<5” is used instead of the actual number for groups of less than five (5) employees, in accordance with the Citywide Privacy Protection Policies and Protocols.<br/>The Pay and Demographics Report and the list of agencies included is available on the <a href="https://moda-nyc.github.io/Project-Library/projects/pay-and-demographics/" target="_blank" rel="nofollow">MODA Open Source Analytics Library</a>.',
+			'script' => "$('#filter-0').val($('#filter-0 option:last-child').val()).change();",
 		],
 		'civil-list' => [						#civillist
 			'fullname' => 'Civil List',
 			'table' => 'civillist',
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['CALENDAR YEAR', 'text'], ['AGENCY CODE', 'text'], ['EMPLOYEE NAME', 'text'], ['AGENCY NAME', 'text'],
+					['wegov-service-title-id', 'text'], ['PAY CLASS', 'text'], ['SALARY RATE', 'num']],
+				'search' => ['EMPLOYEE NAME', 'wegov-service-title-desc', 'TITLE CODE'],
+				'order' => [0, 'desc'],
+				'latest' => [0],
+			],
 			'hdrs' => ['Calendar Year', 'Agency Code', 'Employee Name', 'Agency Name', 'Title Code', 'Pay Class', 'Salary Rate'],
 			'flds' => [
 				'"CALENDAR YEAR"', '"AGENCY CODE"', '"EMPLOYEE NAME"', '"AGENCY NAME"',
-				'function (r) { return r["wegov-service-title-id"] ? (`<a href="/t/${r["wegov-service-title-id"]}-${slug(r["wegov-service-title-desc"])}">${r["wegov-service-title-id"]}</a>`) : "" }',
+				'function (r) { return r["wegov-service-title-id"] ? (`<a href="/t/${escHtml(r["wegov-service-title-id"])}-${slug(r["wegov-service-title-desc"])}">${escHtml(r["wegov-service-title-id"])}</a>`) : "" }',
 				'"PAY CLASS"', '"SALARY RATE"'
 			],
 			'visible' => [true, false, true, false, true, true, true],
 			'filters' => [0 => null, 4 => null, 5 => null],
 			'details' => [],
-			'description' => 'The Civil List reports the agency code (DPT), first initial and last name (NAME), agency name (ADDRESS), title code (TTL #), pay class (PC), and salary (SAL-RATE) of individuals who were employed by the City of New York at any given time during the indicated year.',
+			'description' => 'The Civil List reports the agency code (DPT), first initial and last name (NAME), agency name (ADDRESS), title code (TTL #), pay class (PC), and salary (SAL-RATE) of individuals who were employed by the City of New York at any given time during the indicated year. What each pay class code means is in the <a href="/glossary#pay-class">glossary</a>.',
 			'script' => 'datatable.order([0, "desc"]).draw();',
 
 		],
@@ -634,11 +698,12 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/notices/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'hdrs' => ['Start Date', 'Request ID', 'Type Of Notice Description', 'Category Description', 'Short Title', 'Section Name',],
 			'visible' => [true, true, true, true, true, true],
 			'flds' => [
 				'function (r) { return usToDashDate(r["StartDate"]); }',
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'"TypeOfNoticeDescription"', '"CategoryDescription"', '"ShortTitle"', '"SectionName"'
 			],
 			'filters' => [2 => null, 3 => null, 5 => null],
@@ -668,25 +733,26 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 				'Vendor Address' => 'VendorAddress',
 				'Document Links' => 'DocumentLinks',
 			],
-			'description' => 'New York City’s <a href="https://en.wikipedia.org/wiki/Government_gazette" target="_blank" rel="nofollow">official journal</a> is called “The City Record.” It’s published in print, and online as a <a href="https://www1.nyc.gov/site/dcas/about/city-record.page" target="_blank" rel="nofollow">PDF</a>, as a <a href="https://a856-cityrecord.nyc.gov/" target="_blank" rel="nofollow">website</a> and as <a href="https://data.cityofnewyork.us/City-Government/City-Record-Online/dg92-zbpx/data" target="_blank" rel="nofollow">open data</a>. We’ve used the open data version, which is updated daily, to integrate The City Record’s contents into the WeGov data system. We also created RSS news and ICS event feeds from the data, and created new ways to search and browse this information. Please <a href="https://wegov.nyc/contact/" target="_blank" rel="nofollow">let us know</a> if you have ideas for how we can improve this resource.',
+			'description' => 'New York City’s <a href="https://en.wikipedia.org/wiki/Government_gazette" target="_blank" rel="nofollow">official journal</a> is called “The City Record.” It’s published in print, and online as a <a href="https://www1.nyc.gov/site/dcas/about/city-record.page" target="_blank" rel="nofollow">PDF</a>, as a <a href="https://a856-cityrecord.nyc.gov/" target="_blank" rel="nofollow">website</a> and as <a href="https://data.cityofnewyork.us/City-Government/City-Record-Online/dg92-zbpx/data" target="_blank" rel="nofollow">open data</a>. We’ve used the open data version, which is updated daily, to integrate The City Record’s contents into the WeGov data system. We also created RSS news and ICS event feeds from the data, and created new ways to search and browse this information. Please <a href="' . SiteLinks::CONTACT_URL . '" target="_blank" rel="nofollow">let us know</a> if you have ideas for how we can improve this resource.',
 			'script' => 'datatable.order([1, "desc"]).draw();',
 		],
 		'change-of-personnel' => [					#notices/changeofpersonnel
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/changeofpersonnel/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Change of Personnel',
 			'hdrs' => ['Effective Date', 'Provisional Status', 'Title Code', 'Reason For Change', 'Salary', 'Employee Name'],
 			'flds' => [
 				'function (r) { return usToDashDate(r["AdditionalDescription1"].split(";")[0].replace("Effective Date: ", "")); }',
-				'function (r) { return r["AdditionalDescription1"].split(";")[1].replace("Provisional Status: ", ""); }',
+				'function (r) { return escHtml(r["AdditionalDescription1"].split(";")[1].replace("Provisional Status: ", "")); }',
 				'function (r) { 
 						var code = r["AdditionalDescription1"].split(";")[2].replace("Title Code: ", "").trim();
-						return `<a href="/t/${code}-${code}">${code}</a>`;
+						return `<a href="/t/${escHtml(code)}-${escHtml(code)}">${escHtml(code)}</a>`;
 					}',
-				'function (r) { return r["AdditionalDescription1"].split(";")[3].replace("Reason For Change: ", ""); }',
+				'function (r) { return escHtml(r["AdditionalDescription1"].split(";")[3].replace("Reason For Change: ", "")); }',
 				'function (r) { return toFin(r["AdditionalDescription1"].split(";")[4].replace("Salary: ", "")); }',
-				'function (r) { return r["AdditionalDescription1"].split(";")[5].replace("Employee Name: ", ""); }',
+				'function (r) { return escHtml(r["AdditionalDescription1"].split(";")[5].replace("Employee Name: ", "")); }',
 			],
 			'visible' => [true, true, true, true, true, true],
 			'filters' => [3 => null],
@@ -698,10 +764,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/publichearings/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Public Hearings and Meetings',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'"wegov-org-name"', '"TypeOfNoticeDescription"', '"ShortTitle"',
 				'function (r) { return usToDashDate(r["EventDate"]) }',
 				'function (r) { 
@@ -714,7 +781,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -732,10 +799,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/contractawards/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Contract Award Hearings',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'"wegov-org-name"', '"TypeOfNoticeDescription"', '"ShortTitle"',
 				'function (r) { return usToDashDate(r["EventDate"]) }',
 				'function (r) { 
@@ -748,7 +816,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -771,10 +839,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/specialmaterials/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Special Materials',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Location'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'function (r) { return usToDashDate(r["StartDate"]) }',
 				'"wegov-org-name"', '"TypeOfNoticeDescription"', '"ShortTitle"',
 				'function (r) { 
@@ -787,7 +856,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true],
@@ -803,10 +872,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/agencyrules/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Agency Rules',
 			'hdrs' => ['Request ID', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'"wegov-org-name"', '"TypeOfNoticeDescription"', '"ShortTitle"',
 				'function (r) { return usToDashDate(r["EventDate"]) }',
 				'function (r) { 
@@ -819,7 +889,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -837,10 +907,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/propertydisposition/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Property Disposition',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Type Of Notice Description', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'function (r) { return usToDashDate(r["StartDate"]) }',
 				'"wegov-org-name"', '"TypeOfNoticeDescription"', '"ShortTitle"',
 				'function (r) { return usToDashDate(r["EventDate"]) }',
@@ -854,7 +925,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true, true],
@@ -872,10 +943,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/courtnotices/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Court Notices',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Short Title', 'Date', 'Location'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'function (r) { return usToDashDate(r["StartDate"]) }',
 				'"wegov-org-name"', '"ShortTitle"',
 				'function (r) { return usToDashDate(r["EventDate"]) }',
@@ -889,7 +961,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 							  rr.splice(i, 1);
 							}
 						  }
-						return rr.join(", ")
+						return escHtml(rr.join(", "))
 					}',
 			],
 			'visible' => [true, true, true, true, true, true, true, true, true, true],
@@ -908,10 +980,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'fullname' => 'City Record Online (CROL)',
 			'table' => 'crol',
 			'fapireq' => '/get/orgs/procurement/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'sectionTitle' => 'Procurement',
 			'hdrs' => ['Request ID', 'Start Date', 'Agency Name', 'Type Of Notice Description', 'Category Description', 'Short Title', 'Selection Method Description'],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'function (r) { return usToDashDate(r["StartDate"]) }',
 				'"wegov-org-name"', '"TypeOfNoticeDescription"', '"CategoryDescription"', '"ShortTitle"', '"SelectionMethodDescription"'
 			],
@@ -969,15 +1042,16 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		'events' => [
 			'fullname' => 'City Record Online (CROL)',
 			'fapireq' => '/get/orgs/events/%s',
+			'paged' => true,		// one page + total: Organizations::orgSection, test_org_notice_tabs_are_paged.py
 			'table' => 'crol',
 			'hdrs' => ['Request ID', 'Event Date', 'Section Name', 'Type Of Notice Description', 'Agency Name', 'Short Title',],
 			'sectionTitle' => 'Events',
 			'visible' => [true, true, true, true, true, true, true],
 			'flds' => [
-				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${r["RequestID"]}" target="_blank" rel="nofollow">${r["RequestID"]}</a>` }',
+				'function (r) { return `<a href="https://a856-cityrecord.nyc.gov/RequestDetail/${escHtml(r["RequestID"])}" target="_blank" rel="nofollow">${escHtml(r["RequestID"])}</a>` }',
 				'function (r) { return usToDashDate(r["EventDate"]); }',
 				'"SectionName"', '"TypeOfNoticeDescription"',
-				'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/events">${r["wegov-org-name"]}</a>` }',
+				'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/events">${escHtml(r["wegov-org-name"])}</a>` }',
 				'"ShortTitle"',
 			],
 			'filters' => [2 => null, 3 => null],
@@ -997,13 +1071,22 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		'candidates' => [
 			'fullname' => 'Civil Service List (Active)',
 			'table' => 'civillistactive',
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['Exam No', 'num'], ['List No', 'num'], ['First Name', 'text'], ['MI', 'text'], ['Last Name', 'text'],
+					['Adj. FA', 'num'], ['List Agency Desc', 'text'], ['Published Date', 'mdy']],
+				'search' => ['First Name', 'Last Name', 'Exam No', 'List Title Desc'],
+				'order' => [4, 'desc'],
+				'latest' => [],
+			],
 			'hdrs' => ['Exam No', 'List No', 'First Name', 'MI', 'Last Name', 'Score', 'Agency', 'Published Date'],
 			'flds' => [
 				//'"Exam No"', 
-				'function (r) { return r["Published Date"] ? `<a href="https://www1.nyc.gov/assets/dcas/downloads/pdf/noes/${r["Published Date"].substring(6)}${r["Exam No"]}000.pdf" target="_blank">${r["Exam No"]}</a>` : r["Exam No"]}',
+				'function (r) { return r["Published Date"] ? `<a href="https://www1.nyc.gov/assets/dcas/downloads/pdf/noes/${escHtml(r["Published Date"].substring(6))}${escHtml(r["Exam No"])}000.pdf" target="_blank">${escHtml(r["Exam No"])}</a>` : escHtml(r["Exam No"])}',
 				'"List No"', '"First Name"', '"MI"', '"Last Name"',
 				//'"Adj. FA"', 
-				'function (r) { return r["Adj. FA"] }',
+				'function (r) { return escHtml(r["Adj. FA"]) }',
 				'"List Agency Desc"', '"Published Date"'
 			],
 			'visible' => [true, true, true, true, true, true, true, true],
@@ -1032,11 +1115,11 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 			'hdrs' => ['Data Set Title', 'Data Set Description', 'URL on Agency Website', 'Update Frequency', 'Automatically Updated?', 'Already on Open Data?',],
 			'flds' => [
 				'"Data Set Title"',
-				'function (r) { return `<div style="min-width:250px;">${r["Data Set Description"]}</div>` }',
+				'function (r) { return `<div style="min-width:250px;">${escHtml(r["Data Set Description"])}</div>` }',
 				'function (r) {
 					var rr = []
 					for (const u of r["URL on Agency Website"].split(" ")) {
-						rr.push(`<a class="cut-text" style="display:block; max-width:220px;" href="${u}">${u}</a>`)
+						rr.push(`<a class="cut-text" style="display:block; max-width:220px;" href="${httpHref(u)}">${escHtml(u)}</a>`)
 					}
 					return rr.join(" ")
 				}',
@@ -1061,6 +1144,15 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		'payroll' => [
 			'fullname' => 'Citywide Payroll Data (Fiscal Year)',
 			'table' => 'payrolldata',
+			// SERVER-PAGED (#1142): some org has more than 10,000 rows here, so Postgres sorts, searches and
+			// filters every row (modules/orgsectionrows). One entry per fld: [column, sort as] or null.
+			'server' => [
+				'cols' => [['Fiscal Year', 'text'], ['Last Name', 'text'], ['Title Description', 'text'], ['Agency Start Date', 'mdy'],
+					['Leave Status as of June 30', 'text'], ['Regular Gross Paid', 'num'], ['Total OT Paid', 'num'], ['Total Other Pay', 'num']],
+				'search' => ['Last Name', 'First Name', 'Title Description'],
+				'order' => [5, 'desc'],
+				'latest' => [0],
+			],
 			'hdrs' => ['Fiscal Year', 'Name', 'Title Description', 'Agency Start Date', 'Status', 'Regular Gross Paid', 'Total OT Paid', 'Total Other Pay'],
 			'flds' => [
 				'"Fiscal Year"',
@@ -1068,7 +1160,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 					n = r["First Name"].trim() +
 						(r["Mid Init"].trim() ? " " + r["Mid Init"].trim() : "") +
 						(r["Last Name"].trim() ? " " + r["Last Name"].trim() : "")
-					return n;
+					return escHtml(n);
 				}',
 				'"Title Description"', '"Agency Start Date"', '"Leave Status as of June 30"',
 				'function (r) { return toFin(r["Regular Gross Paid"]) }',	 	// '"Regular Gross Paid"', 
@@ -1124,6 +1216,10 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		'contract-awards' => 'Contract Awards',
 		'court-notices' => 'Court Notices',
 		'demographics' => 'Demographics',
+		// No dataset config: Organizations::orgWorkforce renders it (2026-10-19).
+		'workforce' => 'Workforce',
+		// No dataset config: Organizations::orgBudget renders it (2026-10-27).
+		'budget' => 'Budget',
 		'events' => 'Event Notices',
 		'expense-actuals' => 'Expense Actuals',
 		'expense-budget' => 'Expense Budget',
@@ -1189,6 +1285,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		],
 		'People' =>
 		[
+			'workforce',
 			'public-contacts',
 			'civil-list',
 			'candidates',
@@ -1201,6 +1298,8 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		],
 		'Finances' =>
 		[
+			// The budget explorer (Organizations::orgBudget), then the raw OMB tables beneath it.
+			'budget',
 			'expense-plan',
 			'expense-budget',
 			'expense-actuals',
@@ -1228,7 +1327,8 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 	}
 
 	public $socicons = [
-		'main_address' => ['geo-alt-fill', 'https://www.google.com/maps?q='],
+		// `address`, not `main_address`: the api's one choice (modules/orgaddress).
+		'address' => ['geo-alt-fill', 'https://www.google.com/maps?q='],
 		'email' => ['envelope', 'mailto:'],
 		'url' => ['link-45deg', ''],
 		'twitter' => ['twitter', ''],
@@ -1256,6 +1356,16 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 		$dd['fltDelim'] = $fltDel;
 
 		$dd['fltsCols'] = implode(',', array_keys($dd['filters']));
+		if ($dd['server'] ?? null) {
+			// Field indexes → table column indexes, as for the filters above.
+			$dd['server']['order'][0] += $inc;
+			$dd['server']['latest'] = array_map(fn($i) => $i + $inc, $dd['server']['latest']);
+			$fmt = [];
+			foreach ((array)($dd['server']['format'] ?? []) as $i => $f)
+				$fmt[$i + $inc] = $f;
+			$dd['server']['format'] = $fmt;
+			$dd['server']['filterCols'] = array_keys($dd['filters']);
+		}
 		return $dd;
 	}
 	
@@ -1291,7 +1401,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 
 		$globalRoutes = [
 			'projects' => route('capital'),
-			'notices' => route('notices'),
+			'notices' => route('news'),
 			'people' => route('people'),
 			'titles' => route('titles'),
 			'auctions' => route('auctions'),
@@ -1320,7 +1430,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 					$internalLink,
 					$this->dd[$m]['description'] ?? $ii[$s]['Descripton'],
 					$k,
-					$ii[$s]['Last Updated'],
+					\App\Custom\DateText::date($ii[$s]['Last Updated'] ?? null) ?? '',
 					'<span id="stats_' . str_replace('/', '_', $m) . '"></span>',
 				];
 			}
@@ -1349,7 +1459,7 @@ For a list of all datasets that were included on all the NYC Open Data plans (20
 					'<a href="' . route('orgSection', ['id' => $id, 'orgslug' => Str::slug($orgname, '-'), 'section' => $m]) . "\">{$this->list[$m]}</a>",
 					$this->dd[$m]['description'] ?? $ii[$s]['Descripton'],
 					$k,
-					$ii[$s]['Last Updated'],
+					\App\Custom\DateText::date($ii[$s]['Last Updated'] ?? null) ?? '',
 					'<span id="stats_' . str_replace('/', '_', $m) . '"></span>',
 				];
 			}

@@ -53,13 +53,18 @@ def lake(tmp_path, monkeypatch):
 
 def test_rolls_up_only_the_requested_contract(lake):
     d = oce._query_contract_detail("CT100120241425458", "2023-08-15", "2024-09-10")
-    assert d["timeline"]["labels"] == ["2023-08", "2023-09", "2024-09"]
-    assert d["timeline"]["values"] == [100.0, 250.0, 400.0]
+    # The sub-vendor row (2024-09) is the prime's money reported on, not a City
+    # payment, so it is not on the timeline (modules/spendgrain) ...
+    assert d["timeline"]["labels"] == ["2023-08", "2023-09"]
+    assert d["timeline"]["values"] == [100.0, 250.0]
     payees = {v["payee"]: v for v in d["vendors"]}
     assert set(payees) == {"ACME CORP", "SUBCO LLC"}, "another contract leaked in"
     assert payees["ACME CORP"]["spent"] == 350.0
     assert payees["ACME CORP"]["payments"] == 2
+    # ... but it stays in the payee rollup, labelled as reported by the prime.
     assert payees["SUBCO LLC"]["is_sub_vendor"] is True
+    assert payees["SUBCO LLC"]["reported_by_prime"] is True
+    assert payees["ACME CORP"]["reported_by_prime"] is False
     assert payees["SUBCO LLC"]["prime_vendor"] == "ACME CORP"
     # 'N/A' is the source's null marker and must not be shown as a prime vendor.
     assert payees["ACME CORP"]["prime_vendor"] is None

@@ -9,7 +9,7 @@ def jsonsafe(dd):
     def deff(obj):
         s = str(obj)
         if isinstance(obj, Decimal):
-            if re.search('\.', s):
+            if re.search(r'\.', s):
                 return float(obj)
             else:
                 return int(obj)

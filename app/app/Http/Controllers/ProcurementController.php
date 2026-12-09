@@ -9,6 +9,11 @@ use App\Custom\Breadcrumbs;
 
 class ProcurementController extends Controller
 {
+    /** The Vendors page's "where vendors are headquartered" payload. Named, because
+     *  a vendor HQ review decision (VendorHqReview::decide) forgets it so the map
+     *  reflects the decision on the next view rather than in 6 hours. */
+    public const VENDOR_LOCATIONS_CACHE_KEY = 'digital_reform_vendor_locations_v1';
+
     /* ─────────────────────────────────────────────────────────────────────────
        The Digital Services section's table standard: 10 rows a page, sortable.
        Owned HERE rather than left to the API's own defaults, because it is a
@@ -59,6 +64,9 @@ class ProcurementController extends Controller
 
     // Every query parameter that belongs to the queue. A Contracts-page URL
     // carrying one of these is an old queue link and is sent to the queue.
+    /** Seconds /procurement waits for /oce/dashboard/stats (index()). */
+    public const STATS_WAIT = 10;
+
     private const QUEUE_PARAMS = ['expiring_flag', 'expiring_year', 'expiring_agency', 'expiring_method',
         'expiring_min', 'expiring_sort', 'expiring_order', 'expiring_page', 'expiring_category',
         'expiring_license', 'expiring_buildbuy', 'expiring_shownontech', 'expiring_product',
@@ -66,11 +74,19 @@ class ProcurementController extends Controller
 
     public function index(Request $request)
     {
-        // OCE Parquet queries can take 30-90s; nginx fastcgi_read_timeout must be >= this
-        $stats = DatabookAPI::reqOCE('/oce/dashboard/stats', 90);
-        
+        // ⚠ STATS_WAIT seconds, never the 90 this waited until 2026-10-19. The api serves
+        // the dashboard from a cache it pre-warms at startup (0.005 s warm, measured on
+        // prod); only a cold miss is slow, and the api finishes and caches it even when
+        // this page has stopped waiting, so the next visitor gets the figures. Waiting 90 s
+        // held a visitor that long and timed the page out under the CI smoke's 40 s cap
+        // (`000` for /procurement on main, 2026-10-19) — test_procurement_stats_timeout.py.
+        $stats = DatabookAPI::reqOCE('/oce/dashboard/stats', self::STATS_WAIT);
+        // A failed or slow call is NOT a zero: the tiles say the figures are unavailable
+        // rather than "0 contracts".
+        $statsUnavailable = !$stats || !is_array($stats);
+
         // Graceful fallback if API times out or fails
-        if (!$stats || !is_array($stats)) {
+        if ($statsUnavailable) {
             $stats = [
                 'contracts' => 0, 'vendors' => 0, 'solicitations' => 0,
                 'agencies' => 0, 'spending' => 0, 'awarded' => 0,
@@ -96,8 +112,10 @@ class ProcurementController extends Controller
         // pre-warmed on the API side; empty-safe if unavailable.
 
         return view('procurement.index', [
-            'pagetitle' => "Procurement Dashboard - Databook",
+            'pagetitle' => "Procurement",
+            'breadcrumbs' => Breadcrumbs::procurement(),
             'stats' => $stats,
+            'statsUnavailable' => $statsUnavailable,
             'globStats' => $globStats,
             // ⚠⚠ EVERY KEY THE VIEW READS MUST BE NAMED HERE — this controller
             // passes an explicit array, so a payload the API serves and the
@@ -122,7 +140,8 @@ class ProcurementController extends Controller
         $data = $data ?: ['data' => [], 'total' => 0, 'page' => 1, 'pages' => 1, 'categories' => [], 'mwbe_options' => []];
         
         return view('procurement.vendors', [
-            'pagetitle' => "Vendors - Procurement",
+            'pagetitle' => "Vendors · Procurement",
+            'breadcrumbs' => Breadcrumbs::procurementVendors(),
             'data' => $data,
             'q' => $q,
             'sort' => $sort,
@@ -141,10 +160,15 @@ class ProcurementController extends Controller
         }
         
         return view('procurement.vendor_profile', [
-            'pagetitle' => ($data['vendor']['name'] ?? 'Vendor') . " - Procurement",
+            'pagetitle' => ($data['vendor']['name'] ?? 'Vendor') . " · Vendor",
+            // SEO review 2026-12-01: vendor and contract pages had no description (sub/head prints it).
+            'metaDescription' => ($data['vendor']['name'] ?? 'This vendor') . ': its contracts with New York City agencies and what the City has paid on them, from PASSPort and Checkbook NYC.',
             'vendor' => $data['vendor'],
             'contracts' => $data['contracts'] ?? [],
             'spend' => $data['spend'] ?? null,   // Checkbook actuals across this vendor's contracts
+            // "Where this came from": the vendor and contract files, and the lake for payments.
+            'sources' => \App\Custom\SourceFiles::for(array_merge(['vendors', 'contracts'],
+                !empty($data['spend']['available']) ? ['lake:spending'] : [])),
             'sbs' => $data['sbs'] ?? null,       // SBS certified-business profile (null when unmatched)
             'passport' => $data['passport'] ?? null, // PASSPort sub-tables: ownership, MOCS ratings, entity record
             'doingBusiness' => $data['doing_business'] ?? null, // MOCS Doing Business Database (LL34)
@@ -172,7 +196,8 @@ class ProcurementController extends Controller
         $data = $data ?: ['data' => [], 'total' => 0, 'page' => 1, 'pages' => 1];
         
         return view('procurement.agencies', [
-            'pagetitle' => "Agencies - Procurement",
+            'pagetitle' => "Agencies · Procurement",
+            'breadcrumbs' => Breadcrumbs::procurementAgencies(),
             'data' => $data ?? [],
             'q' => $q,
             'sort' => $sort,
@@ -187,7 +212,7 @@ class ProcurementController extends Controller
         $order = $order === 'asc' ? 'asc' : 'desc';
 
         $filters = [
-            'q'                => trim($request->input('q', '')),
+            'q'                => trim($request->textInput('q')),
             'agency'           => $request->input('agency', ''),
             'status'           => $request->input('status', ''),
             'method'           => $request->input('method', ''),
@@ -209,7 +234,8 @@ class ProcurementController extends Controller
         $exportUrl = $apiBase . "/oce/contracts/export?" . http_build_query($active + ['sort' => $sort, 'order' => $order]);
 
         return view('procurement.contracts', [
-            'pagetitle'     => "Contracts - Procurement",
+            'pagetitle'     => "Contracts · Procurement",
+            'breadcrumbs'   => Breadcrumbs::procurementContracts(),
             'data'          => $data,
             'filters'       => $filters,
             'sortKey'       => "{$sort}-{$order}",
@@ -239,7 +265,8 @@ class ProcurementController extends Controller
         $filterOptions = DatabookAPI::reqOCE("/oce/filter-options", 10);
         
         return view('procurement.solicitations', [
-            'pagetitle' => "Solicitations - Procurement",
+            'pagetitle' => "Solicitations · Procurement",
+            'breadcrumbs' => Breadcrumbs::procurementSolicitations(),
             'data' => $data,
             'q' => $q,
             'status' => $status,
@@ -257,8 +284,20 @@ class ProcurementController extends Controller
             abort(404, 'Contract not found');
         }
         
+        // The community review (docs/RENEWAL-REVIEW-RESEARCH-PLAN.md PR 5): accepted reviews
+        // only, totals from 3 people. A failed call shows nothing, never an empty "0 reviews".
+        $community = null;
+        if (!empty($data['contract']['contract_id'])) {
+            $cr = DatabookAPI::reqOCE('/oce/digital-reform/review/' . rawurlencode($data['contract']['contract_id']) . '/community', 5);
+            $community = is_array($cr) && (!empty($cr['summary']) || !empty($cr['published'])) ? $cr : null;
+        }
         return view('procurement.contract_profile', [
-            'pagetitle' => ($data['contract']['contract_id'] ?? 'Contract') . " - Procurement",
+            'pagetitle' => trim(($data['contract']['contract_title'] ?? '') . ' · Contract ' . ($data['contract']['contract_id'] ?? ''), ' ·'),
+            'metaDescription' => 'New York City contract ' . ($data['contract']['contract_id'] ?? '')
+                . (!empty($data['contract']['vendor_name']) ? ' with ' . $data['contract']['vendor_name'] : '')
+                . (!empty($data['contract']['agency']) ? ', ' . $data['contract']['agency'] : '')
+                . ': its value, term and payments, from PASSPort and Checkbook NYC.',
+            'community' => $community,
             'contract' => $data['contract'],
             'vendor' => $data['vendor'] ?? null,
             'solicitation' => $data['solicitation'] ?? null,
@@ -276,8 +315,39 @@ class ProcurementController extends Controller
             // The curated program this contract belongs to, or null. Named
             // here for the same #247 reason as the line above.
             'program' => $data['program'] ?? null,
-            'breadcrumbs' => Breadcrumbs::procurementContract($id, $data['contract']['contract_id'] ?? 'Contract')
+            // "Where this came from": the contracts file, Checkbook's value for a base-less
+            // contract, and the spending lake when the page shows payments.
+            'sources' => \App\Custom\SourceFiles::for(array_merge(['contracts'],
+                ($data['contract']['value_source'] ?? null) === 'checkbook' ? ['checkbook_contract_value'] : [],
+                !empty(($data['spend_timeline'] ?? [])['values'] ?? []) ? ['lake:spending'] : [])),
+            'breadcrumbs' => Breadcrumbs::procurementContract($id, $data['contract']['contract_id'] ?? 'Contract'),
+            // Review priority (owner, 2026-10-19): this contract's rating on the public list, the
+            // context people added and accepted, and reports that discuss it. Named here for the
+            // #247 reason above. Optional: the page renders the same without it.
+            'review' => self::reviewFor($data['contract']['contract_id'] ?? null),
+            // "Share more information about this contract" (owner, 2026-10-21): the form posts
+            // back under the contract as THIS URL names it (ContractShare). Named for #247.
+            'shareRef' => (string) $id,
         ]);
+    }
+
+    /** /oce/review-priority/contract/{id}, or null when unavailable or the contract has no id. */
+    private static function reviewFor(?string $contractId): ?array
+    {
+        if (!$contractId)
+            return null;
+        $r = DatabookAPI::reqOCE('/oce/review-priority/contract/' . rawurlencode($contractId), 10);
+        return (is_array($r) && ($r['available'] ?? false)) ? $r : null;
+    }
+
+    /** A solicitation's own name: PASSPort's `procurement_name` without its leading "EPIN-". */
+    private static function solicitationName(array $s): ?string
+    {
+        $n = trim((string) ($s['procurement_name'] ?? $s['title'] ?? ''));
+        $epin = (string) ($s['epin'] ?? '');
+        if ($epin !== '' && str_starts_with($n, $epin))
+            $n = ltrim(substr($n, strlen($epin)), " -–:");
+        return $n !== '' ? $n : null;
     }
 
     public function solicitationProfile($epin)
@@ -289,7 +359,12 @@ class ProcurementController extends Controller
         }
         
         return view('procurement.solicitation_profile', [
-            'pagetitle' => ($data['solicitation']['epin'] ?? 'Solicitation') . " - Procurement",
+            // The api names it `procurement_name`, "EPIN-Name" (SEO review 2026-12-03: the tab read only the EPIN).
+            'pagetitle' => \App\Custom\TabTitle::parts(self::solicitationName($data['solicitation']), 'Solicitation ' . ($data['solicitation']['epin'] ?? '')),
+            'metaDescription' => (($solName = self::solicitationName($data['solicitation'])) !== null ? $solName . ': a' : 'A')   // no name: a capital, not ": a …"
+                . ' New York City solicitation (' . ($data['solicitation']['epin'] ?? '') . ')'
+                . (!empty($data['solicitation']['agency']) ? ' from ' . \Illuminate\Support\Str::title(strtolower($data['solicitation']['agency'])) : '')
+                . (!empty($data['solicitation']['procurement_method']) ? ', ' . strtolower($data['solicitation']['procurement_method']) : '') . ', from PASSPort.',
             'solicitation' => $data['solicitation'],
             'contracts' => $data['contracts'] ?? [],
             'relatedNotices' => $data['related_notices'] ?? [],
@@ -312,16 +387,35 @@ class ProcurementController extends Controller
 
     public function digitalReform(Request $request)
     {
+        return view('procurement.digital-reform',
+            ['pagetitle' => "Digital Services", 'metaDescription' => 'What New York City spends on technology: its digital service contracts, software, data purchases, master agreements and the vendors behind them.', ] + $this->_overviewViewData($request));
+    }
+
+    /**
+     * The story (owner, 2026-10-12): the storyboard that used to open Home, on a page of
+     * its own. The SAME view data as Home, from the same helper, so a figure the story
+     * states can never disagree with the band it introduces.
+     */
+    public function digitalReformStory(Request $request)
+    {
+        return view('procurement.digital-reform-story',
+            ['pagetitle' => "The story · Digital Services", 'metaDescription' => 'How New York City buys technology, told from its own contract records: where the money goes, who supplies it, and what comes up for renewal.', ] + $this->_overviewViewData($request));
+    }
+
+    /** Home's and the story's view data: the Overview's payload, its bands and the story's figures. */
+    private function _overviewViewData(Request $request): array
+    {
         // ⚠ These are the SAME dollar figures highlighted (is-accent) on the
         // Master Agreements and Products pages — not part of
         // digitalReformViewData()'s shared payload, since each of those pages
         // calls its own endpoint. Pulled here, cached like the shared payload,
         // so the card can never show a number that disagrees with the page it
         // links to (docs/DIGITAL-REFORM-REORG-PLAN.md).
-        $maCeiling = \Illuminate\Support\Facades\Cache::remember('digital_reform_ma_ceiling', 86400, function () {
+        $maCeiling = self::_rememberValid('digital_reform_ma_ceiling', 86400, function () {
             $ma = DatabookAPI::reqOCE('/oce/digital-reform/masters', 15);
-            return is_array($ma) ? (float) ($ma['total_ceiling'] ?? 0) : null;
-        });
+            // ⚠ `{"available": false}` is an array too: it would have cached a $0 ceiling.
+            return self::_served($ma) && isset($ma['total_ceiling']) ? (float) $ma['total_ceiling'] : null;
+        }, function ($v) { return $v !== null; });
         // ⚠⚠ THE SINGLE-FIGURE LENS CARD AND THE LICENCE-TOTAL SCALAR WERE
         // REMOVED WITH THE CARDS THEY FED (2026-09-16). `$dataLens` and
         // `$licTotalValue` each held one number for one numbered lens card; the
@@ -344,9 +438,14 @@ class ProcurementController extends Controller
         // stores a FLOAT, and reusing it for an array would let a warm cache hand
         // this code a number where it expects a map. A stale entry must not be
         // readable as the new shape.
-        $licStory = \Illuminate\Support\Facades\Cache::remember('digital_reform_licenses_story_v1', 86400, function () {
+        // v2: adds the reviewed open-source match total and the catalogue size (beat 09).
+        // v3: adds beat 09's QGIS row (govoss.cat adopter count, licence, confidence),
+        // which the beat typed as "69 ... the highest count" when it was 55 and fifth.
+        // v4: the QGIS row, the FY-paid top-10 share AND `committed_contracts`, the
+        // count of the set `committed` covers (three audit fixes of 2026-10-20, one shape).
+        $licStory = self::_rememberValid('digital_reform_licenses_story_v5', 86400, function () {
             $lic = DatabookAPI::reqOCE('/oce/licenses', 15);
-            if (!is_array($lic)) { return null; }
+            if (!self::_served($lic) || !isset($lic['summary'], $lic['families'])) { return null; }
             $sum  = $lic['summary'] ?? [];
             $fams = $lic['families'] ?? [];
             $total = (float) ($sum['total_value'] ?? 0);
@@ -356,11 +455,16 @@ class ProcurementController extends Controller
             // of what we were sent" share is a different claim wearing the same
             // words — so it returns null and the page says nothing rather than
             // something plausible.
+            // ⭐ On what Products ranks by (App\Custom\FamilyRank): FY paid once loaded,
+            // the api's own `concentration_paid` (the Products strip's figure), else
+            // committed. By committed this read 50% while Products said 66.9% (2026-10-20).
             $share = null;
-            if ($total > 0 && $families > 0 && count($fams) === $families) {
-                $vals = array_map(function ($f) { return (float) ($f['value'] ?? 0); }, $fams);
-                rsort($vals);
-                $share = 100.0 * array_sum(array_slice($vals, 0, 10)) / $total;
+            $sharePaid = \App\Custom\FamilyRank::paidRanked($lic) && isset($lic['concentration_paid']['top10']);
+            if ($sharePaid) {
+                $share = (float) $lic['concentration_paid']['top10'];
+            } elseif ($total > 0 && $families > 0 && count($fams) === $families) {
+                $top = array_slice(\App\Custom\FamilyRank::rank($fams, false), 0, 10);
+                $share = 100.0 * array_sum(array_column($top, 'value')) / $total;
             }
             // ⚠ The storyboard names Esri ArcGIS as its worked consolidation
             // example, and its figures were typed: "24 contracts" against a
@@ -373,18 +477,49 @@ class ProcurementController extends Controller
             foreach ($fams as $f) {
                 if (($f['key'] ?? '') === 'Esri ArcGIS') { $arc = $f; break; }
             }
+            // Beat 09's substitute, by the same KEY rule: the reviewed ArcGIS → QGIS row.
+            // Its adopter count is govoss.cat's live figure, never a typed one.
+            $qgis = null;
+            foreach (($lic['oss']['curated'] ?? []) as $c) {
+                if (($c['family'] ?? '') === 'Esri ArcGIS' && ($c['candidate'] ?? '') === 'QGIS') { $qgis = $c; break; }
+            }
+            // ⚠⚠ `committed` is COMMITTED money: 0 on a master agreement. The count
+            // printed beside it must be the same set, ordinary contracts only — the
+            // Story read "$1.4B across 2,155 contracts" with 346 masters in the 2,155
+            // and none of their money in the $1.4B (audit H7, 2026-10-20). A payload
+            // without the masters count yields no count, never the blended one.
+            $nMasters = $sum['money']['masters'] ?? null;
+            if ($nMasters === null) { return null; }
             return [
                 'contracts'   => (int) ($sum['contracts'] ?? 0),
+                'committed_contracts' => (int) ($sum['contracts'] ?? 0) - (int) $nMasters,
                 'families'    => $families,
-                'total_value' => $total,
+                'committed'   => $total,   // committed money: 0 on a master (licences' `value`)
                 'top10_share' => $share,
+                'top10_paid'  => $sharePaid,
+                'top10_fy'    => $lic['summary']['money']['last_fy'] ?? null,
+                // v5: how old the FY-paid order money is (App\Custom\MasterFigures).
+                'as_of'       => $lic['as_of'] ?? [],
+                // Beat 09 typed "1,995" and "$19.06M" (an August run over the
+                // UNREVIEWED auto matches). Owner, 2026-10-02: reviewed strong
+                // matches only, served by /oce/licenses `oss.reviewed_strong`.
+                'oss_strong'  => isset($lic['oss']['reviewed_strong']['value'])
+                    ? (float) $lic['oss']['reviewed_strong']['value'] : null,
+                'oss_strong_families' => (int) ($lic['oss']['reviewed_strong']['families'] ?? 0),
+                'catalogue_entries' => isset($lic['catalogue']['entries'])
+                    ? (int) $lic['catalogue']['entries'] : null,
                 'arcgis'      => $arc ? [
                     'value'     => (float) ($arc['value'] ?? 0),
                     'contracts' => (int) ($arc['contracts'] ?? 0),
                     'agencies'  => (int) ($arc['agencies'] ?? 0),
                 ] : null,
+                'qgis'        => $qgis ? [
+                    'adopters'   => isset($qgis['gov_adopters']) ? (int) $qgis['gov_adopters'] : null,
+                    'licence'    => (string) ($qgis['licence'] ?? ''),
+                    'confidence' => (string) ($qgis['confidence'] ?? ''),
+                ] : null,
             ];
-        });
+        }, function ($v) { return $v !== null; });
 
         // ⚠⚠ THE STORYBOARD SAID "Only 22 of the City's 186 master agreements show
         // any payment under their own id at all". 22 is the number carrying a
@@ -393,24 +528,25 @@ class ProcurementController extends Controller
         // split. The sentence understated its own finding by conflating the two,
         // so both are served and the copy names each for what it is.
         // ⚠ Own cache key, not the float one beside it, for the reason given above.
-        $maStory = \Illuminate\Support\Facades\Cache::remember('digital_reform_masters_story_v1', 86400, function () {
+        // ⚠⚠ v3 (audit M1/M2/H2/H3, 2026-10-20): `with_payment` read "show any payment under
+        // their own id" off `spent`, which is Checkbook's spent-to-date for the agreement (the
+        // sum of its orders), not a payment under its own id — 0 masters carry one. Now the
+        // served Checkbook counts, named for what they are, the two universes (H2), and the
+        // served worked example (the ELA's own row, never typed).
+        $maStory = self::_rememberValid('digital_reform_masters_story_v3', 86400, function () {
             $ma = DatabookAPI::reqOCE('/oce/digital-reform/masters', 15);
-            if (!is_array($ma)) { return null; }
-            $rows = $ma['rows'] ?? [];
-            $withRecord = 0; $withPayment = 0;
-            foreach ($rows as $r) {
-                if (array_key_exists('spent', $r) && $r['spent'] !== null) {
-                    $withRecord++;
-                    if ((float) $r['spent'] > 0) { $withPayment++; }
-                }
-            }
+            if (!self::_served($ma) || !isset($ma['rows'], $ma['checkbook'])) { return null; }
             return [
-                'count'         => (int) ($ma['count'] ?? 0),
-                'ceiling'       => (float) ($ma['total_ceiling'] ?? 0),
-                'with_record'   => $withRecord,
-                'with_payment'  => $withPayment,
+                'count'          => (int) ($ma['count'] ?? 0),
+                'passport_count' => (int) ($ma['passport_count'] ?? 0),
+                'checkbook_only' => (int) ($ma['checkbook_only'] ?? 0),
+                'ceiling'        => (float) ($ma['total_ceiling'] ?? 0),
+                'cb_with_spending' => (int) ($ma['checkbook']['with_spending'] ?? 0),
+                'cb_spent_total' => (float) ($ma['checkbook']['spent_total'] ?? 0),
+                'as_of'          => $ma['as_of'] ?? [],
+                'example'        => self::_maWorkedExample($ma),
             ];
-        });
+        }, function ($v) { return $v !== null; });
 
         // ⚠⚠ THE SECTION BLOCKS. Each one is built from the endpoint of the page
         // it links to, never recomputed here — the Overview owns no figure of
@@ -420,35 +556,34 @@ class ProcurementController extends Controller
         // ⚠ Its own cache key per shape, never shared with the narrow scalar
         // entries above: a warm cache handing this code a float where it
         // expects a map is the trap those comments already name.
-        $prodBlocks = \Illuminate\Support\Facades\Cache::remember('digital_reform_ov_products_v1', 86400, function () {
+        $prodBlocks = self::_rememberValid('digital_reform_ov_products_v3', 86400, function () {
             $lic = DatabookAPI::reqOCE('/oce/licenses', 15);
-            if (!is_array($lic)) { return null; }
+            if (!self::_served($lic) || !isset($lic['families'])) { return null; }
             // ⚠ ONE fold, shared with the Products page, which leads with these
             // same three views (2026-09-23).
             return self::_productsBookBlocks($lic);
-        });
+        }, function ($v) { return $v !== null; });
 
-        $dataBlocks = \Illuminate\Support\Facades\Cache::remember('digital_reform_ov_data_v1', 86400, function () {
+        $dataBlocks = self::_rememberValid('digital_reform_ov_data_v3', 86400, function () {
             $d = DatabookAPI::reqOCE('/oce/licenses/data', 15);
             return self::_dataBookBlocks(is_array($d) ? $d : []);
-        });
+        }, function ($v) { return $v !== null; });
 
         // ⚠ KEY BUMPED TO _v2 WITH THE SHAPE. A 24h `Cache::remember` under the
         // old key would serve the old shape to the new markup for a day — the
         // band would read "not available" on a working stack, which is the most
         // confusing possible way to ship a redesign.
-        $agrBlocks = \Illuminate\Support\Facades\Cache::remember('digital_reform_ov_agreements_v2', 86400, function () {
+        $agrBlocks = self::_rememberValid('digital_reform_ov_agreements_v2', 86400, function () {
             $ma = DatabookAPI::reqOCE('/oce/digital-reform/masters', 15);
             return self::_agreementsBookBlocks(is_array($ma) ? $ma : []);
-        });
+        }, function ($v) { return $v !== null; });
 
         // The two Contracts-band pies, folded from keys the shared payload
         // already carries — so they need no extra request and cannot disagree
         // with the composition figures the Contracts page publishes.
         $shared = $this->digitalReformViewData($request);
 
-        return view('procurement.digital-reform', array_merge(
-            ['pagetitle' => "Digital Services - NYC Databook"],
+        return array_merge(
             $shared,
             self::_vendorsBookBlocks($shared),
             ['maCeiling' => $maCeiling, 'licStory' => $licStory,
@@ -458,7 +593,7 @@ class ProcurementController extends Controller
             // page calls. The band is a preview of that page, so ONE owner: two
             // folds of one list is how a band and its page came to disagree.
             self::_contractsBookSlices($shared)
-        ));
+        );
     }
 
 
@@ -484,27 +619,29 @@ class ProcurementController extends Controller
             'vm'       => $shared['vendor_methods'] ?? [],
             'vmSlices' => self::_slices($shared['vendor_methods']['items'] ?? [],
                                         'method', 'vendors', ['Not recorded']),
-            // ⚠ RANKED BY AWARDED, not by payments: a master-heavy vendor files
-            // its drawdowns under other contract ids.
+            // ⚠ RANKED BY COMMITTED money (never adding a master agreement's
+            // registered amount, which is shown apart), not by payments: a
+            // master-heavy vendor files its drawdowns under other contract ids.
             'vendTop'   => array_slice($shared['vendors']['vendors'] ?? [], 0, 8),
             'vendTotal' => (int) ($shared['vendors']['total'] ?? 0),
         ];
     }
 
     /** Bubble points for the Products page's fragmentation map. */
-    private static function _fragPoints(array $caps): array
+    private static function _fragPoints(array $caps, string $measure = 'value'): array
     {
         $caps = array_values(array_filter($caps, function ($r) { return ($r['key'] ?? '') !== 'other'; }));
         $maxV = 1.0;
-        foreach ($caps as $r) { $maxV = max($maxV, (float) ($r['value'] ?? 0)); }
+        foreach ($caps as $r) { $maxV = max($maxV, (float) ($r[$measure] ?? 0)); }
         $out = ['many' => [], 'other' => []];
         foreach ($caps as $r) {
             $pt = ['x' => (int) ($r['products'] ?? 0), 'y' => (int) ($r['agencies'] ?? 0),
                    // Area, not radius, carries value: r grows with the square root.
-                   'r' => round(4 + 22 * sqrt(((float) ($r['value'] ?? 0)) / $maxV), 2),
+                   'r' => round(4 + 22 * sqrt(((float) ($r[$measure] ?? 0)) / $maxV), 2),
                    'row' => ['key' => $r['key'] ?? '', 'label' => $r['label'] ?? ($r['key'] ?? ''),
                              'products' => (int) ($r['products'] ?? 0), 'agencies' => (int) ($r['agencies'] ?? 0),
-                             'contracts' => (int) ($r['contracts'] ?? 0), 'value' => (float) ($r['value'] ?? 0)]];
+                             'contracts' => (int) ($r['contracts'] ?? 0), 'value' => (float) ($r['value'] ?? 0),
+                             'paid_last_fy' => isset($r['paid_last_fy']) ? (float) $r['paid_last_fy'] : null]];
             $out[!empty($r['fragmented']) ? 'many' : 'other'][] = $pt;
         }
         return $out;
@@ -529,21 +666,25 @@ class ProcurementController extends Controller
         // computes nothing" — the active split, the vendor ranking, the
         // soonest list and the year series all come from the endpoint the
         // Agreements page reads, so the two cannot disagree.
-        $dd = $ma['drawdown'] ?? [];
         return [
             'vendors_active' => array_slice($ma['by_vendor_active'] ?? [], 0, 6),
             'vendors_active_n' => count($ma['by_vendor_active'] ?? []),
             'soonest'  => array_slice($ma['soonest'] ?? [], 0, 6),
             'by_year'  => $ma['ceiling_by_year'] ?? [],
             'active'   => $ma['active'] ?? ['count' => 0, 'ceiling' => 0],
+            // Served (a parsed end date before today), never count - active (audit M3).
+            'ended'    => (int) ($ma['ended'] ?? 0),
             'count'    => (int) ($ma['count'] ?? 0),
+            // The two universes, so a master count says which (audit H2/M12).
+            'passport_count' => (int) ($ma['passport_count'] ?? 0),
+            'checkbook_only' => (int) ($ma['checkbook_only'] ?? 0),
             'ceiling'  => (float) ($ma['total_ceiling'] ?? 0),
             'vendors'  => (int) ($ma['vendors'] ?? 0),
             'agencies' => (int) ($ma['agencies'] ?? 0),
-            // The mechanism, so the page can state why there is no spend series.
-            'tracked'  => (int) ($dd['tracked'] ?? 0),
-            'drawn'    => (int) ($dd['drawn'] ?? 0),
-            'drawn_value' => (float) ($dd['drawn_value'] ?? 0),
+            // How old Checkbook's figures and the order totals are; the band prints it (audit M9).
+            'as_of'    => $ma['as_of'] ?? [],
+            // Agreements with any Checkbook figure ($0 included): the year card names it.
+            'tracked'  => (int) ($ma['checkbook']['tracked'] ?? 0),
         ];
     }
 
@@ -604,7 +745,16 @@ class ProcurementController extends Controller
     {
         if (!($d['available'] ?? false)) { return null; }
         $c = $d['content'] ?? [];
+        // ⭐ Ranked and shared on FY paid once loaded (App\Custom\FamilyRank), as the
+        // Products page is: by committed INRIX read "largest" and DOE, which buys
+        // through master agreements, read $0.
+        $paid = \App\Custom\FamilyRank::paidLoaded($c['money'] ?? []);
+        $by = \App\Custom\FamilyRank::measure($paid);
         return [
+            'paid'     => $paid,
+            'fy'       => $c['money']['last_fy'] ?? null,
+            'as_of'    => $d['as_of'] ?? [],   // how old the order money is (MasterFigures)
+            'paid_total' => (float) ($c['money']['paid_last_fy'] ?? 0),
             // ⚠ BOTH abstentions take the neutral, and they stay APART:
             // "classified, function not identifiable" and "never classified"
             // are different claims, which is why the endpoint keeps two keys.
@@ -612,11 +762,11 @@ class ProcurementController extends Controller
             // but the NEVER-TAGGED rows carry an empty key and have no page,
             // so they must not produce a link. `_slices` emits '' there and
             // the view skips it.
-            'kind'     => self::_slices($c['by_kind'] ?? [], 'label', 'value',
+            'kind'     => self::_slices($c['by_kind'] ?? [], 'label', $by,
                                        ['Function not identified', 'Not yet tagged'], 'key'),
-            'agency'   => self::_slices($c['by_agency'] ?? [], 'key', 'value',
+            'agency'   => self::_slices($c['by_agency'] ?? [], 'key', $by,
                                         ['Agency not recorded'], 'org_id'),
-            'products' => array_slice($c['rows'] ?? [], 0, 8),
+            'products' => array_slice(\App\Custom\FamilyRank::rank($c['rows'] ?? [], $paid), 0, 8),
             'value'    => (float) ($c['value'] ?? 0),
             'contracts'=> (int) ($c['contracts'] ?? 0),
             'families' => (int) ($c['families'] ?? 0),
@@ -644,10 +794,53 @@ class ProcurementController extends Controller
         ];
     }
 
+    /** An org's display name (the profile's own rule), or '' when unknown. */
+    private static function _orgLabel(int $org): string
+    {
+        $o = (DatabookAPI::req("/get/orgs/profile/{$org}") ?: [])[0] ?? [];
+        return \App\Custom\OrgName::shown($o);
+    }
+
+    /**
+     * Every purchase kind as a bar, largest first, never folded. Shaped like a
+     * `_slices` block (`items` with label / slug / grey) so the link rule stays
+     * with its one owner, SliceLinks; each item also carries its value, contract
+     * count and share of the whole. "Not yet classified" is the classifier's
+     * abstention: `grey`, so it takes the neutral and never becomes a link.
+     */
+    private static function _kindBars(array $rows, string $measure = 'value'): array
+    {
+        $unclassified = \App\Custom\PurchaseClass::label('(unclassified)');
+        $items = [];
+        foreach ($rows as $r) {
+            $v = (float) ($r[$measure] ?? 0);
+            if ($v <= 0) { continue; }
+            $label = \App\Custom\PurchaseClass::label((string) ($r['key'] ?? ''));
+            $items[] = ['label' => $label, 'value' => $v, 'contracts' => (int) ($r['contracts'] ?? 0),
+                        'slug' => (string) ($r['key'] ?? ''), 'grey' => $label === $unclassified];
+        }
+        usort($items, function ($a, $b) { return $b['value'] <=> $a['value']; });
+        $total = array_sum(array_column($items, 'value'));
+        foreach ($items as &$it) {
+            $it['share'] = $total > 0 ? round(100 * $it['value'] / $total, 1) : 0.0;
+        }
+        unset($it);
+        return ['items' => $items, 'total' => $total,
+                'max' => $items ? $items[0]['value'] : 0.0];
+    }
+
     private static function _productsBookBlocks(array $lic): array
     {
-        $fams = $lic['families'] ?? [];
+        // ⭐ Every pie, bar and list here measures what the families are RANKED by
+        // (App\Custom\FamilyRank): FY paid once loaded. By committed the function pie
+        // left out Office productivity (52.3% of FY2026 paid, 0.8% of committed) and
+        // the route pie showed the master-agreement routes at $0.
+        $paid = \App\Custom\FamilyRank::paidRanked($lic);
+        $by = \App\Custom\FamilyRank::measure($paid);
         return [
+            'paid'      => $paid,
+            'fy'        => $lic['summary']['money']['last_fy'] ?? null,
+            'as_of'     => $lic['as_of'] ?? [],   // how old the master figures are (MasterFigures)
             // "Function not identified" is the classifier's abstention, so it
             // takes the neutral wherever it ranks — it is not a function.
             // ⚠ `key` carries the slug for both of these — the capability
@@ -655,9 +848,9 @@ class ProcurementController extends Controller
             // Verified 2026-09-16 that every head key resolves 200; a link
             // landing on a 404 is worse than plain text, and this repo has
             // shipped that three times.
-            'functions' => self::_slices($lic['by_capability'] ?? [], 'label', 'value',
+            'functions' => self::_slices($lic['by_capability'] ?? [], 'label', $by,
                                          ['Function not identified'], 'key'),
-            'route'     => self::_slices($lic['by_method'] ?? [], 'key', 'value', [], 'key'),
+            'route'     => self::_slices($lic['by_method'] ?? [], 'key', $by, [], 'key'),
             // ⚠⚠ THE FUNCTION VIEW DOES NOT COVER EVERYTHING, AND THE PAGE HAS
             // TO SAY SO. Measured 2026-09-16: `by_capability` carries 1,432 of
             // 1,601 contracts and $1,734.0M of $1,770.4M — 169 contracts /
@@ -667,21 +860,28 @@ class ProcurementController extends Controller
             // Never-classified and classified-as-unidentifiable are different
             // claims; folding them together reports an unanswered question as
             // an answered one. Served, never typed, so it moves with the data.
+            // ⚠ A COVERAGE statement, so committed by design and labelled so: which
+            // contracts carry a function at all. The wedges are on `$by`.
             'fn_value'  => array_sum(array_map(function ($r) { return (float) ($r['value'] ?? 0); },
                                                $lic['by_capability'] ?? [])),
             'fn_contracts' => array_sum(array_map(function ($r) { return (int) ($r['contracts'] ?? 0); },
                                                   $lic['by_capability'] ?? [])),
             // A LIST, not a pie: 814 families is far past the point where a
             // part-to-whole reads, and the top one alone is 36% of the money.
-            'families'  => array_slice($fams, 0, 8),
+            // ⚠ Ranked as the Products table is (App\Custom\FamilyRank): FY paid once
+            // loaded. The api's committed order put NICE first and left Microsoft out.
+            'families'  => array_slice(\App\Custom\FamilyRank::ranked($lic), 0, 8),
+            'families_paid' => \App\Custom\FamilyRank::paidRanked($lic),
+            'families_fy'   => $lic['summary']['money']['last_fy'] ?? null,
             // Value by KIND of purchase (the class lens), for the Products page's
             // middle chart. Labels from the one owner; "Not yet classified" is an
             // abstention and takes the neutral.
-            'kinds'     => self::_slices(array_map(function ($r) {
-                                $r['label'] = \App\Custom\PurchaseClass::label((string) ($r['key'] ?? ''));
-                                return $r;
-                            }, $lic['by_class'] ?? []), 'label', 'value',
-                            [\App\Custom\PurchaseClass::label('(unclassified)')], 'key'),
+            // Value by KIND of purchase (the class lens), for the Products page's
+            // middle chart — BARS since 2026-09-25 (Products gap #1), so EVERY kind
+            // shows: the pie folded 8 kinds to top 5 + "others", hiding cloud
+            // infrastructure, OSS support and professional services, and one kind
+            // is 58% of the value. See _kindBars.
+            'kinds'     => self::_kindBars($lic['by_class'] ?? [], $by),
             'summary'   => $lic['summary'] ?? [],
             'totals'    => $lic['totals'] ?? [],
         ];
@@ -754,7 +954,16 @@ class ProcurementController extends Controller
         }
         usort($clean, function ($a, $b) { return $b['value'] <=> $a['value']; });
         $total = 0.0;
-        foreach ($clean as $c) { $total += $c['value']; }
+        // ⚠⚠ THE ABSTENTION'S SHARE IS COUNTED HERE, OVER THE UNFOLDED ROWS, and the
+        // page prints it: a grey row that ranks sixth or lower is inside "N others"
+        // after the fold, so a share summed from `values` misses it (audit 2026-10-20,
+        // H12: "55% carries no identified kind", truly 57% with "Not yet tagged"
+        // folded away). Numerator and denominator are the same set — test_slice_shares.py.
+        $greyValue = 0.0;
+        foreach ($clean as $c) {
+            $total += $c['value'];
+            if (in_array($c['label'], $greyKeys, true)) { $greyValue += $c['value']; }
+        }
 
         $head = array_slice($clean, 0, 5);
         $tail = array_slice($clean, 5);
@@ -811,6 +1020,8 @@ class ProcurementController extends Controller
             'total'       => $total,
             'shown'       => count($head),
             'rows'        => count($clean),
+            'grey_value'  => $greyValue,      // every abstention row, folded or not
+            'grey_share'  => $total > 0 ? 100 * $greyValue / $total : 0.0,
         ];
     }
 
@@ -824,11 +1035,11 @@ class ProcurementController extends Controller
         // in email, linked from the Products pages — so it is sent there with
         // its query string rather than landing on a page that ignores it.
         if (count(array_intersect(array_keys($request->query()), self::QUEUE_PARAMS)) > 0) {
-            return redirect()->route('research.digital-reform.review', $request->query());
+            return redirect(\App\Custom\WorkspaceMoves::renewals($request->query()));
         }
         $shared = $this->digitalReformViewData($request);
         return view('procurement.digital-reform-expiring', array_merge(
-            ['pagetitle' => "Digital Service Contracts - NYC Databook"],
+            ['pagetitle' => "Contracts · Digital Services", 'metaDescription' => "New York City's digital service contracts: what each buys, its vendor, value and term, and which are coming up for renewal.", ],
             $shared,
             // The page leads with the same "whole book" the Overview's band
             // previews, folded by the same helper.
@@ -836,18 +1047,41 @@ class ProcurementController extends Controller
         ));
     }
 
-    /**
-     * The Renewal Review Queue — its own page since 2026-09-23, a working tool for
-     * someone deciding whether a technology contract should be renewed as it
-     * stands. Same payload as the rest of the section, so its figures are the
-     * Contracts page's figures.
-     */
-    public function digitalReformReview(Request $request)
+    /** POST /review/renewals/{contract}/evidence: save one of the person's own Ask answers
+     *  as evidence for a question (from the chat page, as JSON). */
+    public function digitalReformReviewEvidence(Request $request, string $contract)
     {
-        return view('procurement.digital-reform-review', array_merge(
-            ['pagetitle' => "Renewal Review Queue - NYC Databook"],
-            $this->digitalReformViewData($request)
-        ));
+        $payload = ['record_id' => (int) $request->input('record_id'), 'question_id' => $request->textInput('question_id')];
+        [$s, $b] = DatabookAPI::adminReq('/contract-review/' . rawurlencode($contract) . '/evidence', 'post', $payload, 15);
+        return response()->json(is_array($b) ? $b : ['detail' => 'unavailable'], $s ?: 503);
+    }
+
+    /** POST /review/renewals/{contract}/evidence/{evidence}/remove (a form on the contract page). */
+    public function digitalReformReviewEvidenceRemove(Request $request, string $contract, string $evidence)
+    {
+        [$s] = DatabookAPI::adminReq('/contract-review/' . rawurlencode($contract) . '/evidence/' . (int) $evidence . '/remove', 'post', null, 15);
+        return redirect(\App\Custom\WorkspaceMoves::renewal($contract))
+            ->with($s === 200 ? 'review_ok' : 'review_error', $s === 200 ? 'Removed from your evidence.' : "That couldn't be removed just now.");
+    }
+
+    /** POST /review/renewals/{contract}/feedback: "Not useful" (from the chat page, as JSON). */
+    public function digitalReformReviewFeedback(Request $request, string $contract)
+    {
+        $payload = ['question_id' => $request->textInput('question_id'), 'useful' => false];
+        if ($request->filled('record_id'))
+            $payload['record_id'] = (int) $request->input('record_id');
+        [$s, $b] = DatabookAPI::adminReq('/contract-review/' . rawurlencode($contract) . '/feedback', 'post', $payload, 10);
+        return response()->json(is_array($b) ? $b : ['detail' => 'unavailable'], $s ?: 503);
+    }
+
+    /**
+     * Bumped by every decision on volunteer contributions (Review::decide), so the
+     * Digital Services payloads, cached here for 24h, are fetched again: an
+     * accepted category changes scope, filters and totals.
+     */
+    public static function annotationGeneration(): int
+    {
+        return (int) \Illuminate\Support\Facades\Cache::get('digital_reform_generation', 0);
     }
 
     /**
@@ -864,7 +1098,7 @@ class ProcurementController extends Controller
         $qs = [];
         foreach (self::QUEUE_PARAMS as $k) {
             if (!in_array($k, ['expiring_page', 'expiring_limit'], true) && $request->filled($k)) {
-                $qs[$k] = (string) $request->input($k);
+                $qs[$k] = $request->textInput($k);
             }
         }
         $qs['expiring_page'] = 1;
@@ -918,7 +1152,7 @@ class ProcurementController extends Controller
      */
     public function digitalReformSearch(Request $request)
     {
-        $q = trim((string) $request->input('q', ''));
+        $q = trim($request->textInput('q', ''));
         if ($q === '' || mb_strlen($q) < 2) {
             return response()->json(['query' => $q, 'groups' => [], 'total' => 0]);
         }
@@ -949,8 +1183,16 @@ class ProcurementController extends Controller
             if ($request->filled($k)) { $default = false; }
         }
         $bandShared = $default ? $shared : $this->digitalReformViewData(Request::create($request->url()));
+        // Where the vendors are headquartered (owner, 2026-09-30): its own small
+        // endpoint, cached like the section's other payloads; a failure is kept 60s.
+        // A review decision at /admin/vendor-hq forgets it (VENDOR_LOCATIONS_CACHE_KEY).
+        $vendorLoc = self::_rememberValid(self::VENDOR_LOCATIONS_CACHE_KEY, 21600, function () {
+            $v = DatabookAPI::reqOCE('/oce/digital-reform/vendor-locations', 20);
+            return self::_served($v) && isset($v['states'], $v['countries']) ? $v : null;
+        }, function ($v) { return $v !== null; });
         return view('procurement.digital-reform-vendors', array_merge(
-            ['pagetitle' => "Digital Service Vendors - NYC Databook"],
+            ['pagetitle' => "Vendors · Digital Services", 'metaDescription' => "The companies that supply New York City's technology: their contracts, agencies and the software they license to the City.", 'vendorLoc' => $vendorLoc,
+             'licBy' => self::_licensesBy()],
             $shared,
             self::_vendorsBookBlocks($bandShared)
         ));
@@ -972,7 +1214,7 @@ class ProcurementController extends Controller
             $d = ['available' => false];
         }
         return view('procurement.digital-reform-data', [
-            'pagetitle' => 'What data does the City buy? - NYC Databook',
+            'pagetitle' => 'What data the City buys · Digital Services', 'metaDescription' => 'The data New York City buys from vendors: subscriptions, feeds and research services, by agency and contract.', 
             'd'         => $d,
             // The same three views the Overview's Data band previews.
             'dataBlocks' => self::_dataBookBlocks($d),
@@ -989,6 +1231,26 @@ class ProcurementController extends Controller
      * deliberately excluded; the lens shows it so the boundary is legible, not
      * so it can be counted back in.
      */
+    /**
+     * Agencies: every org in the section's contract scope, ranked by value, each
+     * row linking to that org's Digital Services tab. ⚠ Every figure is read from
+     * the org's OWN slice API-side (/oce/digital-reform/agencies), so a row and
+     * the tab it links to cannot disagree. A cold build runs in the background
+     * and serves `pending`; that answer is never cached here.
+     */
+    public function digitalReformAgencies(Request $request)
+    {
+        $d = DatabookAPI::reqOCE('/oce/digital-reform/agencies', 15);
+        if (!is_array($d)) {
+            $d = ['available' => false];
+        }
+        return view('procurement.digital-reform-agencies', [
+            'pagetitle' => 'Agencies · Digital Services', 'metaDescription' => "Each New York City agency's technology spending: its digital service contracts, software products and vendors.", 
+            'd'         => $d,
+            'licBy'     => self::_licensesBy(),
+        ]);
+    }
+
     public function digitalReformCallCenters(Request $request)
     {
         $d = DatabookAPI::reqOCE('/oce/digital-reform/call-centers', 15);
@@ -996,7 +1258,8 @@ class ProcurementController extends Controller
             $d = ['available' => false];
         }
         return view('procurement.digital-reform-call-centers', [
-            'pagetitle' => 'What the City buys when it buys a phone line - NYC Databook',
+            'pagetitle' => 'What the City buys when it buys a phone line',
+            'metaDescription' => "New York City's contracts for services the public reaches by telephone, and where the Digital Services boundary falls across them.",
             'd'         => $d,
         ]);
     }
@@ -1053,13 +1316,126 @@ class ProcurementController extends Controller
         $pipe['stale_n'] = count(array_filter($rows, function ($r) { return $r['stale']; }));
         $pipe['matched_n'] = count(array_filter($rows, function ($r) { return $r['registered_n'] > 0; }));
 
+        // Requirements contracts whose spending ran past their registered estimate: information,
+        // never a finding (2026-10-18). Its own section; unavailable hides only that section.
+        $reqEst = DatabookAPI::reqOCE('/oce/licenses/requirements-estimates?limit=25', 15);
+        if (!is_array($reqEst)) {
+            $reqEst = ['available' => false];
+        }
+
         return view('procurement.digital-reform-agreements', [
-            'pagetitle' => 'Agreements - NYC Databook',
+            'pagetitle' => 'Master agreements · Digital Services', 'metaDescription' => "New York City's technology master agreements: the registered amount of each, the orders placed under it and what was paid.", 
             'ma'        => $ma,
             'pipe'      => $pipe,
+            'reqEst'    => $reqEst,
             // The same three views the Overview's Agreements band previews.
             'agrBlocks' => self::_agreementsBookBlocks($ma),
             'agrSlices' => self::_agreementsSlices($ma),
+            'maExample' => self::_maWorkedExample($ma),
+        ]);
+    }
+
+    /**
+     * The worked example the Story's beat 07 and the Master agreements page both teach
+     * with: the Citywide Microsoft ELA, found by its contract id (the example the copy
+     * names, as beat 09 finds Esri ArcGIS by key, never by rank). Its figures are the
+     * masters payload's own; both pages typed them ("$573.8M", "$0", "Dell $1.86B across
+     * 29,822 ids") and they had drifted: the ELA has orders traced to it since #832.
+     * Null when the row is absent — the copy then drops the figures, never guesses.
+     */
+    const MA_WORKED_EXAMPLE_ID = 'MA1-858-20268802305';
+
+    public static function _maWorkedExample($ma): ?array
+    {
+        foreach ((is_array($ma) ? ($ma['rows'] ?? []) : []) as $r) {
+            if (($r['contract_id'] ?? '') !== self::MA_WORKED_EXAMPLE_ID) { continue; }
+            return [
+                'name'       => 'Citywide Microsoft ELA',
+                'registered' => (float) ($r['ceiling'] ?? 0),
+                'own_paid'   => isset($r['spent']) ? (float) $r['spent'] : null,
+                'orders_paid'=> isset($r['paid_orders']) ? (float) $r['paid_orders'] : null,
+                'href'       => route('research.digital-reform.agreement', ['id' => $r['contract_id']]),
+            ];
+        }
+        return null;
+    }
+
+    /**
+     * One master agreement (2026-10-16): its record, and what was bought under it by
+     * fiscal year, by ordering agency and by order, from the orders traced to it through
+     * Checkbook's parent_contract_id (/oce/licenses/master-orders). Nothing is computed
+     * here: the api's figures, as the Products page states them.
+     *
+     * ⚠ Only the Products page's masters are traced. Any other technology master (the
+     * Master agreements list holds all of them) shows its record and "not tracked here",
+     * never $0. An id that is neither is a 404.
+     */
+    public function digitalReformMasterAgreement(Request $request, string $id)
+    {
+        $key = \App\Custom\MasterAgreementPage::key($id);
+        if (!\App\Custom\MasterAgreementPage::isMaster($key)) {
+            abort(404);
+        }
+        if ($id !== $key) {
+            return redirect()->route('research.digital-reform.agreement', ['id' => $key], 301);
+        }
+        $data = self::_rememberValid('ds_master_page:' . $key, 600, function () use ($key) {
+            $mo = DatabookAPI::reqOCE('/oce/licenses/master-orders?master=' . urlencode($key) . '&limit=25', 15);
+            $ma = DatabookAPI::reqOCE('/oce/digital-reform/masters', 15);
+            if (!is_array($mo) && !is_array($ma)) {
+                return ['available' => false];
+            }
+            $rec = null;
+            foreach ((is_array($ma) ? ($ma['rows'] ?? []) : []) as $r) {
+                if (\App\Custom\MasterAgreementPage::key($r['contract_id'] ?? '') === $key) {
+                    $rec = $r;
+                    break;
+                }
+            }
+            $m = is_array($mo) ? (($mo['masters'] ?? [])[0] ?? null) : null;
+            return ['available' => true, 'record' => $rec, 'master' => $m,
+                    'as_of' => is_array($mo) ? ($mo['as_of'] ?? []) : [],
+                    'paid_loaded' => is_array($mo) ? (bool) ($mo['paid_loaded'] ?? false) : false,
+                    'orders_api' => is_array($mo)];
+        }, function ($v) {
+            return ($v['available'] ?? false) && ($v['orders_api'] ?? false) && ($v['paid_loaded'] ?? false);
+        });
+        if (($data['available'] ?? false) && $data['record'] === null && $data['master'] === null) {
+            abort(404);
+        }
+        $m = $data['master'] ?? null;
+        $rec = $data['record'] ?? null;
+        $maTitle = trim((string) ($m['title'] ?? ($rec['title'] ?? '')));
+        $maVendor = trim((string) ($m['vendor_name'] ?? ($rec['vendor_name'] ?? '')));
+        return view('procurement.digital-reform-master-agreement', [
+            'pagetitle' => \App\Custom\TabTitle::parts($maTitle !== '' ? $maTitle : null, 'Master agreement ' . $key),
+            'metaDescription' => 'New York City master agreement ' . $key . ($maTitle !== '' ? ", {$maTitle}" : '') . ($maVendor !== '' ? ", with {$maVendor}" : '')
+                . ': its registered amount, the orders placed under it and what the City paid.',
+            'key'       => $key,
+            'available' => (bool) ($data['available'] ?? false),
+            'master'    => $m,
+            'record'    => $rec,
+            'paidLoaded' => (bool) ($data['paid_loaded'] ?? false),
+            'asOf'      => $data['as_of'] ?? [],
+        ]);
+    }
+
+    /**
+     * What doesn't reconcile (owner, 2026-10-16): master agreements whose City records
+     * disagree, from /oce/licenses/reconcile. Public, no reviewer sign-off per item, because
+     * every item is two City figures side by side (Calculated), never a conclusion.
+     */
+    public function digitalReformReconcile(Request $request)
+    {
+        $rc = self::_rememberValid('ds_reconcile', 600, function () {
+            $r = DatabookAPI::reqOCE('/oce/licenses/reconcile', 15);
+            return is_array($r) ? $r : ['available' => false];
+        }, function ($v) {
+            return (bool) ($v['available'] ?? false);
+        });
+        return view('procurement.digital-reform-reconcile', [
+            'pagetitle' => "What doesn't reconcile · Digital Services",
+            'rc'        => $rc,
         ]);
     }
 
@@ -1082,13 +1458,18 @@ class ProcurementController extends Controller
      */
     public function digitalReformLicenses(Request $request)
     {
-        $family = trim((string) $request->input('family', ''));
-        $agency = trim((string) $request->input('agency', ''));
+        $family = trim($request->textInput('family', ''));
+        $agency = trim($request->textInput('agency', ''));
         // ⚠ The purchase class is the page's headline lens and was the one table
         // with no drill-down: families and functions both clicked through while
         // classes dead-ended. Resolved server-side by the API through
         // modules/licenseclass, never re-derived here.
-        $class  = trim((string) $request->input('class', ''));
+        $class  = trim($request->textInput('class', ''));
+        // ⚠ The route pie's drill-down (2026-09-25): the API keys `method` exactly
+        // as the pie groups it, so a slice and its list count the same contracts.
+        // `org` keeps an agency tab's slice on that agency.
+        $method = trim($request->textInput('method', ''));
+        $org    = (int) $request->input('org', 0);
 
         $lic = DatabookAPI::reqOCE('/oce/licenses', 15);
         if (!is_array($lic)) {
@@ -1096,10 +1477,12 @@ class ProcurementController extends Controller
         }
 
         $drill = null;
-        if ($family !== '' || $agency !== '' || $class !== '') {
+        if ($family !== '' || $agency !== '' || $class !== '' || $method !== '') {
             $q = '/oce/licenses/contracts?limit=300&family=' . urlencode($family)
                . '&agency=' . urlencode($agency)
-               . '&class=' . urlencode($class);
+               . '&class=' . urlencode($class)
+               . '&method=' . urlencode($method)
+               . ($org > 0 ? '&org=' . $org : '');
             $drill = DatabookAPI::reqOCE($q, 15);
             if (!is_array($drill)) {
                 $drill = null;
@@ -1107,39 +1490,28 @@ class ProcurementController extends Controller
         }
 
         return view('procurement.digital-reform-licenses', [
-            'pagetitle' => 'Software Products - NYC Databook',
+            'pagetitle' => 'Software products · Digital Services', 'metaDescription' => 'The software New York City pays for, by product and publisher, with the contracts and agencies that buy it.', 
             'lic'       => $lic,
             // The fragmentation map's points: distinct products (x) against buying
             // agencies (y), area by value. Built HERE so the chart script derives
             // nothing. ⚠ `other` is the classifier's abstention, not a function.
-            'fragPoints' => self::_fragPoints($lic['by_capability'] ?? []),
+            'fragPoints' => self::_fragPoints($lic['by_capability'] ?? [],
+                \App\Custom\FamilyRank::measure(\App\Custom\FamilyRank::paidRanked($lic))),
             // The same three views the Overview's Products band previews.
             'prodBlocks' => ($lic['available'] ?? true) !== false && isset($lic['families'])
                 ? self::_productsBookBlocks($lic) : null,
-            // Owner, 2026-09-23: on THIS page the book's middle chart is value by
-            // kind; the Overview's band keeps the largest-families list.
-            'prodMiddle' => 'kind',
+            // Owner: on THIS page the book's middle card was value by kind
+            // (2026-09-23) and is now the How-it-is-bought table (2026-09-30); the
+            // Overview's band keeps the largest-families list, the agency tab the kind bars.
+            'prodMiddle' => 'routes',
             'family'    => $family,
             'agencySel' => $agency,
             'classSel'  => $class,
+            'methodSel' => $method,
+            // The agency a tab's link scoped the drill to, by its CURRENT name: its
+            // first published spelling can be a legacy one (OTI's is DoITT's).
+            'orgSel'    => $org > 0 ? self::_orgLabel($org) : '',
             'drill'     => $drill,
-        ]);
-    }
-
-    /**
-     * Open-source alternatives (owner, 2026-09-23): the three review bands and
-     * the catalogue gaps, moved off the Products page. Same payload as Products,
-     * which the API caches 6h, so this page adds no computation.
-     */
-    public function digitalReformOpenSource(Request $request)
-    {
-        $lic = DatabookAPI::reqOCE('/oce/licenses', 15);
-        if (!is_array($lic)) {
-            $lic = ['available' => false, 'reason' => 'the API could not be reached'];
-        }
-        return view('procurement.digital-reform-open-source', [
-            'pagetitle' => 'Open-Source Alternatives - NYC Databook',
-            'lic'       => $lic,
         ]);
     }
 
@@ -1149,6 +1521,43 @@ class ProcurementController extends Controller
      * The click the consolidation view was missing - naming a function as
      * fragmented and then dead-ending is worse than not naming it.
      */
+    /**
+     * Open source the City runs: Databook's own list, from what the monthly web-estate
+     * scan saw running. Renders an unavailable state rather than 500ing when the
+     * estate is not loaded (CI's empty stack).
+     */
+    public function digitalReformOpenSource(Request $request)
+    {
+        $oss = DatabookAPI::reqOCE('/oce/digital-reform/open-source', 15);
+        if (!is_array($oss)) {
+            $oss = ['available' => false];
+        }
+
+        return view('procurement.digital-reform-open-source-in-use', [
+            'pagetitle' => 'Open source the City runs',
+            'oss'       => $oss,
+        ]);
+    }
+
+    /**
+     * The web estate: every City site the monthly scan covers, each linked to its own
+     * page. Renders an unavailable state rather than 500ing when the estate is not
+     * loaded (CI's empty stack).
+     */
+    public function digitalReformWebEstate(Request $request)
+    {
+        $we = DatabookAPI::reqOCE('/oce/digital-reform/web-estate', 15);
+        if (!is_array($we)) {
+            $we = ['available' => false];
+        }
+
+        return view('procurement.digital-reform-web-estate', [
+            'pagetitle' => 'City websites · Digital Services',
+            'metaDescription' => 'Every New York City government website the monthly scan covers, with the agency it belongs to and the software it was seen running.',
+            'we'        => $we,
+        ]);
+    }
+
     public function digitalReformLicenseCapability(Request $request, $cap)
     {
         $data = DatabookAPI::reqOCE('/oce/licenses/capability/' . urlencode($cap), 15);
@@ -1157,7 +1566,8 @@ class ProcurementController extends Controller
         }
 
         return view('procurement.digital-reform-license-capability', [
-            'pagetitle' => 'Software by function - NYC Databook',
+            'pagetitle' => \App\Custom\TabTitle::parts($data['label'] ?? $cap, 'Software by function'),
+            'metaDescription' => 'The ' . ($data['label'] ?? $cap) . " software New York City pays for: products, publishers, agencies and contracts.",
             'cap'       => $data,
         ]);
     }
@@ -1171,8 +1581,14 @@ class ProcurementController extends Controller
     public function digitalReformLicenseFamily(Request $request, $slug)
     {
         $fam = DatabookAPI::reqOCE('/oce/licenses/family/' . urlencode($slug), 15);
+        // A spelling folded into another family keeps its old URL (familyslug.moved_to).
+        $moved = is_array($fam) ? ($fam['moved_to'] ?? '') : '';
+        if (is_string($moved) && preg_match('/^[a-z0-9-]+$/', $moved)) {
+            return redirect()->route('research.digital-reform.product-family',
+                array_merge(['slug' => $moved], $request->query()), 301);
+        }
         if (!is_array($fam) || !($fam['available'] ?? false)) {
-            abort(404, 'License family not found');
+            abort(404, 'Publisher not found');
         }
 
         // ⚠⚠ THE COMPANY FACTS ARE HYDRATED, NOT RETYPED INTO THE SEED. Where the
@@ -1191,7 +1607,8 @@ class ProcurementController extends Controller
         }
 
         return view('procurement.digital-reform-license-family', [
-            'pagetitle' => ($fam['family'] ?? 'License family') . ' licenses - NYC Databook',
+            'pagetitle' => ($fam['family'] ?? 'Publisher') . ' licenses · Digital Services',
+            'metaDescription' => ($fam['family'] ?? 'This publisher') . "'s software licensed by New York City: its products, the agencies that use them, and the contracts and payments behind them.",
             'fam'       => $fam,
             // ⚠ NAMED HERE OR IT NEVER ARRIVES. This controller lists every
             // view-data key explicitly, so a key the Blade reads and this array
@@ -1209,7 +1626,83 @@ class ProcurementController extends Controller
      * calls the combined API (cached 24h), and returns the full view-data array.
      * The two pages each render the slice they need.
      */
-    private function digitalReformViewData(Request $request)
+    /**
+     * The five section bands for ONE agency (the Digital Services tab on an org
+     * profile). ⚠ It calls the SAME private builders the Overview and each
+     * section page call, over payloads the caller fetched with `org=`, so a band
+     * on the tab and the band on its page are one computation. It builds nothing
+     * itself.
+     */
+    public static function agencyBands(array $shared, $lic, $dataLens, $masters): array
+    {
+        return array_merge(
+            self::_vendorsBookBlocks($shared),
+            self::_contractsBookSlices($shared),
+            [
+                'prodBlocks' => (is_array($lic) && ($lic['available'] ?? true)) ? self::_productsBookBlocks($lic) : null,
+                'dataBlocks' => self::_dataBookBlocks(is_array($dataLens) ? $dataLens : []),
+                'agrBlocks'  => self::_agreementsBookBlocks(is_array($masters) ? $masters : []),
+            ]
+        );
+    }
+
+    /**
+     * `Cache::remember` that keeps a payload for `$ttl` ONLY when `$valid` accepts
+     * it; anything else (a failed call, an error body, an "unavailable" answer)
+     * is kept for {`$failTtl`} seconds at most.
+     *
+     * ⚠⚠ WHY. `DatabookAPI::reqOCE` returns `false` when the call fails, and
+     * `Cache::remember` stores `false` (it only ever skips `null`). On 2026-09-24
+     * the deploy cleared the cache while the api was still warming at 100% CPU;
+     * the first visitor's `/all` came back failed and was cached for 24h: the
+     * Overview drew 5 of 7 charts and the Vendors page lost its pie until a
+     * second `cache:clear`. A short fail TTL instead of none: a warming api is not
+     * then hit by every request, and the page heals within a minute of it
+     * answering.
+     */
+    private static function _rememberValid(string $key, int $ttl, callable $fetch, callable $valid, int $failTtl = 60)
+    {
+        $hit = \Illuminate\Support\Facades\Cache::get($key);
+        if ($hit !== null) {
+            return $hit;
+        }
+        $value = $fetch();
+        if ($value !== null) {
+            \Illuminate\Support\Facades\Cache::put($key, $value, $valid($value) ? $ttl : $failTtl);
+        }
+        return $value;
+    }
+
+    /**
+     * Licences by agency and by vendor (procurement.partials.licenses-by), shown on the
+     * Agencies and Vendors pages since 2026-10-12 (owner). They count LICENCES only, from
+     * the Products payload, so each page states that scope beside its own all-technology
+     * figures. [] when the api has not served them: the section then says so.
+     */
+    private static function _licensesBy(): array
+    {
+        return self::_rememberValid('digital_reform_licenses_by_v3', 21600, function () {
+            $lic = DatabookAPI::reqOCE('/oce/licenses', 15);
+            if (!(self::_served($lic) && isset($lic['by_agency'], $lic['by_vendor']))) { return null; }
+            // ⭐ Ranked by FY paid once loaded (App\Custom\FamilyRank): by committed DOE
+            // read $0 and came last, and Dell, the Microsoft reseller, 17th.
+            $paid = \App\Custom\FamilyRank::paidRanked($lic);
+            return ['by_agency' => \App\Custom\FamilyRank::rank($lic['by_agency'], $paid),
+                    'by_vendor' => \App\Custom\FamilyRank::rank($lic['by_vendor'], $paid),
+                    'paid' => $paid, 'fy' => $lic['summary']['money']['last_fy'] ?? null,
+                    'totals' => $lic['totals'] ?? [],
+                    // v3: how old the Paid-through-masters figures are.
+                    'as_of' => $lic['as_of'] ?? []];
+        }, function ($v) { return $v !== null; }) ?? [];
+    }
+
+    /** A payload the api actually served: a JSON object that is not "unavailable". */
+    private static function _served($d): bool
+    {
+        return is_array($d) && ($d['available'] ?? true) !== false && !isset($d['detail']);
+    }
+
+    public function digitalReformViewData(Request $request, int $org = 0)
     {
         // ⚠⚠ CLAMPED, AND THE REASON IS A CRAWLER TRAP WE GENERATE OURSELVES.
         // These were raw `$request->input(...)`, so `contract_page=-42` flowed
@@ -1233,14 +1726,14 @@ class ProcurementController extends Controller
         $vendorPage = $this->_page($request, 'vendor_page');
         $vendorSort = $request->input('vendor_sort', 'amount');
         $vendorOrder = $request->input('vendor_order', 'desc');
-        $vendorQ = trim((string) $request->input('vendor_q', ''));
+        $vendorQ = trim($request->textInput('vendor_q', ''));
 
         $contractPage = $this->_page($request, 'contract_page');
         $contractSort = $request->input('contract_sort', 'date');
         $contractOrder = $request->input('contract_order', 'desc');
-        $contractQ = trim((string) $request->input('contract_q', ''));
-        $contractMethod = trim((string) $request->input('contract_method', ''));
-        $contractAgency = trim((string) $request->input('contract_agency', ''));
+        $contractQ = trim($request->textInput('contract_q', ''));
+        $contractMethod = trim($request->textInput('contract_method', ''));
+        $contractAgency = trim($request->textInput('contract_agency', ''));
 
         $expiringPage = $this->_page($request, 'expiring_page');
         $expiringLimit = (int) $request->input('expiring_limit', self::SECTION_PAGE);
@@ -1249,20 +1742,20 @@ class ProcurementController extends Controller
         }
         $expiringSort = $request->input('expiring_sort', 'date');
         $expiringOrder = $request->input('expiring_order', 'asc');
-        $expiringYear = trim((string) $request->input('expiring_year', ''));
-        $expiringAgency = trim((string) $request->input('expiring_agency', ''));
-        $expiringMethod = trim((string) $request->input('expiring_method', ''));
+        $expiringYear = trim($request->textInput('expiring_year', ''));
+        $expiringAgency = trim($request->textInput('expiring_agency', ''));
+        $expiringMethod = trim($request->textInput('expiring_method', ''));
         $expiringMin = (float) $request->input('expiring_min', 0);
-        $expiringFlag = trim((string) $request->input('expiring_flag', ''));
-        $expiringCategory = trim((string) $request->input('expiring_category', ''));
-        $expiringLicense = trim((string) $request->input('expiring_license', ''));
-        $expiringBuildbuy = trim((string) $request->input('expiring_buildbuy', ''));
-        $expiringShowNonTech = trim((string) $request->input('expiring_shownontech', ''));
+        $expiringFlag = trim($request->textInput('expiring_flag', ''));
+        $expiringCategory = trim($request->textInput('expiring_category', ''));
+        $expiringLicense = trim($request->textInput('expiring_license', ''));
+        $expiringBuildbuy = trim($request->textInput('expiring_buildbuy', ''));
+        $expiringShowNonTech = trim($request->textInput('expiring_shownontech', ''));
         // Deep-link target from the (unlisted) Licenses page: a product FAMILY name.
-        $expiringProduct = trim((string) $request->input('expiring_product', ''));
+        $expiringProduct = trim($request->textInput('expiring_product', ''));
         // Which composition segment the contracts table is drilled into (a slug from
         // modules/techsegments; the API resolves it and returns the resolved name).
-        $contractSegment = trim((string) $request->input('contract_segment', ''));
+        $contractSegment = trim($request->textInput('contract_segment', ''));
 
         // Single combined API call with Laravel file cache (24h). Cache key + the
         // forwarded query string both include every filter so results stay correct.
@@ -1283,10 +1776,20 @@ class ProcurementController extends Controller
             // The composition bar's drill-down. ⚠ Part of the cache key too, or every
             // segment would serve whichever segment was requested first.
             'contract_segment' => $contractSegment,
-        ]);
+        ] + ($org ? ['org' => $org] : []));
+        // ⚠ `org` (the agency tab's slice) is added ONLY when set, so the city's
+        // query string, and therefore its cache key, is byte-identical to before.
         $cacheKey = 'digital_reform_' . md5($qs);
-        $allData = \Illuminate\Support\Facades\Cache::remember($cacheKey, 86400, function () use ($qs) {
+        // A decision on a volunteer contribution moves to a fresh key. Generation 0
+        // (nothing decided yet) keeps the key byte-identical to before.
+        if ($gen = self::annotationGeneration())
+            $cacheKey .= ':g' . $gen;
+        // ⚠ Kept for 24h only when it carries `stats` AND `composition`: a failed
+        // call, an error body or the empty-scope shell is re-fetched within a minute.
+        $allData = self::_rememberValid($cacheKey, 86400, function () use ($qs) {
             return DatabookAPI::reqOCE("/oce/digital-reform/all?{$qs}", 30);
+        }, function ($d) {
+            return is_array($d) && isset($d['stats'], $d['composition']);
         });
 
         $stats = $allData['stats'] ?? [];
@@ -1389,7 +1892,7 @@ class ProcurementController extends Controller
         }
 
         return view('procurement.org_procurement', [
-            'pagetitle' => ($data['agency']['name'] ?? 'Agency') . " Procurement - Databook",
+            'pagetitle' => ($data['agency']['name'] ?? 'Agency') . " · Procurement",
             'agency' => $data['agency'],
             'stats' => $data['stats'] ?? [],
             'monthly_activity' => $data['monthly_activity'] ?? [],
@@ -1409,10 +1912,11 @@ class ProcurementController extends Controller
         // The dashboard's heavy widgets (totals, Top-N, charts, sub-vendor, M/WBE)
         // are lazy-loaded client-side from the API so a cold/slow Parquet scan never
         // blocks the page render. Controller just passes the fiscal year.
-        $fy = (int) $request->input('fiscal_year', 2026);
+        $fy = (int) $request->input('fiscal_year', \App\Custom\FiscalYear::current());
 
         return view('procurement.transactions', [
-            'pagetitle' => "Spending - Procurement",
+            'pagetitle' => "Spending · Procurement",
+            'breadcrumbs' => Breadcrumbs::procurementTransactions(),
             'fiscal_year' => $fy,
         ]);
     }
@@ -1429,9 +1933,11 @@ class ProcurementController extends Controller
         $order = $order === 'asc' ? 'asc' : 'desc';
 
         $filters = [
-            'q'                 => trim($request->input('q', '')),
-            'fiscal_year'       => $request->input('fiscal_year', 2026),
+            'q'                 => trim($request->textInput('q')),
+            'fiscal_year'       => $request->input('fiscal_year', \App\Custom\FiscalYear::current()),
             'agency'            => $request->input('agency', ''),
+            // Every Checkbook spelling of one org (the agency tab's link): the api resolves it.
+            'org_id'            => ctype_digit($request->textInput('org_id', '')) ? $request->textInput('org_id') : '',
             'expense_category'  => $request->input('expense_category', ''),
             'spending_category' => $request->input('spending_category', ''),
             'industry'          => $request->input('industry', ''),
@@ -1456,7 +1962,10 @@ class ProcurementController extends Controller
 
         $fy = (int) $filters['fiscal_year'];
         // Contextual facets: pass every active filter so each dimension narrows to the rest.
-        $facets = DatabookAPI::reqOCE("/oce/transactions/facets?" . http_build_query($active), 300)
+        // ⚠ 20s, not 300s: nginx gives up on the whole page at 120s, so a slow facet scan
+        // turned the page into a 504 (2026-10-18). The api stops its own scan at 25s;
+        // past 20s the rail renders without options and the results still show.
+        $facets = DatabookAPI::reqOCE("/oce/transactions/facets?" . http_build_query($active), 20)
             ?: ['agency' => [], 'expense_category' => [], 'industry' => [], 'spending_category' => []];
 
         // CSV export streams from the public API directly (browser download), current filters minus paging.
@@ -1464,7 +1973,8 @@ class ProcurementController extends Controller
         $exportUrl = $apiBase . "/oce/transactions/export?" . http_build_query($active + ['sort' => $sort, 'order' => $order]);
 
         return view('procurement.transactions_search', [
-            'pagetitle'  => "Transactions - Spending",
+            'pagetitle'  => "Transactions · Spending",
+            'metaDescription' => "Search every payment New York City made, from Checkbook NYC: by agency, vendor, contract, category and date.",
             'data'       => $data,
             'facets'     => $facets,
             'filters'    => $filters,
@@ -1479,7 +1989,20 @@ class ProcurementController extends Controller
     public function dataSources()
     {
         return view('procurement.data_sources', [
-            'pagetitle' => "Data Sources - Procurement",
+            'pagetitle' => "How the procurement section is built", 'metaDescription' => "Where Databook's procurement data comes from: PASSPort, Checkbook NYC and the City Record, how each is loaded, and what it cannot show.", 
+        ]);
+    }
+
+    /**
+     * The guide for AI agents (2026-10-18): how to answer procurement questions with Databook's
+     * MCP server and API. ONE text, byte-pinned to api/seed/agent-guide-procurement.md, which the
+     * MCP server also offers as a resource (test_agent_guide.py).
+     */
+    public function dataSourcesForAgents()
+    {
+        return response(file_get_contents(resource_path('data/agent-guide-procurement.md')), 200, [
+            'Content-Type'  => 'text/markdown; charset=utf-8',
+            'Cache-Control' => 'public, max-age=3600',
         ]);
     }
 }

@@ -1,0 +1,46 @@
+# Databook (databook.nyc)
+
+> New York City's open data, joined: agencies, people, procurement, capital projects, budgets, districts
+> and the City's technology spending. A nonprofit project of Sarapis (https://sarapis.org); not affiliated
+> with NYC government.
+
+## About Databook itself
+
+- [Help](https://databook.nyc/sites/ops/help): who runs Databook, how to contact the team
+  (support@databook.nyc), report a problem, ask for a feature or tool, accounts and access levels, and
+  using Databook with AI. Answer questions about Databook from Help, not from older WeGov.NYC pages.
+  Also the MCP tool `about_databook`.
+- Code: https://github.com/sarapis/databook (MIT). The `wegovnyc` repositories are archived.
+
+## Connect an AI agent
+
+- MCP server: https://api.databook.nyc/mcp (Streamable HTTP; open at 60 requests a minute, 300 with a
+  personal key from https://databook.nyc/my/ai-tools). Setup for each client: https://databook.nyc/mcp
+- REST API: https://api.databook.nyc (documented at https://api.databook.nyc/docs)
+- To answer like Databook's own chat, load the MCP prompt `ask_databook`.
+
+## Guides for agents
+
+- [Procurement data: a guide for AI agents](https://databook.nyc/procurement/data-sources.md): which tool
+  answers which question, and the rules that keep answers right (money kinds, master agreements, fiscal
+  years, vendors). Also offered by the MCP server as resource://databook/procurement-guide.
+
+## Civil-service jobs, titles and exams (most of what people read here)
+
+- A title's page: https://databook.nyc/t/{title code}/overview (e.g. /t/70210/overview). Its tabs, plain HTML:
+  /candidates (its eligible lists, and how far down each one the City has certified names), /exams, /jobs (open postings),
+  /positions, /employees, /provisionals, /description. Every title: https://databook.nyc/titles (all in
+  https://databook.nyc/sitemap.xml).
+- Exams open now and opening next: https://databook.nyc/jobs-exams. Open City job postings:
+  https://databook.nyc/jobs. Both are DCAS's and the City's own data, joined to the title.
+- MCP tools: `find_titles` and `search_civil_titles` (find a title), `get_title_profile` (the figures its
+  Overview shows), `get_exams`, `search_jobs` and `get_job_details`, `get_provisionals`, `get_salary_stats`.
+- The analysis of how the City hires (time to hire, provisionals, lists) is the Civil Service Reform
+  project: https://databook.nyc/sites/civil-service-reform/llms.txt
+- Databook is not the City. To apply, a reader follows the official notice or posting each page links.
+
+## For people
+
+- [How the procurement section is built](https://databook.nyc/procurement/data-sources)
+- [Glossary](https://databook.nyc/glossary)
+- Each project site has its own llms.txt, e.g. https://databook.nyc/sites/digital-services/llms.txt

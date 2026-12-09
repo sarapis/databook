@@ -1,0 +1,29 @@
+# The typed-sign job (docs/TYPED-STANDARDS.md): the api's code and dependencies plus
+# Node, the typedstandards wrapper (which runs @typedstandards/cli under Node) and
+# @typedstandards/host-core. A separate image so the api carries no Node.
+# Never started by `up` (compose profile "jobs"); run with
+#   docker compose run --rm --no-deps typed-sign <what> [--apply]
+
+FROM node:22.12.0-bookworm-slim AS node
+WORKDIR /typed
+COPY typed/package.json typed/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
+FROM python:3.14-slim
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /typed/node_modules /opt/typed/node_modules
+ENV PATH=/opt/typed/node_modules/.bin:$PATH \
+    TYPEDSTANDARDS_NODE=/usr/local/bin/node
+COPY dependencies typed-dependencies ./
+# uv installs the same pinned set as pip, ~7x faster (14.7s -> 2.2s for
+# `dependencies`, identical `pip freeze`; measured 2026-10-09). The binary is
+# copied from its pinned image; --compile-bytecode keeps pip's .pyc behaviour.
+COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /usr/local/bin/uv
+RUN uv pip install --system --no-cache --compile-bytecode -r dependencies -r typed-dependencies
+COPY . .
+RUN node --version && command -v typedstandards-host && \
+    python -c "import typedstandards as t; print('typedstandards', t.__version__, 'cli', t.cli_version())"
+CMD ["python", "sign_typed_records.py", "--help"]

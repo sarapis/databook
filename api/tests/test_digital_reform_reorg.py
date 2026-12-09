@@ -25,20 +25,21 @@ def test_every_old_url_redirects_to_its_new_home():
     routes = _read('app/routes/web.php')
     for old, target in (
         # /expiring WAS the queue, so it goes to the queue's own page (2026-09-23).
-        ("'/research/digital-reform/expiring'", 'research.digital-reform.review'),
-        ("'/research/digital-reform/licenses'", 'research.digital-reform.products'),
-        ("'/research/digital-reform/licenses/function/{cap}'", 'research.digital-reform.product-capability'),
-        ("'/research/digital-reform/licenses/{slug}'", 'research.digital-reform.product-family'),
+        # The queue, in the Workspace since 2026-10-07; its Opportunities task since step 6.
+        ("'/sites/digital-services/expiring'", 'WorkspaceMoves::renewals'),
+        ("'/sites/digital-services/licenses'", 'research.digital-reform.products'),
+        ("'/sites/digital-services/licenses/function/{cap}'", 'research.digital-reform.product-capability'),
+        ("'/sites/digital-services/licenses/{slug}'", 'research.digital-reform.product-family'),
     ):
         i = routes.find(old)
         assert i >= 0, f'the old path {old} has no route at all — old links 404'
         window = routes[i:i + 400]
-        assert 'redirect()' in window and target in window, \
+        assert 'redirect(' in window and target in window, \
             f'{old} does not redirect to {target}'
     # ⚠ Laravel matches in declaration order: the function/{cap} redirect must be
     # declared before the {slug} redirect or it is swallowed by it.
-    assert routes.index("'/research/digital-reform/licenses/function/{cap}'") \
-         < routes.index("'/research/digital-reform/licenses/{slug}'"), \
+    assert routes.index("'/sites/digital-services/licenses/function/{cap}'") \
+         < routes.index("'/sites/digital-services/licenses/{slug}'"), \
         'the capability redirect is declared after the slug redirect, which swallows it'
 
 
@@ -48,7 +49,7 @@ def test_the_nav_keeps_the_reorg_order_with_vendors_last():
     2026-09-14) the day after; a name that encodes a number goes stale the
     moment the thing it counts moves. The assertion below has always been about
     ORDER, which is what the owner decision actually was."""
-    nav = _read('app/resources/views/sub/menubar.blade.php')
+    nav = _read('app/app/Custom/SiteNav.php')  # the header's nav config lives in App\Custom\SiteNav since C1 (sub/menubar reads it)
     order = ['research.digital-reform.contracts', 'research.digital-reform.products',
              'research.digital-reform.agreements', 'research.digital-reform.vendors']
     idx = [nav.index(f"route('{r}')") for r in order]
@@ -110,8 +111,10 @@ def test_the_calendar_splits_ended_from_future_on_the_FULL_DATE():
     # hardcoded year. Sixth time this repo has paid for a scanner reading prose
     # as code.
     sql = fn[fn.index('select_safe(f"""'):fn.index('""") or []')]
-    assert 'TO_DATE(c.end_date' in sql and 'CURRENT_DATE' in sql, \
-        'the ended/future split is no longer a full-date comparison'
+    # The full-date test is licensewindow.sql_ended, the one owner (audit 2026-10-20,
+    # C9: the tile and this calendar disagreed by the 29 renewal-pending contracts).
+    assert "licensewindow.sql_ended('c')" in sql, \
+        'the ended/future split is no longer the one full-date rule'
     assert 'licensewindow.sql_clause' in sql, \
         "the calendar no longer counts the queue's window with the queue's own " \
         "predicate, so the two figures can drift apart"
@@ -226,6 +229,14 @@ def _oss():
     mod.licenseclass = lc
     assert lc.resolve('p', 'f', {}, {'f': {'class': 'software-licence'}})['class'] \
         == 'software-licence', 'the real licenseclass did not load'
+    # The same for contractkind: a mocked split_amounts zips to an EMPTY split.
+    ck_spec = importlib.util.spec_from_file_location(
+        '_real_contractkind', os.path.join(api, 'modules/contractkind.py'))
+    ck = importlib.util.module_from_spec(ck_spec)
+    ck_spec.loader.exec_module(ck)
+    mod.contractkind = ck
+    assert ck.is_master('MMA1-858-20231234') and not ck.is_master('20226000061'), \
+        'the real contractkind did not load'
     return mod
 
 
@@ -380,25 +391,34 @@ def test_an_untracked_master_is_never_rendered_as_zero_spend():
         'the untracked case lost its wording and will read as zero'
 
 
-def test_the_masters_drawdown_lookup_cannot_duplicate_an_agreement():
-    """⚠ checkbook_contract_meta is keyed on a normalized id; a plain join that
-    matched twice would duplicate the agreement and double its ceiling. Same rule
-    as #287's notice lookup."""
+def test_the_masters_spent_lookup_cannot_duplicate_an_agreement():
+    """Checkbook's figure comes from checkbook_master_spent (audit M1, 2026-10-20), joined
+    on its PRIMARY KEY master_id, so a LEFT JOIN cannot match twice and double a ceiling.
+    The old source, checkbook_contract_meta, is keyed on a normalized id that can repeat;
+    it must not come back (test_master_sources.py guards every reader)."""
     fn = _masters_fn()
-    assert 'LEFT JOIN LATERAL (' in fn and 'LIMIT 1' in fn, \
-        'the drawdown lookup is no longer a bounded lateral'
-    assert 'JOIN checkbook_contract_meta' not in fn, \
-        'a direct join against checkbook_contract_meta has appeared'
+    assert fn.count('LEFT JOIN checkbook_master_spent s') == 2, \
+        'both halves of the list must read Checkbook\'s figure from checkbook_master_spent'
+    assert "ON s.master_id = regexp_replace(upper(m.contract_id), '[^A-Z0-9]', '', 'g')" in fn, \
+        'the join must be on master_id, the table\'s primary key, or it can duplicate a row'
+    code = "\n".join(l for l in fn.split('"""', 2)[2].split("\n") if not l.strip().startswith('#'))
+    assert 'checkbook_contract_meta' not in code, \
+        'the superseded checkbook_contract_meta is read again'
 
 
 def test_the_page_states_the_mechanism_rather_than_asserting_it():
     """The numbers must come from the payload, not be typed into the copy — the
     typed-figure defect this repo has paid for repeatedly."""
     view = _read('app/resources/views/procurement/digital-reform-agreements.blade.php')
-    assert "$maDraw['drawn']" in view and "$maDraw['tracked']" in view, \
+    assert "$maCb['with_spending']" in view and "$maCb['spent_total']" in view, \
         'the mechanism section types its figures instead of reading them'
     fn = _masters_fn()
-    assert '"drawdown"' in fn, 'the payload no longer carries the drawdown counts'
+    assert '"checkbook": {"tracked": tracked, "with_spending": with_spending' in fn, \
+        'the payload no longer carries Checkbook\'s counts'
+    # ⚠ Audit M2: nothing is paid under a master's own id, so no count may say so.
+    import re as _re
+    prose = _re.sub(r'\{\{--.*?--\}\}', '', view, flags=_re.S)
+    assert 'show any' not in prose and '"drawdown"' not in fn
 
 
 # --------------------------------------------------- Phase 6: the section search
@@ -471,3 +491,60 @@ def test_the_search_is_scoped_to_the_section():
         'the Overview search box does not call the scoped endpoint'
     assert 'get/search' not in view, \
         'the Overview search box calls the site-wide endpoint'
+
+
+def test_the_open_source_bands_state_a_ceiling_apart_and_order_by_committed():
+    """Prod 2026-09-29: one Microsoft master's $57.0M ceiling made the reviewed band
+    read "$73.7M expiring" over $16.7M committed, and led the list on it."""
+    mod = _oss()
+    if mod is None:
+        import pytest
+        pytest.skip('router deps unavailable in this environment')
+    rows = [_row(family='Microsoft', contract_id='MMA1-858-20231234', value=57_000_000.0),
+            _row(family='Adobe', contract_id='20226000061', value=2_000_000.0)]
+    families = [{'key': 'Microsoft', 'slug': 'microsoft', 'value': 57e6, 'contracts': 1},
+                {'key': 'Adobe', 'slug': 'adobe', 'value': 2e6, 'contracts': 1}]
+    cands = {f: [{'candidate': 'LibreOffice', 'confidence': 'high'}] for f in ('Microsoft', 'Adobe')}
+    out = mod._oss_alternatives(rows, families, cands, {}, {})
+    cur = out['curated']
+    assert [r['family'] for r in cur] == ['Adobe', 'Microsoft'], 'ordered by a blend of ceiling and money'
+    ms = cur[1]
+    assert ms['expiring_committed'] == 0 and ms['expiring_ceiling'] == 57e6 and ms['expiring_masters'] == 1
+    tot = out['curated_total']
+    assert tot['expiring_committed'] == 2e6 and tot['expiring_ceiling'] == 57e6
+    assert tot['value'] == 59e6, 'the blended key must stay, unchanged in meaning'
+
+
+def test_the_close_match_total_counts_only_reviewed_strong_alternatives():
+    """O10 (civic-AI test set). Owner, 2026-10-02: licence money with a close
+    open-source match counts REVIEWED alternatives rated strong, in every year,
+    and nothing else -- not a partial, not a reviewed negative (no candidate),
+    and never a master's registered amount. The weekly auto matches are not even
+    loaded by the router, so they cannot reach the total (#146)."""
+    mod = _oss()
+    if mod is None:
+        import pytest
+        pytest.skip('router deps unavailable in this environment')
+
+    rows = [_row(family='Strong', expiring=False)]          # nothing renewing: still counted
+    families = [{'key': 'Strong', 'slug': 's', 'value': 5e6, 'authorized_limit': 9e9, 'contracts': 3},
+                {'key': 'Partial', 'slug': 'p', 'value': 7e6, 'contracts': 2},
+                {'key': 'Negative', 'slug': 'n', 'value': 11e6, 'contracts': 1}]
+    cand = lambda name, conf: {'candidate': name, 'candidate_kind': 'product', 'confidence': conf,
+                               'licence': 'MIT', 'gov_adopters': 1, 'url': '', 'why': ''}
+    candidates = {'Strong': [cand('QGIS', 'strong')], 'Partial': [cand('X', 'partial')],
+                  'Negative': [cand('', 'strong')]}
+    out = mod._oss_alternatives(rows, families, candidates, {}, {})
+    assert out['reviewed_strong'] == {'families': 1, 'contracts': 3, 'value': 5e6}
+
+
+def test_beat_09_types_no_open_source_figure():
+    """The storyboard typed "1,995" catalogue entries and "$19.06M" of matches
+    (an August run over unreviewed auto matches); both are now served."""
+    sb = open(os.path.join(ROOT, 'app/resources/views/procurement/partials/'
+                           'digital-services-storyboard.blade.php'), encoding='utf-8').read()
+    code = '\n'.join(l for l in sb.splitlines() if not l.lstrip().startswith('//'))   # comments may quote history
+    assert '19.06' not in code and '1,995' not in code
+    assert "$licStory['oss_strong']" in sb and "$licStory['catalogue_entries']" in sb
+    ctl = open(os.path.join(ROOT, 'app/app/Http/Controllers/ProcurementController.php'), encoding='utf-8').read()
+    assert "$lic['oss']['reviewed_strong']" in ctl and "$lic['catalogue']['entries']" in ctl

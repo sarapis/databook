@@ -4,15 +4,8 @@
 	<meta name="description" content="NYC Jobs Dashboard — current openings, civil service exams, salary data, and hiring trends" />
 	<style>
 		/* titles_overview — db-* design system. Only page-specific glue lives here;
-		   hero / stats / panels / list-items / cards / alert all use shared component classes. */
+		   stats / panels / list-items / cards / alert all use shared component classes. */
 
-		/* Hero headline metric (right block) */
-		.db-hero-metric { flex: 0 0 auto; text-align: right; min-width: 220px; }
-		.db-hero-metric .db-hero-figure { color: #fff; font-size: var(--db-text-5xl, 3.2rem); font-weight: var(--db-weight-bold); line-height: 1; font-variant-numeric: tabular-nums; }
-		.db-hero-metric .db-hero-figure-label { color: var(--db-accent); font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); margin-top: 6px; }
-		.db-hero-metric .db-btn-primary { margin-top: var(--db-space-2); background: var(--db-link); }
-		.db-hero-metric .db-btn-primary:hover { background: var(--db-link-hover); }
-		@media (max-width: 840px) { .db-hero-metric { text-align: left; min-width: 0; } }
 
 		/* Section head row */
 		.db-section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--db-space-1); margin-bottom: var(--db-space-2); }
@@ -58,43 +51,51 @@
 
 @section('content')
 
-{{-- Navy hero band (family-wide "Briefing" treatment) — carries the headline metric + CTA --}}
-<div class="db-hero">
-	<div class="inner_container">
-		<div class="container db-hero-inner">
-			<div class="db-hero-copy">
-				<div class="db-eyebrow" style="color:var(--db-accent);">Jobs &amp; Exams</div>
-				<h1>NYC Jobs Dashboard</h1>
-				<div class="db-alert db-alert-info mt-3">
-					<div class="db-alert-body">
-						<i class="bi bi-info-circle"></i> <strong>Scope:</strong> this is the City's
-						<strong>central careers portal</strong> only. Employers that run their own hiring
-						systems do not appear here &mdash; including the Department of Education, CUNY,
-						the Board of Elections, the City Council, the District Attorneys and the Borough
-						Presidents. So this is <strong>not a count of every City vacancy</strong>, and an
-						agency showing no openings may simply hire elsewhere.
-					</div>
-				</div>
+<div class="inner_container">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
 
-				<p>Current openings, civil-service exams, salaries, and hiring trends across New York City government — updated daily from official sources.</p>
-			</div>
-			<div class="db-hero-metric">
-				<div class="db-hero-figure gs_thousandscomma" id="trend-total">&mdash;</div>
-				<div class="db-hero-figure-label">Open Positions Now</div>
-				<a href="/jobs" class="db-btn db-btn-primary"><i class="bi bi-briefcase"></i> Browse all jobs</a>
+		<x-db.page-head title="Jobs Dashboard"
+			description="Openings on the City's central careers portal, civil service exams, salaries and hiring trends. NYC Open Data republishes the openings about once a week; Databook checks daily.">
+			<x-slot:actions>
+				<a href="/jobs" class="db-btn db-btn-primary db-btn-sm"><i class="bi bi-briefcase"></i> <span class="gs_thousandscomma" id="trend-total">&mdash;</span> open jobs</a>
+			</x-slot:actions>
+		</x-db.page-head>
+
+		{{-- The scope note (api/tests/test_jobs_scope_note.py). On a phone it filled 464px
+		     of an 844px screen (2026-10-29): there the named exclusions fold behind a
+		     button and the claim stays. Folded only by the script, so with none, and on
+		     any wider screen, the note reads as written. --}}
+		<div class="db-alert db-alert-info mb-3">
+			<div class="db-alert-body db-scope-fold" id="jobsScope">
+				<i class="bi bi-info-circle"></i> <strong>Scope:</strong> this is the City's
+				<strong>central careers portal</strong> only.<span class="db-scope-detail"> Employers that run their own hiring
+				systems do not post here &mdash; including the Department of Education, CUNY,
+				the Board of Elections and the City Council &mdash; and some other offices post only
+				some of their jobs here.</span> So this is <strong>not a count of every City vacancy</strong>, and an
+				agency showing no openings may simply hire elsewhere.
+				<button type="button" class="db-scope-more" aria-expanded="false" aria-controls="jobsScope">Which employers are missing</button>
 			</div>
 		</div>
-	</div>
-</div>
+		<script>
+		(function () {
+			var n = document.getElementById('jobsScope');
+			if (!n) return;
+			n.classList.add('js-fold');
+			n.querySelector('.db-scope-more').addEventListener('click', function () {
+				n.classList.add('is-open');
+				this.setAttribute('aria-expanded', 'true');
+			});
+		})();
+		</script>
 
-<div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-4); padding-bottom: var(--db-space-5);">
 
 		{{-- ACTIVE EXAM BANNER --}}
 		<div id="exam-alert-banner" class="db-alert db-alert-success" style="display:none; margin-bottom: var(--db-space-3);">
 			<i class="bi bi-lightning-charge-fill"></i>
 			<div class="db-alert-body">
 				<strong><span id="banner-count">0</span> Civil Service Exams Accepting Applications Now</strong>
+				{{-- DCAS does not update its schedule in real time (an agency user, 2026-11-14). --}}
+				<span class="small">(based on NYC Open Data, which may be out of date)</span>
 				<div style="margin-top:4px;">Apply before the filing period closes:</div>
 				<div class="db-tags" id="banner-exams" style="margin-top: var(--db-space-1);"></div>
 			</div>
@@ -118,9 +119,9 @@
 				<div class="db-stat-sub">competitive titles</div>
 			</div>
 			<div class="db-stat">
-				<div class="db-stat-label"><i class="bi bi-briefcase"></i> Total Openings</div>
+				<div class="db-stat-label"><i class="bi bi-briefcase"></i> Open Jobs</div>
 				<div class="db-stat-value gs_thousandscomma" id="stat-total">&mdash;</div>
-				<div class="db-stat-sub">across all agencies</div>
+				<div class="db-stat-sub">each posting once, all agencies</div>
 			</div>
 		</div>
 
@@ -236,11 +237,11 @@
 			<div class="row g-3">
 				@foreach(array_slice($data['top_lists']['agencies'], 0, 8) as $row)
 				<div class="col-md-3 col-sm-6">
-					<a href="{!! route('title', ['id' => $row['Title Code']]) !!}" class="text-decoration-none">
+					<a href="{{ route('title', ['id' => $row['Title Code']]) }}" class="text-decoration-none">
 						<div class="db-card is-hoverable h-100">
 							<div class="db-card-body">
-								<div class="db-title-card-name" title="{!! $row['Title Description'] !!}">{!! $row['Title Description'] !!}</div>
-								<div class="db-title-card-code">{!! $row['Title Code'] !!}</div>
+								<div class="db-title-card-name" title="{{ $row['Title Description'] }}">{{ $row['Title Description'] }}</div>
+								<div class="db-title-card-code">{{ $row['Title Code'] }}</div>
 								<div class="db-title-card-foot">
 									<span class="db-title-card-salary">${{ number_format($row['Minimum Salary']) }} – ${{ number_format($row['Maximum Salary']) }}</span>
 									<span class="db-title-card-pos">{!! number_format($row['Total Positions using this Title']) !!} pos.</span>
@@ -302,17 +303,16 @@
 	</div>
 </div>
 
+<script src="{{ asset('js/db-job-postings.js') }}?v={{ filemtime(public_path('js/db-job-postings.js')) }}"></script>
 <script>
 $(document).ready(function() {
-	var API = 'https://data.cityofnewyork.us/resource/4ptz-hmtc.json';
+	// Databook's copy of DCAS's exam schedule: one row per application window (test_exam_schedule.py).
+	var API = {{ Js::from($examsUrl) }};
 	var TODAY = new Date().toISOString().substring(0, 10);
 	var YEAR = new Date().getFullYear().toString();
 
 	function fmtDate(d) {
-		if (!d) return '—';
-		var dt = new Date(d);
-		var m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-		return m[dt.getMonth()] + ' ' + dt.getDate() + ', ' + dt.getFullYear();
+		return DBDate.date(d) || '—';
 	}
 	function daysUntil(d) {
 		if (!d) return null;
@@ -345,7 +345,8 @@ $(document).ready(function() {
 	function slugify(str) {
 		return (str||'').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 	}
-	function noeUrl(n) { return 'https://a856-exams.nyc.gov/OASysWeb/noe/' + YEAR + n + '000.pdf'; }
+	// The api's link (modules/examschedule.noe_url: the fiscal year of the open date).
+	function noeUrl(r) { return (r && r.noe_url) || 'https://www.nyc.gov/site/dcas/employment/take-an-exam.page'; }
 	function applyUrl(n) { return 'https://a856-exams.nyc.gov/OASysWeb/login?returnUrl=%2Fexam-application%2F' + n; }
 
 	// Title matching
@@ -382,12 +383,13 @@ $(document).ready(function() {
 	}
 
 	// Load titles for matching
-	$.getJSON('https://data.cityofnewyork.us/resource/nzjr-3966.json?$limit=50000&$select=title,descr,min_rate,max_rate', function(data) {
-		data.forEach(function(r) {
-			var desc = (r.descr || '').toUpperCase().trim();
-			var code = r.title || '';
+	$.getJSON({{ Js::from($titlesUrl) }}, function(resp) {
+		// Databook's copy of the civil service titles (nyccivilservicetitles, NYC Open Data nzjr-3966).
+		((resp && resp.rows) || []).forEach(function(r) {
+			var desc = (r['Title Description'] || '').toUpperCase().trim();
+			var code = r['Title Code'] || '';
 			if (desc && code) {
-				var entry = {code: code, descr: desc, min_rate: r.min_rate, max_rate: r.max_rate};
+				var entry = {code: code, descr: desc, min_rate: r['Minimum Salary Rate'], max_rate: r['Maximum Salary Rate']};
 				titleExact[desc] = entry;
 				titleDescrs.push(entry);
 			}
@@ -402,13 +404,9 @@ $(document).ready(function() {
 	});
 
 	// Load exams
-	$.getJSON(API + '?$limit=50000', function(rawData) {
-		var map = {};
-		rawData.forEach(function(r) {
-			var k = r.exam_number;
-			if (!map[k] || (r.data_current_as_of || '') > (map[k].data_current_as_of || '')) map[k] = r;
-		});
-		var data = Object.values(map);
+	$.getJSON(API, function(resp) {
+		// Already one row per application window; never re-deduplicate on the number.
+		var data = (resp && resp.rows) || [];
 		var now = [], future = [];
 
 		data.forEach(function(r) {
@@ -438,7 +436,7 @@ $(document).ready(function() {
 			now.forEach(function(r) {
 				var days = daysUntil(r.application_period_end_date);
 				var label = (r.exam_title || '') + (days !== null ? ' (' + days + 'd left)' : '');
-				bannerHtml += '<a class="db-tag" href="' + noeUrl(r.exam_number) + '" target="_blank"><i class="bi bi-file-earmark-pdf"></i> ' + label + '</a>';
+				bannerHtml += '<a class="db-tag" href="' + noeUrl(r) + '" target="_blank"><i class="bi bi-file-earmark-pdf"></i> ' + label + '</a>';
 			});
 			$('#banner-exams').html(bannerHtml);
 			$('#exam-alert-banner').css('display', 'flex');
@@ -461,7 +459,7 @@ $(document).ready(function() {
 				'</div>' +
 				(dateText ? '<div class="db-list-item-aside is-swap">' + dateText + '</div>' : '') +
 				'<div class="db-list-item-actions">' +
-				'<a class="db-btn db-btn-outline db-btn-sm" href="' + noeUrl(r.exam_number) + '" target="_blank"><i class="bi bi-file-earmark-pdf"></i> Notice</a>' +
+				'<a class="db-btn db-btn-outline db-btn-sm" href="' + noeUrl(r) + '" target="_blank"><i class="bi bi-file-earmark-pdf"></i> Notice</a>' +
 				'<a class="db-btn db-btn-primary db-btn-sm" href="' + applyUrl(r.exam_number) + '" target="_blank"><i class="bi bi-pencil"></i> Apply</a>' +
 				'<a class="db-btn db-btn-ghost db-btn-sm" href="' + titleHref + '" data-exam-resolve="' + esc + '"><i class="bi bi-person-badge"></i> Title</a>' +
 				'</div></div>';
@@ -501,7 +499,10 @@ $(document).ready(function() {
 
 	function processJobs(jobs) {
 		$('#jobs-loading').hide();
-		var allNorm = jobs.map(normalizeJob);
+		// Each open posting once, as /jobs counts it (js/db-job-postings.js): the rows are listings,
+		// most posted both internally and externally, and the Dashboard read 2,686 beside /jobs'
+		// 1,176 (option from the 2026-11-17 review, entry 3).
+		var allNorm = DBJobPostings.fold(jobs.map(normalizeJob)).open;
 		var external = [], internal = [], recent = [];
 		var agencyCount = {}, catCount = {};
 		var salaryBuckets = [0,0,0,0,0,0,0,0]; // <30k, 30-50, 50-70, 70-90, 90-110, 110-130, 130-150, 150+
@@ -513,7 +514,8 @@ $(document).ready(function() {
 		allNorm.forEach(function(j) {
 			var isHourly = j.salaryFreq.toLowerCase() !== 'annual';
 			var isStudent = j.careerLevel.toLowerCase() === 'student';
-			var isInternal = j.postingType.toLowerCase().indexOf('internal') >= 0;
+			// A posting listed externally at all is open to everyone; "Internal" is internal-only.
+			var isInternal = j.postingTypes.indexOf('External') < 0 && j.postingType.toLowerCase().indexOf('internal') >= 0;
 
 			// Classify for panels
 			if (isInternal) internal.push(j);
@@ -661,18 +663,18 @@ $(document).ready(function() {
 		$('#salary-chart-area').html(chartHtml);
 	}
 
-	// Try Databook API first, fall back to Socrata
-	fapireq('{!! $jobsUrl !!}', function(resp) {
-		var jobs = resp.data || [];
-		if (jobs.length > 0) {
+	// Databook's copy of NYC Jobs only (test_jobs_dashboard_reads_databook.py). Until
+	// 2026-10-19 an empty or failed answer fell back to Socrata kpav-sd4t live in the
+	// browser: City data around Databook's copy and its provenance, and a failed call
+	// was indistinguishable from "no postings". Now each says what it is.
+	fapireq({{ Js::from($jobsUrl) }}, function(resp) {
+		var jobs = Array.isArray(resp.data) ? resp.data : [];
+		if (resp.error || resp.unexpected) {
+			$('#jobs-loading').html('<div class="text-danger">The job postings could not be loaded just now. Try again in a minute.</div>');
+		} else if (jobs.length > 0) {
 			processJobs(jobs);
 		} else {
-			// Fallback to Socrata API
-			$.getJSON('https://data.cityofnewyork.us/resource/kpav-sd4t.json?$limit=5000&$order=posting_date DESC', function(sJobs) {
-				processJobs(sJobs);
-			}).fail(function() {
-				$('#jobs-loading').html('<div class="text-danger">Failed to load job data.</div>');
-			});
+			$('#jobs-loading').html('<div class="db-muted">No job postings in Databook’s copy of NYC Jobs right now.</div>');
 		}
 	});
 });

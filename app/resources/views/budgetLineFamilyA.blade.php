@@ -20,15 +20,7 @@
 		return ['code' => $c, 'title' => null, 'projects' => null];
 	}, $lines);
 
-	$fmtM = function ($v) {
-		// ⚠ `null` is "the City publishes no such figure" and `0` is a published
-		// zero — rendering both as "$0" turns an absence into a claim.
-		if ($v === null || $v === '' || !is_numeric($v)) return 'Not published';
-		$v = (float) $v;
-		if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-		if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-		return '$' . number_format($v);
-	};
+	$fmtM = fn ($v) => \App\Custom\Money::short($v, 'Not published');
 	// ⚠⚠ SUMMED IN PHP FROM THE SERVED ROWS, not recomputed from another source.
 	// Two independent computations of one number is the defect this whole
 	// section was rebuilt to end. `null` is SKIPPED, never added as zero.
@@ -154,10 +146,10 @@
 			});
 
 			$('#myTable').DataTable({
-				ajax: function (url, cb) { fapireq("{!! $prjsUrl !!}", cb) },
+				ajax: function (url, cb) { fapireq({{ Js::from($prjsUrl) }}, cb) },
 				deferRender: true,
 				pageLength: 25,
-				order: {!! json_encode($details['order']) !!},
+				order: {{ Js::from($details['order']) }},
 				columns: [
 					@foreach ($details['flds'] as $i=>$f)
 						@if ($i > 0),@endif

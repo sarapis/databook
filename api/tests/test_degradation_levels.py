@@ -59,6 +59,45 @@ INVENTORY = {
     # ERROR here would alert on a correct fresh environment. The thing that WOULD
     # deserve an event — the spend map failing outright — is already declared
     # below as "[contracts] spend-map build failed".
+    # ⚠ The agency tab's web estate. WARNING: the endpoint returns
+    # `available: false`, the tab says the estate is not loaded, and nothing else
+    # reads these tables; an absent table is also the state before the first
+    # load_web_estate.py --apply. A STALE load is the failure that matters, and
+    # the monthly pull's staleness check owns that, not this except.
+    # ⚠ The Agencies index. A missing web estate costs one column (hosts read 0)
+    # on a table whose other figures are all present, and absent tables are the
+    # pre-load state: WARNING. A failed BUILD removes the whole page: ERROR.
+    "[oce] agency index: web estate unavailable: {}":
+        ("warning", "one column on the Agencies index reads 0; absent tables are the pre-load state"),
+    "[oce] agency index build failed: {}":
+        ("error", "the whole Agencies index is unavailable"),
+    # The Digital tab scope's estate half (2026-10-01): orgs with hosts and no
+    # contracts lose their estate-only tab until the next scope fetch; every
+    # contract-scope tab is unaffected. Absent tables are the pre-load state.
+    "[oce] agency orgs: web estate unavailable: {}":
+        ("warning", "estate-only Digital tabs disappear; contract-scope tabs are "
+                    "unaffected and absent tables are the pre-load state"),
+    # The Master agreements list's "Paid through its orders" column (2026-10-17): one column
+    # reads "not tracked here"; absent tables are the state before the job's first run.
+    "[oce] master order totals unavailable: {}":
+        ("warning", "one column on the Master agreements list reads not tracked; absent "
+                    "tables are the state before refresh_master_orders.py first writes them"),
+    # The Open source the City runs page (2026-11-02) reads ONLY the estate, so a
+    # failed read empties the whole page for everyone: ERROR. Prod always has the tables.
+    # Its product facts seed: every licence reads "not checked yet"; the list itself is intact.
+    "[oce] oss products seed unreadable: %s":
+        ("warning", "every licence on the open-source page reads not checked yet; the list is intact"),
+    # The org's own website on its Digital tab: the band renders without that one card.
+    "[oce] agency web estate: org website unavailable: {}":
+        ("warning", "the Web estate band shows no Website card; the hosts are intact"),
+    "[oce] open source in use: web estate unavailable: {}":
+        ("error", "the whole Open source the City runs page says it is unavailable"),
+    # The web estate index, likewise one read for the whole page.
+    "[oce] web estate index: web estate unavailable: {}":
+        ("error", "the whole City web estate index says it is unavailable"),
+    "[oce] web estate unavailable: {}":
+        ("warning", "one band on one tab says the estate is not loaded; absent "
+                    "tables are the pre-load state"),
     "[contracts] precomputed spend map unavailable: {}":
         ("warning", "falls back to the live background DuckDB scan; the page is "
                     "slower, not wrong, and an absent table is the pre-build state"),
@@ -74,6 +113,11 @@ INVENTORY = {
         ("warning", "the call-center lens reports itself unavailable and the "
                     "page says so; no other surface reads this seed, and the "
                     "only worse option is silently falling back to a pattern"),
+    "[contract %s] amended term unavailable: %s":
+        ("warning", "ONE contract page shows the contract row's term without the "
+                    "Amended term flag; the expected cause is the window between "
+                    "the api deploy and the contracts reload that adds "
+                    "registration_date, which heals on that reload"),
     "[contract {}] related-contracts lookup failed: {}":
         ("warning", "the Related contracts block disappears from ONE contract "
                     "page; every other section still renders, and the block is "
@@ -201,6 +245,9 @@ INVENTORY = {
     "[oce] org vendor-activity lookup failed for {}: {}":
         ("warning", "one org's procurement block, and it returns an explicit "
                     "`available: False` the page can react to"),
+    "[spending] agency spellings for org {} failed: {}":
+        ("warning", "one agency's spending lens; it falls back to the name match it "
+                    "used before org_id existed, and the next request retries"),
     "[spending] schema probe failed; assuming base columns: {}":
         ("warning", "has a declared fallback — it assumes the base column set "
                     "and says so"),

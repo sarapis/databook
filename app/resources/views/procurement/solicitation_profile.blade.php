@@ -32,26 +32,26 @@
                 <div class="db-stat-value">{{ $stats['contract_count'] ?? 0 }}</div>
             </div>
             <div class="db-stat is-accent">
-                <div class="db-stat-label">Total Awarded @include('procurement.partials.source_badge', ['source' => 'mocs'])</div>
-                <div class="db-stat-value">${{ number_format($stats['total_awarded'] ?? 0) }}</div>
+                <div class="db-stat-label">Committed @include('procurement.partials.source_badge', ['source' => 'mocs'])</div>
+                <div class="db-stat-value" title="${{ number_format($stats['total_awarded'] ?? 0) }}">{{ \App\Custom\Money::short($stats['total_awarded'] ?? 0) }}</div>
+                @if ((float) ($stats['total_ceiling'] ?? 0) > 0)
+                <div class="db-stat-sub" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">+ ${{ number_format($stats['total_ceiling']) }} registered amount, not added</div>
+                @endif
             </div>
             <div class="db-stat">
                 <div class="db-stat-label">Due Date</div>
-                <div class="db-stat-value" style="font-size: var(--db-text-lg);">{{ $solicitation['due_date'] ?? 'TBD' }}</div>
+                <div class="db-stat-value" style="font-size: var(--db-text-lg);">{{ \App\Custom\DateText::date($solicitation['due_date'] ?? null) ?? 'TBD' }}</div>
             </div>
         </div>
 
         <div class="row">
             {{-- Contents sidebar --}}
-            <div class="col-md-3 d-none d-md-block">
-                <nav class="db-toc">
-                    <div class="db-toc-title">Contents</div>
-                    <a class="is-active" href="#details">Details</a>
-                    <a href="#contracts">Resulting Contracts <span class="db-badge db-badge-neutral">{{ count($contracts) }}</span></a>
-                    @if(count($relatedNotices ?? []) > 0)
-                    <a href="#notices">City Record Notices <span class="db-badge db-badge-neutral">{{ count($relatedNotices) }}</span></a>
-                    @endif
-                </nav>
+            @php
+                $toc = [['details', 'Details'], ['id' => 'contracts', 'label' => 'Resulting Contracts', 'badge' => count($contracts)]];
+                if (count($relatedNotices ?? []) > 0) $toc[] = ['id' => 'notices', 'label' => 'City Record Notices', 'badge' => count($relatedNotices)];
+            @endphp
+            <div class="col-md-3">
+                <x-db.toc :items="$toc" />
             </div>
 
             {{-- Main content --}}
@@ -65,9 +65,9 @@
                             <dt>Status</dt>
                             <dd>{{ $solicitation['rfx_status'] ?? 'N/A' }}</dd>
                             <dt>Release Date</dt>
-                            <dd>{{ $solicitation['release_date'] ?? 'N/A' }}</dd>
+                            <dd>{{ \App\Custom\DateText::date($solicitation['release_date'] ?? null) ?? 'N/A' }}</dd>
                             <dt>Due Date</dt>
-                            <dd>{{ $solicitation['due_date'] ?? 'TBD' }}</dd>
+                            <dd>{{ \App\Custom\DateText::date($solicitation['due_date'] ?? null) ?? 'TBD' }}</dd>
                             <dt>Industry</dt>
                             <dd>{{ $solicitation['industry'] ?? 'N/A' }}</dd>
                             <dt>Procurement Method</dt>
@@ -92,16 +92,18 @@
                                         <th>Contract ID</th>
                                         <th>Title</th>
                                         <th>Vendor</th>
-                                        <th class="db-num">Award Amount @include('procurement.partials.source_badge', ['source' => 'mocs'])</th>
+                                        <th class="db-num">Value @include('procurement.partials.source_badge', ['source' => 'mocs'])</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     @foreach($contracts as $c)
                                     <tr>
-                                        <td><a href="{{ route('procurement.contract', ['id' => $c['ctr_id']]) }}" class="fw-semibold">{{ $c['contract_id'] ?? 'N/A' }}</a></td>
+                                        @php [$amtText, $amtNote] = \App\Custom\ContractAmount::cell($c, fn ($v) => '$' . number_format($v)); @endphp
+                                        <td><a href="{{ route('procurement.contract', ['id' => $c['ctr_id']]) }}" class="fw-semibold">{{ $c['contract_id'] ?? 'In approval' }}</a></td>
                                         <td class="text-muted">{{ $c['contract_title'] ?? '' }}</td>
                                         <td>{{ $c['vendor_name'] ?? 'N/A' }}</td>
-                                        <td class="db-num fw-semibold">${{ number_format($c['award_amount'] ?? 0) }}</td>
+                                        <td class="db-num fw-semibold">@if ($amtText === 'Not registered')<span class="text-muted fw-normal">{{ $amtText }}</span>@else{{ $amtText }}@endif
+                                            @if (($c['amount_kind'] ?? '') === 'ceiling')<div class="small text-muted fw-normal" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">registered amount, not spend</div>@elseif ($amtNote !== '')<div class="small text-muted fw-normal">{{ $amtNote }}</div>@endif</td>
                                     </tr>
                                     @endforeach
                                 </tbody>
@@ -109,7 +111,7 @@
                         </div>
                     </div>
                     @else
-                    <div class="db-empty"><div class="db-empty-title">No linked contracts</div><div class="db-empty-text">No contracts found linked to this EPIN.</div></div>
+                    <div class="db-empty"><div class="db-empty-title">No linked contracts</div><div class="db-empty-text">No registered contract has been awarded from this solicitation yet.</div></div>
                     @endif
                 </div>
 

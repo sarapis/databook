@@ -1,0 +1,73 @@
+{
+  "_about": [
+    "Reports and coverage that discuss City contracts, shown beside a contract on the review list and on its own page (owner, 2026-10-19).",
+    "ONE owner of the rules: api/modules/mentions.py. A source attaches to a contract in one of three ways, and the page says which:",
+    "  cites   the source prints the contract's number; matched by the number's last 11 digits, never by a name.",
+    "  named   the source names the contract by vendor, agency and amount or start date, but prints no number. Each is listed",
+    "          with the facts it was matched on, and reaches the site only through a reviewed change to this file.",
+    "  covers  the source is about a whole class of contracts (a method, in a date window), not one: shown as 'covered by'.",
+    "News coverage (kind 'press') is welcome, labelled as press, and added only as `named` or `cites`, never by rule.",
+    "Never add a source because of a vendor NAME alone: a name is not an identifier (modules/vendorids)."
+  ],
+  "sources": [
+    {
+      "id": "comptroller-2024-02-27-asylum-staffing",
+      "kind": "comptroller",
+      "publisher": "NYC Comptroller",
+      "title": "Asylum Seeker Staffing Contract Comparison and Review",
+      "date": "2024-02-27",
+      "url": "https://comptroller.nyc.gov/reports/asylum-seeker-staffing-contract-comparison-and-review/",
+      "summary": "Compares the hourly rates four emergency asylum-response staffing contracts charged for similar positions.",
+      "cites": ["20238804225", "20238805283", "20248801265", "20248801671", "20220805113"]
+    },
+    {
+      "id": "comptroller-2023-11-30-rethinking-emergency",
+      "kind": "comptroller",
+      "publisher": "NYC Comptroller",
+      "title": "Rethinking Emergency Procurements",
+      "date": "2023-11-30",
+      "url": "https://comptroller.nyc.gov/reports/rethinking-emergency-procurements/",
+      "summary": "Reviews the 292 emergency contracts registered from January 2022 through September 2023 and recommends competition where emergencies run long.",
+      "covers": {"procurement_method": "Emergency", "registered_from": "2022-01-01", "registered_to": "2023-09-30"},
+      "named": [
+        {"contract_id": "CT1-806-20248801671", "matched_on": "vendor Rapid Reliable Testing NY (DocGo), HPD, $432 million"}
+      ]
+    },
+    {
+      "id": "comptroller-2023-09-05-docgo-declined",
+      "kind": "comptroller",
+      "publisher": "NYC Comptroller",
+      "title": "NYC Comptroller Lander Declines to Approve $432 Million DocGo Contract for Work on Asylum Seeker Emergency",
+      "date": "2023-09-05",
+      "url": "https://comptroller.nyc.gov/newsroom/nyc-comptroller-lander-declines-to-approve-432-million-docgo-contract-for-work-on-asylum-seeker-emergency",
+      "summary": "The Comptroller returned this contract without registering it; Databook's records show it registered on 2023-09-15.",
+      "named": [
+        {"contract_id": "CT1-806-20248801671", "matched_on": "vendor DocGo (Rapid Reliable Testing NY), HPD, $432 million, emergency"}
+      ]
+    },
+    {
+      "id": "comptroller-2024-08-06-docgo-audit",
+      "kind": "comptroller",
+      "publisher": "NYC Comptroller",
+      "title": "Audit of the Department of Housing Preservation and Development's Oversight of Its Contract with Rapid Reliable Testing NY LLC (aka DocGo)",
+      "date": "2024-08-06",
+      "url": "https://comptroller.nyc.gov/reports/audit-of-the-department-of-housing-preservation-and-developments-oversight-of-its-contract-with-rapid-reliable-testing-ny-llc-aka-docgo",
+      "summary": "An audit of how the agency monitored the services delivered under this contract.",
+      "named": [
+        {"contract_id": "CT1-806-20248801671", "matched_on": "vendor Rapid Reliable Testing NY, HPD, one-year emergency contract negotiated May 2023 (Databook: starts 2023-05-05)"}
+      ]
+    },
+    {
+      "id": "comptroller-2022-11-01-slsco-vaccination-sites",
+      "kind": "comptroller",
+      "publisher": "NYC Comptroller",
+      "title": "Audit on New York City Emergency Management's Oversight of SLSCO LP for Property Management Services at COVID-19 Vaccination Sites (FP22-082A)",
+      "date": "2022-11-01",
+      "url": "https://comptroller.nyc.gov/wp-content/uploads/documents/FP22_082A.pdf",
+      "summary": "An audit of the agency's oversight of payments under this contract.",
+      "named": [
+        {"contract_id": "CT1-017-20211419202", "matched_on": "vendor SLSCO LP, NYC Emergency Management, contract beginning 2021-03-03 (Databook: starts 2021-03-03)"}
+      ]
+    }
+  ]
+}

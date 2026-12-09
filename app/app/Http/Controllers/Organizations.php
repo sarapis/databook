@@ -10,9 +10,11 @@ use App\Custom\Breadcrumbs;
 use App\Custom\CapProjectsBuilder;
 use App\Custom\CapProjectsBuilder2024;
 use App\Custom\DatabookAPI;
+use App\Custom\LastGood;
 use App\Custom\Schema;
 use App\Custom\OrgChart;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Cache;
 
 
 class Organizations extends Controller
@@ -24,13 +26,22 @@ class Organizations extends Controller
 	 */
 	public function root()
 	{
-		try {
-			$dates = DatabookAPI::req('/get/capitalprojects/dates');
-			$date = ($dates && isset($dates[0]['PUB_DATE'])) ? $dates[0]['PUB_DATE'] : '2024-01-01';
-		} catch (\Exception $e) {
-			// If API call fails, use default date
-			$date = '2024-01-01';
-		}
+		// The home page must never wait on a slow api: a white page after every
+		// api restart (2026-10-04). Its two api payloads are cached for 10 minutes,
+		// fetched TOGETHER with a 1.5s limit (so a busy api costs 1.5s, not 3s),
+		// and fall back to the last good one (App\Custom\LastGood). A
+		// `/get/capitalprojects/dates` call that used to lead here is gone: the
+		// view never read its result, and it cost up to 5s.
+		// An `{"error": …}` body (the api's 503 no-store) is never data either.
+		$served = fn ($d) => is_array($d) && $d && !isset($d['detail']) && !isset($d['error']) && ($d['available'] ?? true) !== false;
+		$api = LastGood::fetchMany([
+			'home:capital-overview' => '/get/capital/overview',
+			'home:globstats' => '/pipeline/globstats',
+			// The civil-service band (owner, 2026-10-27): open exams and the next to open.
+			'home:exams-now' => '/get/exams/now',
+			// News from the City (docs/PROJECT-NEWS-PLAN.md §7): every newsroom's releases, never a board's.
+			'home:city-news' => '/oce/city-news',
+		], 600, fn (array $uris) => DatabookAPI::reqOCEMany($uris, 1.5), $served);
 		return view('root', [
 			'breadcrumbs' => Breadcrumbs::root(),
 			// >> THE HOME CAPITAL CARD IS OFF THE RETIRED SERIES (Phase 4).
@@ -40,7 +51,9 @@ class Organizations extends Controller
 			// tracked / 12,929 in the current plan. Their three hydration URLs
 			// are removed with the tiles - leaving a URL for an id the page no
 			// longer renders is how `loadTableStat` throws on every load.
-			'capital' => DatabookAPI::reqOCE('/get/capital/overview'),
+			'capital' => $api['home:capital-overview'],
+			'exams' => $api['home:exams-now'] ?? null,
+			'cityNews' => \App\Custom\OrgNews::cityNews($api['home:city-news'] ?? null),
 			// ⚠⚠ THE OTHER FIVE `pstats-*` URLs AND `tblStatsUrl` ARE GONE TOO, and
 			// they were the same defect one step further along: the home page
 			// renders NONE of `over_budg_am`, `long_no`, `over_budg_no`,
@@ -52,9 +65,10 @@ class Organizations extends Controller
 			// which surfaces read the retired series, and dead config naming
 			// `#over_budg_am` on the front page is the most expensive place to
 			// leave that question open.
-			'globStats' => DatabookAPI::reqOCE('/pipeline/globstats') ?: json_decode(file_get_contents(public_path('data/globStats.json')), true),
+			'globStats' => $api['home:globstats']
+				?: json_decode(file_get_contents(public_path('data/globStats.json')), true),
 			####### seo ########
-			'pagetitle' => "NYC DataBook - Open Data Application for New York City Government Transparency",
+			'pagetitle' => "How NYC government works, from its open data",
 			'articles' => (new \App\Services\PayloadService())->getLatestArticles(3, 'Databook'),
 		]);
 	}
@@ -71,7 +85,7 @@ class Organizations extends Controller
 		return view('about', [
 			#'breadcrumbs' => Breadcrumbs::about(),
 			####### seo ########
-			'pagetitle' => "About NYC Databook - Award-Winning Open Data NYC Government Transparency App",
+			'pagetitle' => "About",
 			'datasets' => $ds->all_data_sources(DatabookAPI::req('/get/datasets/all')),
 			'slist' => $ds->list,
 			'allDS' => $ds->dd,
@@ -111,31 +125,27 @@ class Organizations extends Controller
 			'chartView' => $view,
 			'chartCounts' => $counts,
 			'defType' => $_GET['type'] ?? 'City Agency',
-			'defTag' => $_GET['tag'] ?? null,
 			'defSearch' => $_GET['search'] ?? null,
 			'defId' => $id,
 			####### seo ########
-			'pagetitle' => "City Agency & Organizations - Open Data Driven Profiles by NYC Databook",
+			'pagetitle' => "NYC agencies and organizations",
 		]);
 	}
 
 
 	/**
-	 * Show organizations list.
-	 *
-	 * @return \Illuminate\View\View
+	 * The Organizations overview, the section's home (owner, 2026-10-29): the four lists,
+	 * how many records the two directories hold, and All Organizations by kind. It COMPUTES
+	 * NOTHING: /get/orgs/overview counts over the lists' own predicates (orgfilter.overview).
+	 * With the api down it still leads to every list, without the counts.
 	 */
-	public function orgsDirectory()
+	public function overview()
 	{
-		return view('orgsDirectory', [
-			'url' => DatabookAPI::url('/get/orgs/directory'),
-			'breadcrumbs' => Breadcrumbs::orgs(),
-			'defType' => $_GET['type'] ?? 'City Agency',
-			'defTag' => $_GET['tag'] ?? null,
-			'defSearch' => $_GET['search'] ?? null,
-			'globStats' => DatabookAPI::reqOCE('/pipeline/globstats') ?: json_decode(file_get_contents(public_path('data/globStats.json')), true),
-			####### seo ########
-			'pagetitle' => "City Agency & Organizations - Open Data Driven Profiles by NYC Databook",
+		$o = DatabookAPI::reqOCE('/get/orgs/overview');
+		return view('orgsOverview', [
+			'overview' => is_array($o) && !empty($o['available']) ? $o : ['available' => false, 'groups' => []],
+			'breadcrumbs' => Breadcrumbs::orgsHome(),
+			'pagetitle' => 'NYC agencies, boards and the groups around them',
 		]);
 	}
 
@@ -155,7 +165,7 @@ class Organizations extends Controller
 			// retyped 240 orgs onto OTI's vocabulary.
 			'url' => DatabookAPI::url('/get/orgs/agencies'),
 			'globStats' => DatabookAPI::reqOCE('/pipeline/globstats') ?: json_decode(file_get_contents(public_path('data/globStats.json')), true),
-			'pagetitle' => "NYC City Agencies - Data Driven Profiles by NYC Databook",
+			'pagetitle' => "NYC City agencies",
 		]);
 	}
 
@@ -170,11 +180,11 @@ class Organizations extends Controller
 		return view('orgsAll', [
 			'url' => DatabookAPI::url('/get/orgs/all'),
 			'breadcrumbs' => Breadcrumbs::orgsAll(),
-			'defType' => $_GET['type'] ?? null,
-			'defTag' => $_GET['tag'] ?? null,
-			'defSearch' => $req ?? $_GET['search'] ?? null,
+			// Strings only: `?type[]=x` was a 500, and each lands in a script (as @json).
+			'defType' => is_string(request()->query('type')) ? request()->query('type') : null,
+			'defSearch' => $req ?? (is_string(request()->query('search')) ? request()->query('search') : null),
 			####### seo ########
-			'pagetitle' => "City Agency & Organizations - Open Data Driven Profiles by NYC Databook",
+			'pagetitle' => "NYC agencies and organizations",
 		]);
 	}
 
@@ -205,11 +215,56 @@ class Organizations extends Controller
 	 */
 	protected static function dispName($org)
 	{
-		return ($org['display_name'] ?? null) ?: ($org['name'] ?? '');
+		return \App\Custom\OrgName::shown($org);
+	}
+
+	/**
+	 * An org profile's description (SEO review 2026-12-03): its own, led by its name. 244 of the 430
+	 * profiles in the sitemap printed `content=""` (no description in the registry), and the five
+	 * District Attorneys, the Public Administrators and others shared one word for word, so each
+	 * now opens with the org's name, and one with none says what the page holds.
+	 */
+	public static function orgSnippet($org): string
+	{
+		$name = self::dispName($org);
+		$d = trim((string) preg_replace('~\s+~u', ' ', (string) ($org['description'] ?? '')));
+		if ($d === '')
+			return "{$name}, New York City: who runs it, how to reach it, and its records in the City's open data.";
+		return stripos($d, $name) === false ? \Illuminate\Support\Str::limit("{$name}: {$d}", 300) : \Illuminate\Support\Str::limit($d, 300);
+	}
+
+	/** An org tab's own description: which tab, which org, from which City dataset (each tab shared the profile's). */
+	public static function tabSnippet($org, string $tab, string $dataset): string
+	{
+		$name = self::dispName($org);
+		return $dataset !== '' && strcasecmp($dataset, $tab) !== 0
+			? "{$tab} at {$name}, from the City's {$dataset} data."
+			: "{$tab} at {$name}, from New York City's open data.";
+	}
+
+	/** OMB's flood-resilience rating of one capital project (routers/mapdata.py /flood/projects/{canon}), or null. */
+	protected static function floodRating(string $canonId): ?array
+	{
+		if ($canonId === '')
+			return null;
+		$r = DatabookAPI::reqOCE('/get/map/flood/projects/' . rawurlencode($canonId), 2);
+		return (is_array($r) && !empty($r['rated']) && !empty($r['ratings'])) ? $r : null;
 	}
 
 	protected function fetchOrg($id)
 	{
+		// ⚠ An org id is digits. Anything else is a malformed URL, not an outage:
+		// the api answers it 422, `req` returns false, and this used to show the
+		// "briefly unavailable" 503 with Retry-After — to crawlers following
+		// relative links like /organization/www.UNDC.org (23 of 179 requests in
+		// 24h, measured 2026-09-30). test_org_links.py.
+		if (!preg_match('~^[0-9]+$~', (string)$id))
+			abort(404);
+		// ⚠ Digits are not enough: wegov_orgs.id is a Postgres `integer`, and the
+		// api answers an id outside 1..2147483647 with 422 (DATABOOK-API-3F), which
+		// would reach the 503 below. No org can have such an id: it is a 404.
+		if (strlen((string)$id) > 10 || (int)$id < 1 || (int)$id > 2147483647)
+			abort(404);
 		$rows = DatabookAPI::req("/get/orgs/profile/{$id}");
 		if ($rows === false) {
 			usleep(500000); // ride out a micro-blip before giving up
@@ -240,6 +295,28 @@ class Organizations extends Controller
 		if (!is_array($r) || empty($r['linked']))
 			return null;
 		return $r;
+	}
+
+	/**
+	 * One NYCHA read: the api's body only when it says whether the dataset is there (`available`),
+	 * else `$empty` marked `read_failed` (the page says "could not be loaded"). reqOCE decodes any
+	 * status, so an error body (`{"detail": …}`) was truthy, `?:` never fell back, and the page said
+	 * "not yet available" or "No contracts match your filters" (review 2026-11-20 M11).
+	 */
+	private static function nychaRead(string $uri, int $timeout, array $empty): array
+	{
+		$r = DatabookAPI::reqOCE($uri, $timeout);
+		return (is_array($r) && array_key_exists('available', $r)) ? $r : ['read_failed' => true] + $empty;
+	}
+
+	/**
+	 * The `?offset=` a paged org or title tab was opened at: a non-negative integer,
+	 * never the raw query string (it is appended to an api URL).
+	 */
+	public static function pageOffset(): int
+	{
+		$o = request()->query('offset');
+		return (is_string($o) && ctype_digit($o)) ? min((int)$o, 10000000) : 0;
 	}
 
 	public function orgAbout($id, $orgslug = '')
@@ -283,16 +360,19 @@ class Organizations extends Controller
 			],
 			'finStatYear' => 2025,
 			'breadcrumbs' => Breadcrumbs::org($id, self::dispName($org)),
+			// The org's own news band (docs/PROJECT-NEWS-PLAN.md §7): only for an org whose news Databook
+			// reads; `orgNews` is null there when the api could not answer (the band says so).
+			'hasOrgNews' => $hasNews = \App\Custom\OrgNews::has($id),
+			'orgNews' => $hasNews ? \App\Custom\OrgNews::get($id) : null,
 			'newsUrl' => DatabookAPI::url("/get/orgs/frontnews/{$id}"),
 			'eventsUrl' => DatabookAPI::url("/get/orgs/frontevents/{$id}"),
-			'procurementSummaryUrl' => DatabookAPI::url("/oce/agency/summary?name=" . rawurlencode($org['name'])),
 			'procurementProfileUrl' => '/procurement/agency/' . rawurlencode($org['name']),
 			'datasets' => $ds->data_sources(DatabookAPI::req('/get/datasets/all'), $id, $org['name']),
 
 			####### seo ########
 			'schema' => Schema::org($org),
-			'pagetitle' => "{$dispName} | WeGovNYC Databook",
-			'snippet' => preg_replace('~\s*[\r\n]+\s*~', ' ', $org['description']),
+			'pagetitle' => $dispName,
+			'snippet' => self::orgSnippet($org),
 			'canonicalUrl' => route('orgProfile', ['id' => $id, 'orgslug' => Str::slug($org['name'], '-')]),
 		]);
 	}
@@ -314,6 +394,26 @@ class Organizations extends Controller
 			return abort(404);
 		}
 		
+		if ($section === 'digital') {
+			return $this->orgDigitalServices($id, $org);
+		}
+		if ($section === 'workforce') {
+			return $this->orgWorkforce($id, $org);
+		}
+		if ($section === 'news') {
+			return $this->orgNews($id, $org);
+		}
+		// The budget explorer, the Finances group's first page (2026-10-27).
+		if ($section === 'budget') {
+			return $this->orgBudget($id, $org);
+		}
+		// Renamed 2026-10-01 (owner): Digital Services -> Digital.
+		if ($section === 'digital-services') {
+			$qs = request()->getQueryString();
+			return redirect(route('orgSection', ['id' => $id, 'orgslug' => $orgslug ?? Str::slug($org['name'], '-'),
+				'section' => 'digital']) . ($qs ? "?{$qs}" : ''), 301);
+		}
+
 		// Handle procurement sections specially
 		if (str_starts_with($section, 'procurement-')) {
 			return $this->orgProcurementSection($id, $org, $section);
@@ -323,6 +423,13 @@ class Organizations extends Controller
 			? new UnDatasets()
 			: new OrgsDatasets();
 		$details = $ds->get($section);
+		// ⚠ A section with a config but NO menu entry is deliberately hidden (OneNYC
+		// `indicators` has been commented out of the list since the first commit):
+		// 404, never the 500 the breadcrumb lookup below raised on the missing key
+		// (prod, 2026-09-29: every /o/{id}/indicators hit, all day).
+		if ($details && !isset($ds->list[$section])) {
+			return abort(404);
+		}
 		return $org && $details
 			? view('orgsection', [
 				'id' => $id,
@@ -332,9 +439,24 @@ class Organizations extends Controller
 				'menu' => $ds->menu,
 				'activeDropDown' => $ds->menuActiveDD($section),
 				'icons' => $ds->socicons,
+				// ⚠ A PAGED tab asks the api for one page from `offset`; the api
+				// answers that page with its `total`, and the view says "showing
+				// X-Y of M" and links the other pages. Paged: the City Record notice
+				// tabs (`paged` in OrgsDatasets; before 2026-10-12 they fetched every
+				// row, 47 MB for Sanitation) and every tab on the generic section
+				// endpoint (it cut at 10,000 rows silently: Sanitation's Civil List).
 				'url' => ($details['fapireq'] ?? null)
-					? DatabookAPI::url(sprintf($details['fapireq'], $id))
-					: DatabookAPI::url("/get/orgs/section/{$id}/{$details['table']}"),
+					? DatabookAPI::url(sprintf($details['fapireq'], $id)
+						. (($details['paged'] ?? false) ? '?offset=' . self::pageOffset() : ''))
+					: DatabookAPI::url("/get/orgs/section/{$id}/{$details['table']}?offset=" . self::pageOffset()),
+				'paged' => !($details['server'] ?? null)
+					&& (bool)(($details['paged'] ?? false) || !($details['fapireq'] ?? null)),
+				// SERVER-PAGED tabs (#1142, `server` in OrgsDatasets): the table asks the api for one
+				// page at a time, sorted, searched and filtered over every row the org has.
+				'serverUrl' => ($details['server'] ?? null)
+					? DatabookAPI::url("/get/orgs/section-rows/{$id}/{$details['table']}") : '',
+				'valuesUrl' => ($details['server'] ?? null)
+					? DatabookAPI::url("/get/orgs/section-values/{$id}/{$details['table']}") : '',
 				// ⚠ THE CONTROLLER MUST NAME EVERY KEY THE VIEW READS. #247 shipped a
 				// page where the API served three payload keys, the Blade read them and
 				// every unit guard passed — but this array never passed them, and
@@ -352,15 +474,13 @@ class Organizations extends Controller
 				'map' => $details['map'] ?? null,
 				####### seo ########
 				#'schema' => Schema::org($org),
-				'pagetitle' => "{$dispName} | WeGovNYC Databook",
-				'snippet' => preg_replace('~\s*[\r\n]+\s*~', ' ', $org['description']),
+				// Each tab names itself (SEO review, 2026-12-01: every tab shared the profile's title).
+				'pagetitle' => "{$dispName} · {$ds->list[$section]}",
+				'snippet' => self::tabSnippet($org, (string) $ds->list[$section], (string) ($details['fullname'] ?? '')),
 				'canonicalUrl' => route('orgProfile', ['id' => $id, 'orgslug' => Str::slug($org['name'], '-')]),
-
-
-				'salaryStatsUrl' => DatabookAPI::url("/get/titles/51810/stats-civillist_salaries_by_year"),
-				'employeesStatsUrl' => DatabookAPI::url("/get/titles/51810/stats-civillist_entries_by_year"),
-				'positionsStatsUrl' => DatabookAPI::url("/get/titles/51810/stats-positionschedule_positions_by_agency"),
-
+				// orgCharts/payroll: every fiscal year of the org's payroll, summed in SQL
+				// (the table is one 10,000-row page) — test_org_people_tabs.py.
+				'payrollStatsUrl' => DatabookAPI::url("/get/orgs/stats-payroll/{$id}"),
 			])
 			: abort(404);
 	}
@@ -374,6 +494,324 @@ class Organizations extends Controller
 	 * @param  string  	$section
 	 * @return \Illuminate\View\View
 	 */
+	/**
+	 * The org's own news (docs/PROJECT-NEWS-PLAN.md §7): "Meetings" for a community board.
+	 * Only an org whose news Databook reads has the tab; any other is a 404. The payload is
+	 * the api's (App\Custom\OrgNews); a failed read renders the page with a short notice.
+	 */
+	protected function orgNews($id, $org)
+	{
+		$has = \App\Custom\OrgNews::has($id);
+		if ($has === null) {
+			return abort(503);                 // the api could not say: never a 404 for an org that may have news
+		}
+		if (!$has) {
+			return abort(404);
+		}
+		$orgslug = Str::slug($org['name'], '-');
+		$ds = new OrgsDatasets();
+		$dispName = self::dispName($org);
+		$label = \App\Custom\OrgNews::tabLabel($org);
+		return view('org_news', [
+			'id' => $id,
+			'org' => $org,
+			'section' => 'news',
+			'slist' => $ds->list,
+			'menu' => $ds->menu,
+			'activeDropDown' => '',
+			'icons' => $ds->socicons,
+			'news' => \App\Custom\OrgNews::get($id),
+			'isBoard' => \App\Custom\OrgNews::isBoard($org),
+			'breadcrumbs' => Breadcrumbs::orgSect($org['id'], $dispName, 'news', $label),
+			'canonicalUrl' => route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'news']),
+			'pagetitle' => "{$dispName} · {$label}",
+			'snippet' => \App\Custom\OrgNews::isBoard($org)
+				? "Upcoming meetings and recent agendas, minutes and notices of {$dispName}, from its own website."
+				: "Recent news and press releases from {$dispName}, in its own words, from its own website.",
+		]);
+	}
+
+	/**
+	 * The Workforce tab (People, 2026-10-19; handoff §7 A2): people paid, starts and
+	 * separations by fiscal year, the most-held titles, the Civil List by calendar
+	 * year and the newest Local Law 18 snapshot. Every figure comes from
+	 * /get/orgs/workforce/{id}, which reads what build_org_workforce computed after
+	 * load; nothing is computed here. Only an answer is cached: a failed call is
+	 * shown as unavailable and asked again (CLAUDE.md, `reqOCE` returns false).
+	 */
+	protected function orgWorkforce($id, $org)
+	{
+		$orgslug = Str::slug($org['name'], '-');
+		$key = "org-workforce:{$id}";
+		$wf = Cache::get($key);
+		if (!is_array($wf)) {
+			$wf = DatabookAPI::reqOCE("/get/orgs/workforce/{$id}", 10);
+			if (is_array($wf) && array_key_exists('available', $wf))
+				Cache::put($key, $wf, 3600);
+			else
+				$wf = null;
+		}
+		$ds = new OrgsDatasets();
+		$dispName = self::dispName($org);
+		return view('org_workforce', [
+			'id' => $id,
+			'org' => $org,
+			'orgslug' => $orgslug,
+			'section' => 'workforce',
+			'slist' => $ds->list,
+			'menu' => $ds->menu,
+			'activeDropDown' => '',
+			'icons' => $ds->socicons,
+			'wf' => $wf,
+			// The EEPC reports' own words, fetched by the browser when a reader opens one.
+			'eepcTextUrl' => DatabookAPI::url('/get/eepc/report-text/'),
+			'breadcrumbs' => Breadcrumbs::orgSect($org['id'], $dispName, 'workforce', 'Workforce'),
+			'canonicalUrl' => route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'workforce']),
+			'pagetitle' => "{$dispName} · Workforce",
+			'snippet' => "People paid, starts and separations, titles and demographics at {$dispName}, from the City's payroll, Civil List and Local Law 18 report.",
+		]);
+	}
+
+	/**
+	 * The budget explorer for this agency (docs/FINANCES-SECTION-PLAN.md §3): the same
+	 * partial and payload as /finances/budget/agency/{id} (FinancesController::explorer),
+	 * inside the profile frame, as the first page of the Finances tab group.
+	 */
+	protected function orgBudget($id, $org)
+	{
+		$orgslug = Str::slug($org['name'], '-');
+		// `?vs=` moves to the fragment (performance #1483, FinancesController::vsToFragment).
+		if ($r = FinancesController::vsToFragment(request(), route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'budget']))) {
+			return $r;
+		}
+		$ds = new OrgsDatasets();
+		$dispName = self::dispName($org);
+		$x = FinancesController::explorer((string) $id, request());
+		return FinancesController::edgeCache(response()->view('org_budget', array_merge($x, [
+			'id' => $id,
+			'org' => $org,
+			'orgslug' => $orgslug,
+			'section' => 'budget',
+			'slist' => $ds->list,
+			'menu' => $ds->menu,
+			'activeDropDown' => $ds->menuActiveDD('budget'),
+			'icons' => $ds->socicons,
+			'breadcrumbs' => Breadcrumbs::orgSect($org['id'], $dispName, 'budget', 'Budget'),
+			'canonicalUrl' => route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'budget']),
+			'pagetitle' => "{$dispName} · Budget",
+			'snippet' => "{$dispName}'s expense budget at each stage the City publishes it, with personal services, other than personal services and budgeted positions, over time and against other agencies.",
+		])), $x['explorerComplete']);
+	}
+
+	/**
+	 * Digital Services agency overview (org profile tab, 2026-09-24).
+	 * Only orgs in the section's contract scope have one; any other org's URL
+	 * redirects to its profile. The web estate block reads the PUBLIC tables
+	 * only; the security posture is a separate, password-protected subpage.
+	 */
+	protected function orgDigitalServices($id, $org)
+	{
+		$orgslug = Str::slug($org['name'], '-');
+		if (!\App\Custom\DigitalServicesScope::has($id)) {
+			return redirect()->route('orgProfile', ['id' => $id, 'orgslug' => $orgslug]);
+		}
+		$ds = new OrgsDatasets();
+		$estate = DatabookAPI::reqOCE("/oce/digital-reform/agency/{$id}/web-estate", 15);
+		$dispName = self::dispName($org);
+		$common = [
+			'id' => $id,
+			'org' => $org,
+			'orgslug' => $orgslug,
+			'section' => 'digital',
+			'slist' => $ds->list,
+			'menu' => $ds->menu,
+			'activeDropDown' => '',
+			'icons' => $ds->socicons,
+			'estate' => is_array($estate) && ($estate['available'] ?? false) ? $estate : null,
+			'spellings' => \App\Custom\DigitalServicesScope::spellings($id),
+			'breadcrumbs' => Breadcrumbs::orgSect($org['id'], $dispName, 'digital', 'Digital'),
+			'canonicalUrl' => route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'digital']),
+		];
+		// ⚠ ESTATE-ONLY (owner, 2026-10-01): an org with web-estate hosts and no
+		// contract scope gets the Web estate band alone; no band payload is asked for.
+		if (!\App\Custom\DigitalServicesScope::hasContracts($id)) {
+			return view('org_digital_services', array_merge($common, [
+				'estateOnly' => true,
+				'pagetitle' => "{$dispName} · Digital",
+				'snippet' => "Public websites and web applications of {$dispName}.",
+			]));
+		}
+
+		// ⚠⚠ THE BANDS ARE THE SECTION PAGES' OWN BANDS, SLICED. Each is built by the
+		// same public builder the Overview and its page call, over the same endpoint
+		// asked for this org (`org=`), which scopes every figure through one
+		// predicate server-side. Nothing here computes a figure.
+		$pc = app(ProcurementController::class);
+		$shared = $pc->digitalReformViewData(request(), (int) $id);
+		$lic = DatabookAPI::reqOCE("/oce/licenses?org={$id}", 30);
+		$dataLens = DatabookAPI::reqOCE("/oce/licenses/data?org={$id}", 30);
+		$masters = DatabookAPI::reqOCE("/oce/digital-reform/masters?org={$id}", 30);
+		$calls = DatabookAPI::reqOCE("/oce/digital-reform/call-centers?org={$id}", 20);
+		// Every contract and vendor of this org, for the band tables (`0` = all rows,
+		// honoured only for an agency slice). A SEPARATE request from $shared: the
+		// Vendors band must keep the default ranking (test_the_vendors_page_leads_…).
+		$full = DatabookAPI::reqOCE("/oce/digital-reform/all?org={$id}&contract_limit=0&vendor_limit=0"
+			. "&contract_sort=amount&contract_order=desc&vendor_sort=amount&vendor_order=desc", 60);
+		$bands = array_merge(
+			$shared,
+			ProcurementController::agencyBands($shared, $lic, $dataLens, $masters),
+			[
+				'callCenters' => (is_array($calls) && ($calls['available'] ?? false)) ? $calls : null,
+				'licSummary' => is_array($lic) ? ($lic['summary'] ?? null) : null,
+				// ⚠ The band's `families` is its top 8; the tile counts them all.
+				'familyCount' => is_array($lic) ? count($lic['families'] ?? []) : 0,
+				// ⚠ The tables list the SAME rows the bands summarise, from the same
+				// org-scoped payloads; nothing is re-derived for them.
+				'allContracts' => is_array($full) ? ($full['contracts']['contracts'] ?? []) : [],
+				'allVendors' => is_array($full) ? ($full['vendors']['vendors'] ?? []) : [],
+				// Ranked as the Products and Data pages rank them (App\Custom\FamilyRank).
+				'allFamilies' => is_array($lic) ? \App\Custom\FamilyRank::ranked($lic) : [],
+				'dataFamilies' => is_array($dataLens)
+					? \App\Custom\FamilyRank::rank($dataLens['content']['rows'] ?? [],
+						\App\Custom\FamilyRank::paidLoaded($dataLens['content']['money'] ?? [])) : [],
+				'dataTools' => is_array($dataLens) ? ($dataLens['tools']['rows'] ?? []) : [],
+				'allMasters' => is_array($masters) ? ($masters['rows'] ?? []) : [],
+			]
+		);
+		return view('org_digital_services', array_merge($bands, $common, [
+			'estateOnly' => false,
+			'pagetitle' => "{$dispName} · Digital",
+			'snippet' => "Digital services contracts, products and web estate for {$dispName}.",
+		]));
+	}
+
+	/**
+	 * One web-estate host, under the org it is attributed to (owner, 2026-10-01).
+	 * Reads the PUBLIC web-estate tables only (no version, no raw Server header:
+	 * those are the gated posture). A host attributed to another org redirects
+	 * there; an unattributed or unknown host is a 404. A component links to its
+	 * product family only when the Explorer's own feed maps it, by its own name.
+	 */
+	public function orgDigitalHost($id, $orgslug, $host)
+	{
+		if ($host !== strtolower($host)) {   // one URL per host: the canonical is lowercase
+			return redirect(route('orgDigitalHost', ['id' => $id, 'orgslug' => $orgslug, 'host' => strtolower($host)]), 301);
+		}
+		$d = DatabookAPI::reqOCE('/oce/digital-reform/web-estate/host/' . rawurlencode($host), 15);
+		if (!is_array($d)) {
+			$d = ['available' => false];
+		}
+		$hostOrg = (int) ($d['host']['org_id'] ?? 0);
+		if (($d['available'] ?? false) && (!($d['found'] ?? false) || !$hostOrg)) {
+			abort(404);
+		}
+		if ($hostOrg && $hostOrg !== (int) $id) {
+			return redirect(\App\Custom\DigitalServicesScope::hostUrl($hostOrg, $d['org']['name'] ?? '', $host), 301);
+		}
+		$org = $this->fetchOrg($id);
+		if (!$org) {
+			abort(404);
+		}
+		$slugs = self::estateSlugs();
+		$ds = new OrgsDatasets();
+		$dispName = self::dispName($org);
+		$orgslug = Str::slug($org['name'], '-');
+		$tabUrl = route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'digital']);
+		return view('org_digital_host', [
+			'id' => $id,
+			'org' => $org,
+			'orgslug' => $orgslug,
+			'section' => 'digital',
+			'slist' => $ds->list,
+			'menu' => $ds->menu,
+			'activeDropDown' => '',
+			'icons' => $ds->socicons,
+			'hostName' => $host,
+			'd' => $d,
+			'slugs' => $slugs,
+			'tabUrl' => $tabUrl,
+			'breadcrumbs' => array_merge(Breadcrumbs::orgSect($org['id'], $dispName, 'digital', 'Digital'),
+				[[null, $host]]),
+			'pagetitle' => "{$host} · {$dispName} · Digital",
+			'snippet' => "What {$host} runs, from a passive audit of the City's public web estate.",
+			'canonicalUrl' => \App\Custom\DigitalServicesScope::hostUrl($id, $org['name'], $host),
+			'backHref' => $tabUrl . '#web-estate',
+			'backLabel' => 'Web estate',
+		]);
+	}
+
+	/**
+	 * Every web-estate host's ONE address on the Digital Services site (owner,
+	 * 2026-11-03: "a page for every web estate profile"). A host attributed to an org
+	 * 301s to its page under that org, which stays canonical; the hosts no org claims
+	 * (20 of 243, 2026-11-03) render here, without an org header.
+	 */
+	public function webEstateHost($host)
+	{
+		if ($host !== strtolower($host)) {
+			return redirect(route('research.digital-reform.web-estate.host', ['host' => strtolower($host)]), 301);
+		}
+		$d = DatabookAPI::reqOCE('/oce/digital-reform/web-estate/host/' . rawurlencode($host), 15);
+		if (!is_array($d)) {
+			$d = ['available' => false];
+		}
+		if (($d['available'] ?? false) && !($d['found'] ?? false)) {
+			abort(404);
+		}
+		if (!empty($d['host']['org_id']) && !empty($d['org']['name'])) {
+			return redirect(\App\Custom\DigitalServicesScope::hostUrl($d['host']['org_id'], $d['org']['name'], $host), 301);
+		}
+		return view('org_digital_host', [
+			'standalone' => true,
+			'id' => 0,
+			'org' => null,
+			'orgslug' => '',
+			'section' => 'digital',
+			'hostName' => $host,
+			'd' => $d,
+			'slugs' => self::estateSlugs(),
+			'tabUrl' => route('research.digital-reform.web-estate'),
+			'backHref' => route('research.digital-reform.web-estate'),
+			'backLabel' => 'All City sites',
+			'pagetitle' => "{$host} · Web estate",
+			'snippet' => "What {$host} runs, from a passive audit of the City's public web estate.",
+			'canonicalUrl' => route('research.digital-reform.web-estate.host', ['host' => $host]),
+		]);
+	}
+
+	/** component name -> its licence-family slug, from the Explorer feed. */
+	private static function estateSlugs(): array
+	{
+		$slugs = [];
+		foreach ((((new \App\Services\WebEstateService())->feed() ?? [])['components'] ?? []) as $name => $c) {
+			if (!empty($c['databook_slug'])) {
+				$slugs[$name] = $c['databook_slug'];
+			}
+		}
+		return $slugs;
+	}
+
+	/**
+	 * The web-estate SECURITY posture for one agency (2026-09-25). Restricted.
+	 *
+	 * ⚠⚠ nginx basic auth (security.htpasswd) is what gates this page — the app
+	 * has no user system — and the api call below carries the server-held editor
+	 * token, so anything that reached this method unauthenticated WOULD render the
+	 * target list. The route is therefore in both app server blocks'
+	 * `location ~* …/digital(-services)?/security` gate, and `/index.php/…` cannot
+	 * route around it (RejectFrontControllerPath) — test_security_subpage_gate.py.
+	 */
+	/**
+	 * One org for the admin security page (SecurityAdmin::show), with its display
+	 * name; null when there is no such org. The page itself moved into the Workspace
+	 * (owner, 2026-10-07): /o/{id}-{slug}/digital/security 301s there.
+	 */
+	public function fetchOrgForSecurity(int $id): ?array
+	{
+		$org = $this->fetchOrg($id);
+		return $org ? ['id' => $org['id'] ?? $id, 'name' => self::dispName($org)] : null;
+	}
+
 	protected function orgProcurementSection($id, $org, $section)
 	{
 		$dispName = self::dispName($org);
@@ -414,69 +852,72 @@ class Organizations extends Controller
 				'breadcrumbs' => Breadcrumbs::orgSect($org['id'], self::dispName($org), $section, $ds->list[$section] ?? 'Procurement'),
 				'canonicalUrl' => route('orgProfile', ['id' => $id, 'orgslug' => $orgslug]),
 			];
-			$fy = request()->input('fiscal_year');
+			// A fiscal year is four digits or none: `?fiscal_year[]=` was a 500 and any other
+			// string went unencoded into the api URL below (review 2026-11-14 L29).
+			$fy = request()->textInput('fiscal_year');
+			$fy = preg_match('/^\d{4}$/', $fy) ? $fy : '';
 			$q  = $fy ? "?fiscal_year={$fy}" : '';
 			$qc = $fy ? "&fiscal_year={$fy}" : '';
 			switch ($section) {
 				case 'procurement-nycha-budget':
-					$bq = trim((string) request()->input('q', ''));
-					$bsort = request()->input('sort', 'modified');
-					$border = request()->input('order', 'desc') === 'asc' ? 'asc' : 'desc';
+					$bq = trim(request()->textInput('q', ''));
+					$bsort = request()->textInput('sort', 'modified');
+					$border = request()->textInput('order', 'desc') === 'asc' ? 'asc' : 'desc';
 					$bpage = max(1, (int) request()->input('page', 1));
 					$brecUrl = '/oce/nycha/budget/records?limit=25&page=' . $bpage
 						. '&sort=' . urlencode($bsort) . '&order=' . $border
 						. ($fy ? '&fiscal_year=' . $fy : '') . ($bq !== '' ? '&q=' . urlencode($bq) : '');
 					return view('procurement.nycha_budget', $chrome + [
-						'pagetitle' => "{$dispName} — Expense Budget | WeGovNYC Databook",
+						'pagetitle' => "{$dispName} · Expense budget",
 						'snippet' => "NYCHA expense budget — adopted, modified, committed, and actual spending.",
-						'summary' => DatabookAPI::reqOCE('/oce/nycha/budget/summary', 60) ?: ['available' => false, 'latest_year' => null, 'totals' => [], 'by_year' => [], 'by_category' => []],
-						'units'   => DatabookAPI::reqOCE('/oce/nycha/budget/units' . $q, 60) ?: ['available' => false, 'data' => [], 'total' => 0],
-						'records' => DatabookAPI::reqOCE($brecUrl, 60) ?: ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1],
+						'summary' => self::nychaRead('/oce/nycha/budget/summary', 60, ['available' => false, 'read_failed' => true, 'latest_year' => null, 'totals' => [], 'by_year' => [], 'by_category' => []]),
+						'units'   => self::nychaRead('/oce/nycha/budget/units' . $q, 60, ['available' => false, 'data' => [], 'total' => 0]),
+						'records' => self::nychaRead($brecUrl, 60, ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1]),
 						'recFilters' => ['q' => $bq, 'fiscal_year' => $fy, 'sort' => $bsort, 'order' => $border],
 					]);
 				case 'procurement-nycha-revenue':
-					$vq = trim((string) request()->input('q', ''));
-					$vsort = request()->input('sort', 'recognized');
-					$vorder = request()->input('order', 'desc') === 'asc' ? 'asc' : 'desc';
+					$vq = trim(request()->textInput('q', ''));
+					$vsort = request()->textInput('sort', 'recognized');
+					$vorder = request()->textInput('order', 'desc') === 'asc' ? 'asc' : 'desc';
 					$vpage = max(1, (int) request()->input('page', 1));
 					$vrecUrl = '/oce/nycha/revenue/records?limit=25&page=' . $vpage
 						. '&sort=' . urlencode($vsort) . '&order=' . $vorder
 						. ($fy ? '&fiscal_year=' . $fy : '') . ($vq !== '' ? '&q=' . urlencode($vq) : '');
 					return view('procurement.nycha_revenue', $chrome + [
-						'pagetitle' => "{$dispName} — Revenue | WeGovNYC Databook",
+						'pagetitle' => "{$dispName} · Revenue",
 						'snippet' => "NYCHA revenue — adopted, modified, and recognized by funding source.",
-						'summary' => DatabookAPI::reqOCE('/oce/nycha/revenue/summary', 60) ?: ['available' => false, 'latest_year' => null, 'totals' => [], 'by_year' => [], 'by_category' => [], 'by_funding_source' => []],
-						'sources' => DatabookAPI::reqOCE('/oce/nycha/revenue/sources' . $q, 60) ?: ['available' => false, 'data' => [], 'total' => 0],
-						'records' => DatabookAPI::reqOCE($vrecUrl, 60) ?: ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1],
+						'summary' => self::nychaRead('/oce/nycha/revenue/summary', 60, ['available' => false, 'read_failed' => true, 'latest_year' => null, 'totals' => [], 'by_year' => [], 'by_category' => [], 'by_funding_source' => []]),
+						'sources' => self::nychaRead('/oce/nycha/revenue/sources' . $q, 60, ['available' => false, 'data' => [], 'total' => 0]),
+						'records' => self::nychaRead($vrecUrl, 60, ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1]),
 						'recFilters' => ['q' => $vq, 'fiscal_year' => $fy, 'sort' => $vsort, 'order' => $vorder],
 					]);
 				case 'procurement-nycha-contracts':
 					// Record explorer: search/filter/sort/paginate individual contracts.
-					$cq    = trim((string) request()->input('q', ''));
-					$csort = request()->input('sort', 'current');
-					$corder = request()->input('order', 'desc') === 'asc' ? 'asc' : 'desc';
+					$cq    = trim(request()->textInput('q', ''));
+					$csort = request()->textInput('sort', 'current');
+					$corder = request()->textInput('order', 'desc') === 'asc' ? 'asc' : 'desc';
 					$cpage = max(1, (int) request()->input('page', 1));
 					$clim  = 25;
 					$cUrl  = '/oce/nycha/contracts?limit=' . $clim
 						. '&page=' . $cpage . '&sort=' . urlencode($csort) . '&order=' . $corder
 						. ($cq !== '' ? '&q=' . urlencode($cq) : '') . $qc;
 					return view('procurement.nycha_contracts', $chrome + [
-						'pagetitle' => "{$dispName} — Contracts | WeGovNYC Databook",
+						'pagetitle' => "{$dispName} · Contracts",
 						'snippet' => "NYCHA contracts — original, current, and invoiced value by vendor.",
-						'summary' => DatabookAPI::reqOCE('/oce/nycha/contracts/summary', 60) ?: ['available' => false, 'totals' => [], 'by_year' => [], 'top_vendors' => []],
-						'contracts' => DatabookAPI::reqOCE($cUrl, 60) ?: ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1],
+						'summary' => self::nychaRead('/oce/nycha/contracts/summary', 60, ['available' => false, 'read_failed' => true, 'totals' => [], 'by_year' => [], 'top_vendors' => []]),
+						'contracts' => self::nychaRead($cUrl, 60, ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1]),
 						'filters' => ['q' => $cq, 'fiscal_year' => $fy, 'sort' => $csort, 'order' => $corder],
 					]);
 				case 'procurement-nycha-spending':
-					$ssum = DatabookAPI::reqOCE('/oce/nycha/spending/summary', 60) ?: ['available' => false, 'latest_year' => null, 'totals' => [], 'by_year' => [], 'by_category' => [], 'by_funding_source' => [], 'section_8' => [], 'top_vendors' => []];
+					$ssum = self::nychaRead('/oce/nycha/spending/summary', 60, ['available' => false, 'read_failed' => true, 'latest_year' => null, 'totals' => [], 'by_year' => [], 'by_category' => [], 'by_funding_source' => [], 'section_8' => [], 'top_vendors' => []]);
 					// Payment (record) explorer: FY-scoped (default latest) so each query
 					// prunes to one partition instead of the full 22.56M-row lake.
 					$sFy   = $fy ?: ($ssum['latest_year'] ?? null);
-					$sq    = trim((string) request()->input('q', ''));
-					$scat  = (string) request()->input('spending_category', '');
-					$ss8   = (string) request()->input('section_8', '');
-					$ssort = request()->input('sort', 'amount');
-					$sorder = request()->input('order', 'desc') === 'asc' ? 'asc' : 'desc';
+					$sq    = trim(request()->textInput('q', ''));
+					$scat  = request()->textInput('spending_category', '');
+					$ss8   = request()->textInput('section_8', '');
+					$ssort = request()->textInput('sort', 'amount');
+					$sorder = request()->textInput('order', 'desc') === 'asc' ? 'asc' : 'desc';
 					$spage = max(1, (int) request()->input('page', 1));
 					$recUrl = '/oce/nycha/spending/records?limit=25&page=' . $spage
 						. '&sort=' . urlencode($ssort) . '&order=' . $sorder
@@ -485,25 +926,29 @@ class Organizations extends Controller
 						. ($scat !== '' ? '&spending_category=' . urlencode($scat) : '')
 						. (in_array($ss8, ['Y', 'N'], true) ? '&section_8=' . $ss8 : '');
 					return view('procurement.nycha_spending', $chrome + [
-						'pagetitle' => "{$dispName} — Spending | WeGovNYC Databook",
+						'pagetitle' => "{$dispName} · Spending",
 						'snippet' => "NYCHA spending — every payment by category, funding source, and development.",
 						'summary' => $ssum,
-						'developments' => DatabookAPI::reqOCE('/oce/nycha/spending/by-development?sort=spending&limit=50' . ($sFy ? '&fiscal_year=' . $sFy : ''), 60) ?: ['available' => false, 'data' => [], 'total' => 0],
-						'records' => DatabookAPI::reqOCE($recUrl, 60) ?: ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1],
+						'developments' => self::nychaRead('/oce/nycha/spending/by-development?sort=spending&limit=50' . ($sFy ? '&fiscal_year=' . $sFy : ''), 60, ['available' => false, 'data' => [], 'total' => 0]),
+						'records' => self::nychaRead($recUrl, 60, ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1]),
 						'recFilters' => ['q' => $sq, 'fiscal_year' => $sFy, 'spending_category' => $scat, 'section_8' => $ss8, 'sort' => $ssort, 'order' => $sorder],
 					]);
 				case 'procurement-nycha-contract':
 					// Individual NYCHA contract profile (detail + actual payments).
-					$cpId = trim((string) request()->input('id', ''));
+					$cpId = trim(request()->textInput('id', ''));
 					if ($cpId === '') {
 						return redirect(route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'procurement-nycha-contracts']));
 					}
-					$cp = DatabookAPI::reqOCE('/oce/nycha/contract?id=' . urlencode($cpId), 60);
-					if (!$cp || empty($cp['available'])) {
+					$cp = self::nychaRead('/oce/nycha/contract?id=' . urlencode($cpId), 60, ['available' => false]);
+					// A failed read is not "no such contract" (review 2026-11-20 M11).
+					if (!empty($cp['read_failed'])) {
+						abort(503, 'NYCHA contract could not be loaded');
+					}
+					if (empty($cp['available'])) {
 						abort(404, 'NYCHA contract not found');
 					}
 					return view('procurement.nycha_contract_profile', $chrome + [
-						'pagetitle' => "{$cpId} — NYCHA Contract | WeGovNYC Databook",
+						'pagetitle' => "{$cpId} · NYCHA contract",
 						'snippet' => "NYCHA contract {$cpId} — value, vendor, and actual payments (Checkbook NYC).",
 						'cp' => $cp,
 						'cid' => $cpId,
@@ -511,57 +956,63 @@ class Organizations extends Controller
 				case 'procurement-nycha-vendors':
 					// Directory of every NYCHA vendor. Matched vendors link to the
 					// City vendor profile; unmatched get a NYCHA-native profile.
-					$nvq = trim((string) request()->input('q', ''));
-					$nvsort = request()->input('sort', 'spending');
-					$nvorder = request()->input('order', 'desc') === 'asc' ? 'asc' : 'desc';
+					$nvq = trim(request()->textInput('q', ''));
+					$nvsort = request()->textInput('sort', 'spending');
+					$nvorder = request()->textInput('order', 'desc') === 'asc' ? 'asc' : 'desc';
 					$nvpage = max(1, (int) request()->input('page', 1));
 					$nvUrl = '/oce/nycha/vendors?limit=25&page=' . $nvpage
 						. '&sort=' . urlencode($nvsort) . '&order=' . $nvorder
 						. ($nvq !== '' ? '&q=' . urlencode($nvq) : '');
 					return view('procurement.nycha_vendors', $chrome + [
-						'pagetitle' => "{$dispName} — Vendors | WeGovNYC Databook",
+						'pagetitle' => "{$dispName} · Vendors",
 						'snippet' => "NYCHA vendors — contract and payment activity, linked to City vendor profiles where matched.",
-						'vendors' => DatabookAPI::reqOCE($nvUrl, 60) ?: ['available' => false, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1],
+						'vendors' => self::nychaRead($nvUrl, 60, ['available' => false, 'read_failed' => true, 'data' => [], 'total' => 0, 'page' => 1, 'pages' => 1]),
 						'filters' => ['q' => $nvq, 'sort' => $nvsort, 'order' => $nvorder],
 					]);
 				case 'procurement-nycha-vendor':
 					// NYCHA-native vendor profile (for vendors with no PASSPort record).
-					$vpName = trim((string) request()->input('name', ''));
+					$vpName = trim(request()->textInput('name', ''));
 					if ($vpName === '') {
 						return redirect(route('orgSection', ['id' => $id, 'orgslug' => $orgslug, 'section' => 'procurement-nycha-vendors']));
 					}
-					$vp = DatabookAPI::reqOCE('/oce/nycha/vendor?name=' . urlencode($vpName), 60);
+					$vp = self::nychaRead('/oce/nycha/vendor?name=' . urlencode($vpName), 60,
+						['available' => false, 'contract_list' => [], 'contracts' => null, 'spending' => null]);
 					// Crosswalked vendors have a richer City profile (which now shows
 					// NYCHA activity) — send them there instead of the NYCHA-native page.
 					if ($vp && !empty($vp['vendor_id'])) {
 						return redirect(route('procurement.vendor', ['id' => $vp['vendor_id']]));
 					}
 					return view('procurement.nycha_vendor_profile', $chrome + [
-						'pagetitle' => "{$vpName} — NYCHA Vendor | WeGovNYC Databook",
+						'pagetitle' => "{$vpName} · NYCHA vendor",
 						'snippet' => "NYCHA vendor {$vpName} — contracts and spending (Checkbook NYC).",
-						'vp' => $vp ?: ['available' => false, 'contract_list' => [], 'contracts' => null, 'spending' => null],
+						'vp' => $vp,
 						'vname' => $vpName,
 					]);
 				default: // procurement-highlights (and any other procurement-* for NYCHA) → finances overview
-					$councilStat = DatabookAPI::req('/get/orgs/stats-reg/' . $id . '/nyccouncildiscretionaryfunding');
+					$councilStat = DatabookAPI::req('/get/orgs/stats-reg/' . $id . '/council_discretionary_public');
 					return view('org_procurement_section', $chrome + [
 						'isNycha' => true,
-						'pagetitle' => "{$dispName} Finances & Procurement | WeGovNYC Databook",
+						'pagetitle' => "{$dispName} · Finances & procurement",
 						'snippet' => "NYCHA finances & procurement — budget, revenue, contracts, spending (Checkbook NYC), and Council discretionary funding.",
-						'budget'    => DatabookAPI::reqOCE('/oce/nycha/budget/summary', 30)    ?: ['available' => false, 'totals' => []],
-						'revenue'   => DatabookAPI::reqOCE('/oce/nycha/revenue/summary', 30)   ?: ['available' => false, 'totals' => []],
-						'contracts' => DatabookAPI::reqOCE('/oce/nycha/contracts/summary', 30) ?: ['available' => false, 'totals' => []],
-						'spending'  => DatabookAPI::reqOCE('/oce/nycha/spending/summary', 30)  ?: ['available' => false, 'totals' => []],
+						'budget'    => self::nychaRead('/oce/nycha/budget/summary', 30, ['available' => false, 'read_failed' => true, 'totals' => []]),
+						'revenue'   => self::nychaRead('/oce/nycha/revenue/summary', 30, ['available' => false, 'read_failed' => true, 'totals' => []]),
+						'contracts' => self::nychaRead('/oce/nycha/contracts/summary', 30, ['available' => false, 'read_failed' => true, 'totals' => []]),
+						'spending'  => self::nychaRead('/oce/nycha/spending/summary', 30, ['available' => false, 'read_failed' => true, 'totals' => []]),
 						'councilCount' => (int) ($councilStat[0]['count'] ?? 0),
 					]);
 			}
 		}
 
-		// Fetch procurement data from OCE API (cached 24h — data refreshes daily)
-		$cacheKey = "org_procurement_" . md5($org['name']);
-		$data = \Illuminate\Support\Facades\Cache::remember($cacheKey, 86400, function () use ($org) {
-			return DatabookAPI::reqOCE("/oce/agency/procurement?name=" . urlencode($org['name']), 60);
-		});
+		// Fetch procurement data from OCE API (cached 24h — data refreshes daily).
+		// ⚠ A FAILED call is not an answer (review 2026-11-14 M4): Cache::remember kept reqOCE's
+		// `false` for 24h, and the page said "no procurement data". Now only an answer is kept
+		// (the payload, or the api's "Agency not found"); a failure serves the last good payload,
+		// or the 503 page, and is retried after a minute (App\Custom\LastGood).
+		$data = \App\Custom\LastGood::fetch("org_procurement_" . md5($org['name']), 86400,
+			fn () => DatabookAPI::reqOCE("/oce/agency/procurement?name=" . urlencode($org['name']), 60),
+			fn ($v) => is_array($v) && (isset($v['agency']) || ($v['detail'] ?? null) === 'Agency not found'));
+		if (!is_array($data))
+			\App\Custom\Unavailable::abort(60);
 		
 		if (!$data || !isset($data['agency'])) {
 			// If no procurement data, show empty state
@@ -604,8 +1055,8 @@ class Organizations extends Controller
 			'transactions' => $transactions,
 			
 			####### seo ########
-			'pagetitle' => "{$dispName} Procurement | WeGovNYC Databook",
-			'snippet' => "Procurement data for {$org['name']} including contracts, solicitations, and vendors.",
+			'pagetitle' => "{$dispName} · Procurement",
+			'snippet' => "Procurement data for {$dispName} including contracts, solicitations, and vendors.",
 			'canonicalUrl' => route('orgProfile', ['id' => $id, 'orgslug' => Str::slug($org['name'], '-')]),
 		]);
 	}
@@ -670,6 +1121,8 @@ class Organizations extends Controller
 				'contractWorkUrl' => DatabookAPI::url("/get/orgs/contract-work/{$id}"),
 				// Capital projects carried on ANOTHER agency's budget that name this org.
 				'altProjectsUrl' => DatabookAPI::url("/get/orgs/capital-projects-via/{$id}"),
+				// the "Open in Maps" filter's label on Capital Planning (MapPage::orgCapitalHref)
+				'orgName' => $dispName,
 				// The CURRENT Capital Commitment Plan. The section's own table is the
 				// series NYC retired in Oct 2023; this is what is happening now.
 				'currentPlanUrl' => DatabookAPI::url("/get/orgs/current-capital-plan/{$id}"),
@@ -699,8 +1152,9 @@ class Organizations extends Controller
 				'unionStatsUrl' => DatabookAPI::url("/get/orgs/pstats-union/{$id}"),
 				####### seo ########
 				#'schema' => Schema::org($org),
-				'pagetitle' => "{$dispName} | WeGovNYC Databook",
-				'snippet' => preg_replace('~\s*[\r\n]+\s*~', ' ', $org['description']),
+				// Each tab names itself (SEO review, 2026-12-01: every tab shared the profile's title).
+				'pagetitle' => "{$dispName} · {$ds->list[$section]}",
+				'snippet' => self::tabSnippet($org, (string) $ds->list[$section], (string) ($details['fullname'] ?? '')),
 				'canonicalUrl' => route('orgProfile', ['id' => $id, 'orgslug' => Str::slug($org['name'], '-')]),
 			])
 			: abort(404);
@@ -742,7 +1196,7 @@ class Organizations extends Controller
 
 		// ⚠ The agency is a DISAMBIGUATOR, not a filter — it only ever narrows a
 		// shared id to one project, and the endpoint refuses to guess without it.
-		$agency = trim((string) request()->input('agency', ''));
+		$agency = trim(request()->textInput('agency', ''));
 		$q = $agency === '' ? '' : ('?agency=' . rawurlencode($agency));
 		$p = DatabookAPI::reqOCE('/get/capital/project/' . rawurlencode($prjId) . $q, 15);
 
@@ -758,13 +1212,15 @@ class Organizations extends Controller
 					'breadcrumbs' => Breadcrumbs::purePrj($prjId, $prjId),
 					'prjId' => $prjId,
 					'cap' => $p,
-					'pagetitle' => "{$prjId} — more than one project | NYC Databook",
+					'pagetitle' => "{$prjId} · More than one project",
 				]);
 			return abort(404);
 		}
 
 		$orgId = $p['header']['wegov_org_id'] ?? null;
-		$org = $orgId ? $this->fetchOrg($orgId) : null;
+		// A malformed org id on the PROJECT's data must not 404 the project page
+		// (fetchOrg 404s any non-numeric id): the page renders without its org.
+		$org = ($orgId && ctype_digit((string)$orgId)) ? $this->fetchOrg($orgId) : null;
 		$name = $p['header']['description'] ?: ($p['id']['maprojid'] ?? $prjId);
 		$canonId = ($p['id']['agency_key'] ?? '') . ($p['id']['fms_id'] ?? '');
 
@@ -776,6 +1232,9 @@ class Organizations extends Controller
 			'prjId' => $prjId,
 			'canonId' => $canonId,
 			'geojsonUrl' => DatabookAPI::url('/get/capital/project/' . rawurlencode($canonId) . '/geometry'),
+			// OMB's Climate Budgeting flood-resilience rating, when it rates this project (the Flood & resilience map,
+			// owner 2026-11-20): one short call; a failure or "not rated" shows nothing, never a guess
+			'floodRating' => self::floodRating($canonId),
 
 			// The org shell renders only when we know the agency — see the note
 			// above; requiring it 404'd 4,568 projects.
@@ -788,34 +1247,17 @@ class Organizations extends Controller
 			'icons' => $ds->socicons,
 			'dataset' => DatabookAPI::req('/get/datasets/profile/' . rawurlencode($details['fullname']))[0] ?? null,
 			'breadcrumbs' => $org
-				? Breadcrumbs::orgPrj($orgId, $org['name'], $section, $ds->list[$section], $canonId, $name)
+				? Breadcrumbs::orgPrj($orgId, self::dispName($org), $section, $ds->list[$section], $canonId, $name)
 				: Breadcrumbs::purePrj($canonId, $name),
 			'map' => true,
 			####### seo ########
-			'pagetitle' => "{$name} | {$canonId} | NYC Databook Capital Projects",
+			'pagetitle' => "{$name} · Capital project {$canonId}",
 			'snippet' => preg_replace('~\s*[\r\n]+\s*~', ' ', "{$canonId} - {$name}"),
 			'canonicalUrl' => route('project', ['prjId' => $canonId, 'prjslug' => Str::slug($name, '-')]),
 		]);
 	}
 
 
-	/**
-	 * Show capital project.
-	 *
-	 * @param  string  	$prjId
-	 * @return \Illuminate\View\View
-	 */
-	public function orgChartsXHR($id, $section)
-	{
-		return view("orgCharts.{$section}", [
-			'id' => $id,
-			'section' => $section,
-
-			'salaryStatsUrl' => DatabookAPI::url("/get/titles/51810/stats-civillist_salaries_by_year"),
-			'employeesStatsUrl' => DatabookAPI::url("/get/titles/51810/stats-civillist_entries_by_year"),
-			'positionsStatsUrl' => DatabookAPI::url("/get/titles/51810/stats-positionschedule_positions_by_agency"),
-		]);
-	}
 
 
 	/**
@@ -826,6 +1268,10 @@ class Organizations extends Controller
 	public function ical($id)
 	{
 		$data = DatabookAPI::req("/get/orgs/icalevents/{$id}");
+		// ⚠ A failed call is a 503 a feed reader retries, never an empty feed that reads as
+		// "nothing new" (review 2026-11-14 M4); an empty answer is still the empty feed.
+		if ($data === false)
+			return \App\Custom\Unavailable::feed();
 		if (!$data) {
 			return response('BEGIN:VCALENDAR
 VERSION:2.0
@@ -850,11 +1296,15 @@ END:VCALENDAR', 200)
 	public function rss($id)
 	{
 		$data = DatabookAPI::req("/get/orgs/rssnews/{$id}");
+		// ⚠ A failed call is a 503 a feed reader retries, never an empty feed that reads as
+		// "nothing new" (review 2026-11-14 M4); an empty answer is still the empty feed.
+		if ($data === false)
+			return \App\Custom\Unavailable::feed();
 		if (!$data) {
 			return response('<?xml version="1.0" encoding="UTF-8" ?>
 <rss version="2.0">
 <channel>
- <title>WeGovNYC Databook</title>
+ <title>Databook NYC</title>
  <description>No news found</description>
 </channel>
 </rss>', 200)
@@ -864,56 +1314,6 @@ END:VCALENDAR', 200)
 			'data' => $data,
 			'agencyName' => $data[0]['wegov-org-name'],
 			'dataset' => DatabookAPI::req('/get/datasets/profile/' . rawurlencode('City Record Online (CROL)'))[0] ?? null,
-		])
-			->header('Content-type', 'text/xml; charset=utf-8');
-	}
-
-
-	/**
-	 * Return sitemap.xml.
-	 *
-	 * @return \Illuminate\View\View
-	 */
-	public function sitemap()
-	{
-		$dd = [];
-		#orgs
-		$dd[] = [route('root'), 0.6, 'monthly'];
-		$dd[] = [route('about'), 0.6, 'monthly'];
-		$dd[] = [route('orgs'), 0.6, 'monthly'];
-		foreach (DatabookAPI::req('/get/orgs/directory') as $org)
-			$dd[] = [route('orgProfile', [$org['id'], Str::slug($org['name'], '-')]), 1, 'weekly'];
-		#districts
-		$dd[] = [route('districts'), 0.6, 'monthly'];
-		foreach (['cc', 'cd', 'nta'] as $type) {
-			$fn = public_path("data/{$type}.geojson");
-			// ⚠ ONE OWNER (App\Custom\DistrictName). The literal typed here carried
-			// no `sd` key at all — harmless only because this loop never asks for one.
-			$title = \App\Custom\DistrictName::PREFIX[$type];
-			$geojson = json_decode(file_get_contents($fn), true);
-			$f = $type == 'nta' ? 'nameAlt' : 'nameCol';
-			foreach ($geojson['features'] as $d) {
-				$id = $d['properties'][$f];
-				$name = $title . $id;
-				$dd[] = [route('districtsPreset', ['type' => $type, 'id' => $id, 'dslug' => Str::slug($name, '-'), 'section' => 'projects']), 1, 'weekly'];
-			}
-		}
-		#projects
-		$dd[] = [route('projects'), 0.6, 'monthly'];
-		$dates = DatabookAPI::req('/get/capitalprojects/dates');
-		#print_r($dates);
-		foreach (DatabookAPI::req('/get/capitalprojects/all/' . $dates[0]['PUB_DATE']) as $prj)
-			if (!strstr($prj['PROJECT_ID'], '&'))
-				$dd[] = [route('project', ['prjId' => $prj['PROJECT_ID'], 'prjslug' => Str::slug($prj['PROJECT_DESCR'], '-')]), 1, 'weekly'];
-		#titles
-		$dd[] = [route('titles'), 0.6, 'monthly'];
-		#notices 
-		$dd[] = [route('notices'), 0.6, 'monthly'];
-		#auctions
-		$dd[] = [route('auctions'), 0.6, 'monthly'];
-
-		return response()->view('sitemap', [
-			'entries' => $dd,
 		])
 			->header('Content-type', 'text/xml; charset=utf-8');
 	}

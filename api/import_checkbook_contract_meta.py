@@ -22,6 +22,7 @@ import requests
 
 from modules import autoload  # noqa: F401  (sys.path + config bootstrap)
 from postgrex import PostgresModelAsync  # noqa: E402
+from extractors import checkbook_post  # noqa: E402
 
 API_URL = "https://www.checkbooknyc.com/api"
 PAGE = 1000
@@ -46,7 +47,7 @@ def _fetch_fy(year: int, targets_id, targets_pin, sink: dict):
                        f"<criteria><name>category</name><type>value</type><value>all</value></criteria>"
                        f"</search_criteria></request>")
             try:
-                resp = requests.post(API_URL, data=payload, timeout=180)
+                resp = checkbook_post(payload, timeout=180, label="contract-meta")
                 recs = ET.fromstring(resp.content).findall(".//transaction")
             except Exception as exc:  # noqa: BLE001
                 print(f"  FY{year}/{status} offset {offset}: ERROR {exc!r}", flush=True)

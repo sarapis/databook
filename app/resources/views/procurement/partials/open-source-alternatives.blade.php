@@ -20,6 +20,13 @@
     $ossHorizonYear = substr((string) ($oss['horizon'] ?? '2030-01-01'), 0, 4);
     $ossNone    = $oss['no_alternative'] ?? [];
     $ossNoneTot = $oss['no_alternative_total'] ?? ['families' => 0, 'contracts' => 0, 'value' => 0];
+    // ⚠ Every expiring amount below is stated SPLIT (App\Custom\AuthorizedLimit), never
+    // the blended `value`: one Microsoft master's $57.0M ceiling made the reviewed
+    // band read "$73.7M expiring" over $16.7M committed (prod, 2026-09-29).
+    $ossFmt = \App\Custom\Money::short(...);
+    $ossCurSplit  = \App\Custom\AuthorizedLimit::phrase($ossFmt, $ossCurTot);
+    $ossRevSplit  = \App\Custom\AuthorizedLimit::phrase($ossFmt, $ossRevTot);
+    $ossNoneSplit = \App\Custom\AuthorizedLimit::phrase($ossFmt, $ossNoneTot);
 @endphp
 @if(count($ossCur) || count($ossRev) || count($ossNone))
 <div class="db-table-wrap mb-5" id="open-source">
@@ -43,8 +50,7 @@
         <p class="lic-sub">
             {{ number_format($ossCurTot['families']) }}
             {{ $ossCurTot['families'] == 1 ? 'product' : 'products' }} &mdash;
-            <strong>{{ number_format($ossCurTot['contracts']) }} contracts worth
-            ${{ number_format($ossCurTot['value'] / 1000000, 1) }}M</strong> expiring before
+            <strong>{{ number_format($ossCurTot['contracts']) }} contracts</strong>@if($ossCurSplit !== '') ({{ $ossCurSplit }})@endif expiring before
             {{ $ossHorizonYear }}. Each alternative was checked by hand and carries its
             source; <em>government adopters</em> counts other public bodies known to run it.
         </p>
@@ -54,14 +60,14 @@
             <thead><tr>
                 <th>Product</th><th>Open-source alternative</th><th>Confidence</th>
                 <th class="lic-num">Gov. adopters</th>
-                <th class="lic-num">Expiring value</th><th>Soonest end</th>
+                <th class="lic-num">Expiring, committed</th><th>Soonest end</th>
             </tr></thead>
             <tbody>
             @foreach($ossCur as $o)
                 <tr>
                     <td>
                         @if($o['slug'] !== '')
-                            <a href="{{ route('research.digital-reform.product-family', ['slug' => $o['slug']]) }}">{{ $o['family'] }}</a>
+                            <a @if ($famHref = \App\Custom\FamilyLink::href($o['slug'])) href="{{ $famHref }}" @endif>{{ $o['family'] }}</a>
                         @else
                             {{ $o['family'] }}
                         @endif
@@ -78,7 +84,8 @@
                     </td>
                     <td><span class="db-badge db-badge-neutral">{{ $o['confidence'] }}</span></td>
                     <td class="lic-num">{{ $o['gov_adopters'] !== null ? number_format($o['gov_adopters']) : '—' }}</td>
-                    <td class="lic-num">${{ number_format($o['expiring_value'] / 1000000, 2) }}M</td>
+                    @php $ox = \App\Custom\AuthorizedLimit::parts(function ($v) { return '$' . number_format($v / 1000000, 2) . 'M'; }, $o); @endphp
+                    <td class="lic-num" data-order="{{ (float) ($o['expiring_committed'] ?? 0) }}">@if($ox['committed']){{ $ox['committed'] }}@if($ox['ceiling'])<div class="small text-muted">+ {{ $ox['ceiling'] }}</div>@endif @elseif($ox['ceiling'])<span class="small text-muted">{{ $ox['ceiling'] }}</span>@else — @endif</td>
                     <td>{{ $o['soonest_end'] }}</td>
                 </tr>
             @endforeach
@@ -93,8 +100,7 @@
         <p class="lic-sub mb-2">
             {{ number_format($ossRevTot['families']) }} further
             {{ $ossRevTot['families'] == 1 ? 'product' : 'products' }}
-            (<strong>{{ number_format($ossRevTot['contracts']) }} contracts,
-            ${{ number_format($ossRevTot['value'] / 1000000, 1) }}M expiring</strong>) were rated
+            (<strong>{{ number_format($ossRevTot['contracts']) }} contracts</strong>@if($ossRevSplit !== ''), {{ $ossRevSplit }}@endif expiring) were rated
             <em>replaceable</em> by the classifier, but <strong>no one has reviewed them and
             no substitute is named here</strong>.
         </p>
@@ -113,7 +119,7 @@
             @foreach($ossRev as $o)
                 @if($o['slug'] !== '')
                     <a class="db-badge db-badge-info" style="text-decoration: none;"
-                       href="{{ route('research.digital-reform.product-family', ['slug' => $o['slug']]) }}">{{ $o['family'] }}</a>
+                       @if ($famHref = \App\Custom\FamilyLink::href($o['slug'])) href="{{ $famHref }}" @endif>{{ $o['family'] }}</a>
                 @else
                     <span class="db-badge db-badge-neutral">{{ $o['family'] }}</span>
                 @endif
@@ -133,14 +139,14 @@
             {{ $ossNoneTot['families'] == 1 ? 'product was' : 'products were' }}
             reviewed and <strong>no credible open-source substitute was
             found</strong> &mdash; {{ number_format($ossNoneTot['contracts']) }}
-            {{ $ossNoneTot['contracts'] == 1 ? 'contract' : 'contracts' }},
-            ${{ number_format($ossNoneTot['value'] / 1000000, 1) }}M expiring. A result, not an omission.
+            {{ $ossNoneTot['contracts'] == 1 ? 'contract' : 'contracts' }}@if($ossNoneSplit !== ''), {{ $ossNoneSplit }}@endif
+            expiring. A result, not an omission.
         </p>
         <p class="mb-0">
             @foreach($ossNone as $o)
                 @if($o['slug'] !== '')
                     <a class="db-badge db-badge-neutral" style="text-decoration: none;"
-                       href="{{ route('research.digital-reform.product-family', ['slug' => $o['slug']]) }}">{{ $o['family'] }}</a>
+                       @if ($famHref = \App\Custom\FamilyLink::href($o['slug'])) href="{{ $famHref }}" @endif>{{ $o['family'] }}</a>
                 @else
                     <span class="db-badge db-badge-neutral">{{ $o['family'] }}</span>
                 @endif
@@ -167,7 +173,7 @@
     <div class="lic-sub">
         The two largest lines rated most replaceable fall in these gaps.
         @if($catDate !== '')
-            Catalogue data as of <strong>{{ $catDate }}</strong> &mdash; its
+            Catalogue data as of <strong>{{ \App\Custom\DateText::date($catDate) }}</strong> &mdash; its
             JSON is regenerated weekly but redeployed by hand, so this date is the honest
             freshness signal.
         @endif

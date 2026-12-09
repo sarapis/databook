@@ -10,15 +10,12 @@
     $totalAmt  = $data['total_amount'] ?? 0;
     $page      = $data['page'] ?? 1;
     $pages     = $data['pages'] ?? 1;
-    $fy        = (int) ($filters['fiscal_year'] ?? 2026);
+    $fy        = (int) ($filters['fiscal_year'] ?? \App\Custom\FiscalYear::current());
+    // The years the lake holds (the api lists them), else the current year back to FY2010.
+    $fyOptions = array_values(array_filter((array) ($data['fiscal_years'] ?? []), 'is_int'))
+        ?: range(\App\Custom\FiscalYear::current(), 2010);
 
-    $compact = function ($n) {
-        $n = (float) $n;
-        if ($n >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if ($n >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if ($n >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
 
     // Active-filter chips (optional filters only; fiscal year lives in its select).
     $chipLabels = [
@@ -48,9 +45,11 @@
         $label = 'Date: ' . ($dFrom !== '' ? $dFrom : 'any') . ' – ' . ($dTo !== '' ? $dTo : 'any');
         $chips[] = ['text' => $label, 'url' => route('procurement.transactions.search', $remove)];
     }
-    if (($filters['sub_vendor'] ?? '') !== '') {
+    // Only 'Yes' is a different set of rows: 'No' (the old "Direct only") is the default,
+    // City payments. Sub-vendor rows are never mixed into a City total (api spendgrain).
+    if (($filters['sub_vendor'] ?? '') === 'Yes') {
         $remove = $baseQuery; unset($remove['sub_vendor']);
-        $label = 'Payment type: ' . ($filters['sub_vendor'] === 'Yes' ? 'Sub-vendor' : 'Direct');
+        $label = 'Payment type: sub-vendor payments reported by primes';
         $chips[] = ['text' => $label, 'url' => route('procurement.transactions.search', $remove)];
     }
     foreach (['woman_owned' => 'Woman-owned', 'emerging' => 'Emerging (EBE)'] as $key => $label) {
@@ -80,9 +79,9 @@
                 <div class="db-field" style="flex: 1 1 140px;">
                     <label for="f-fy">Fiscal year</label>
                     <select id="f-fy" name="fiscal_year">
-                        @for($y = 2026; $y >= 2010; $y--)
+                        @foreach($fyOptions as $y)
                         <option value="{{ $y }}" {{ $fy == $y ? 'selected' : '' }}>FY{{ $y }}</option>
-                        @endfor
+                        @endforeach
                     </select>
                 </div>
                 @php
@@ -123,9 +122,8 @@
                 <div class="db-field" style="flex: 1 1 150px;">
                     <label for="f-subvendor">Payment type</label>
                     <select id="f-subvendor" name="sub_vendor" class="db-select">
-                        <option value="">All payments</option>
-                        <option value="No" {{ ($filters['sub_vendor'] ?? '') === 'No' ? 'selected' : '' }}>Direct only</option>
-                        <option value="Yes" {{ ($filters['sub_vendor'] ?? '') === 'Yes' ? 'selected' : '' }}>Sub-vendor only</option>
+                        <option value="">City payments</option>
+                        <option value="Yes" {{ ($filters['sub_vendor'] ?? '') === 'Yes' ? 'selected' : '' }}>Sub-vendor payments reported by primes</option>
                     </select>
                 </div>
                 @if($mwbeReady)
@@ -173,9 +171,13 @@
             </div>
             @endif
 
+            @if(($filters['sub_vendor'] ?? '') === 'Yes')
+            <p class="mb-2" style="color: var(--db-text-muted); font-size: var(--db-text-sm);">Payments primes report making to their sub-vendors. That money is part of the primes' City payments, so it is listed here but never added to what the City paid.</p>
+            @endif
+
             {{-- Toolbar --}}
             <div class="db-toolbar" style="border-bottom: 1px solid var(--db-border);">
-                <div class="db-toolbar-info"><strong>{{ number_format($total) }}</strong> transactions · <strong>{{ $compact($totalAmt) }}</strong></div>
+                <div class="db-toolbar-info"><strong>{{ number_format($total) }}</strong> {{ ($filters['sub_vendor'] ?? '') === 'Yes' ? 'sub-vendor payments reported by primes' : 'transactions' }} · <strong>{{ $compact($totalAmt) }}</strong></div>
                 <div class="db-toolbar-actions">
                     <select name="sort" class="db-select" aria-label="Sort" onchange="this.form.submit()">
                         @foreach($sortOptions as $val => $lbl)
@@ -234,7 +236,7 @@
                             @if($ctrId)<a href="{{ route('procurement.contract', ['id' => $ctrId]) }}">{{ $contractLabel }}</a>@else{{ $contractLabel }}@endif
                         </td>
                         <td style="text-align: right; color: var(--db-primary); font-weight: var(--db-weight-semibold); font-variant-numeric: tabular-nums;">${{ number_format((float) ($tx['check_amount'] ?? 0)) }}</td>
-                        <td style="color: var(--db-text-muted); font-variant-numeric: tabular-nums;">{{ $tx['issue_date'] ?? '—' }}</td>
+                        <td style="color: var(--db-text-muted); font-variant-numeric: tabular-nums;">{{ \App\Custom\DateText::date($tx['issue_date'] ?? null) ?? '—' }}</td>
                         <td style="color: var(--db-text-muted);">{{ $tx['spending_category'] ?? '—' }}</td>
                     </tr>
                     <tr class="db-row-detail se-detail" id="det-{{ $i }}" style="display: none;">

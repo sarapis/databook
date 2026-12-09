@@ -7,7 +7,8 @@ services — as tech_relevant, function "Data/analytics". Family-grain curation
 cannot reach it (services have no licence family), so contract-grain judgements
 need their own version-controlled home: api/seed/contract_enrichment_curated.csv.
 
-Rows here are applied to digital_contract_enrichment with curated = true, which
+Rows here are applied to digital_contract_enrichment (or, for a master only
+Checkbook holds, checkbook_master_enrichment) with curated = true, which
 the classifier NEVER overwrites (its UPDATE carries WHERE curated = false), so a
 decision survives every re-run — the same guarantee the licence seeds have.
 
@@ -28,6 +29,35 @@ from postgrex import PostgresModelAsync  # noqa: E402
 
 SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                     "seed", "contract_enrichment_curated.csv")
+
+
+# ⚠⚠ TWO TABLES, ONE SEED (Group H, T1, 2026-10-20). A contract PASSPort holds is
+# corrected in digital_contract_enrichment; a master agreement only Checkbook holds
+# (DOE's, and older DCAS ones) lives in checkbook_master_enrichment, keyed by its
+# Checkbook id (undashed, e.g. MA104020149470017). Until this, 39 of the 51 confirmed
+# master errors ($265.9M) could not be corrected at all. The PASSPort table is tried
+# first; an id in neither is reported, never invented.
+TABLES = ("digital_contract_enrichment", "checkbook_master_enrichment")
+TABLE_LABEL = {"digital_contract_enrichment": "PASSPort",
+               "checkbook_master_enrichment": "Checkbook-only master"}
+# The Checkbook table gained its curated columns in this change; the loader makes sure
+# of them on --apply (classify_checkbook_masters.py's DDL carries the same two lines).
+CBM_DDL = [
+    "ALTER TABLE checkbook_master_enrichment ADD COLUMN IF NOT EXISTS curated boolean NOT NULL DEFAULT false",
+    "ALTER TABLE checkbook_master_enrichment ADD COLUMN IF NOT EXISTS curated_note text",
+    # Group H, T3: which owner ruling (modules/techrules) a correction applies, if any.
+    "ALTER TABLE checkbook_master_enrichment ADD COLUMN IF NOT EXISTS curated_rule text",
+    "ALTER TABLE digital_contract_enrichment ADD COLUMN IF NOT EXISTS curated_rule text",
+]
+
+
+async def _table_for(cid):
+    for table in TABLES:
+        hit = await PostgresModelAsync.select_safe(
+            f"SELECT 1 AS ok FROM {table} WHERE contract_id = $1", [cid])
+        if hit:
+            return table
+    return None
 
 
 def read_seed():
@@ -53,12 +83,16 @@ async def main():
         print("seed is empty — nothing to do")
         return 0
 
+    if args.apply:
+        # Only on --apply: a dry run touches nothing, DDL included.
+        for stmt in CBM_DDL:
+            await PostgresModelAsync.execute(stmt)
+
     applied, missing = 0, []
     for r in rows:
         cid = r["contract_id"].strip()
-        exists = await PostgresModelAsync.select_safe(
-            "SELECT curated FROM digital_contract_enrichment WHERE contract_id = $1", [cid])
-        if not exists:
+        table = await _table_for(cid)
+        if not table:
             # ⚠ Report, never invent: a correction for a row the classifier has
             # not produced would fabricate an enrichment record from thin air.
             missing.append(cid)
@@ -79,13 +113,22 @@ async def main():
             params.append(fc)
             sets.append(f"function_category = ${len(params)}")
             shown.append(f"function_category -> {fc!r}")
+        note = (r.get("note") or "").strip()
+        if note:
+            params.append(note[:2000])
+            sets.append(f"curated_note = ${len(params)}")
+        rule = (r.get("rule") or "").strip()
+        if rule:
+            params.append(rule)
+            sets.append(f"curated_rule = ${len(params)}")
+            shown.append(f"rule {rule}")
         params.append(cid)
-        q = (f"UPDATE digital_contract_enrichment SET {', '.join(sets)} "
+        q = (f"UPDATE {table} SET {', '.join(sets)} "
              f"WHERE contract_id = ${len(params)}")
         if args.apply:
             await PostgresModelAsync.select_safe(q, params)
         applied += 1
-        print(f"  {'applied' if args.apply else 'would apply'}  {cid}: "
+        print(f"  {'applied' if args.apply else 'would apply'}  {cid} [{TABLE_LABEL[table]}]: "
               + ", ".join(shown or ["(curated flag only)"])
               + (f"  -- {r.get('note','')[:60]}" if r.get("note") else ""))
 

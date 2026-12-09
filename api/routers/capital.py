@@ -25,11 +25,13 @@ import asyncpg
 from fastapi import APIRouter, HTTPException
 
 try:
-    from modules import budgetline, capitalmoney, capitalslug, fmsid, wkt
+    from modules import budgetline, capitalmoney, capitalslug, contractterm, datetext, fmsid, wkt
 except ImportError:  # pragma: no cover - path differs inside the container
     import budgetline
+    import datetext
     import capitalslug
     import capitalmoney
+    import contractterm
     import fmsid
     import wkt
 
@@ -99,8 +101,13 @@ async def _select_optional(sql, params=(), *, panel):
         return []
 
 
-def _money_block(row):
+def _money_block(row, scope="program"):
     """The six measures, each with its own population, plus the notes.
+
+    ⚠ `scope`: "program" for the citywide row, "slice" for every other scope
+    (an agency, a district, a budget line). A slice's note compares its OWN
+    measures (`capitalmoney.scoped_note`, the function the MCP uses), never the
+    citywide sentence — `test_capital_scoped_note.py`.
 
     ⚠⚠ POPULATIONS ARE SERVED, NEVER IMPLIED. A total summed over 5,158
     projects beside one summed over 11,650 looks like a funnel that leaks; with
@@ -111,15 +118,21 @@ def _money_block(row):
     values = {k: (float(row[k]) if row.get(k) is not None else None)
               for k in _MONEY_COLUMNS}
     pops = {k: row.get(n) for k, n in _MONEY_COLUMNS.items()}
-    return capitalmoney.payload(values, pops)
+    return capitalmoney.payload(values, pops, scope=scope)
 
 
-def _sources(row):
-    """Which publication every figure in this payload came from."""
+def _sources(row, plan_published=None):
+    """Which publication every figure in this payload came from.
+
+    ⚠ `version` stays the raw code a consumer joins on; `version_label` names the
+    plan in words (defect 44, see `_plan_edition_label`)."""
     return [
         {"source": "Capital Commitment Plan (CPDB)",
          "table": "capitalprojectslist",
-         "version": row.get("as_of_plan")},
+         "version": row.get("as_of_plan"),
+         "version_label": _plan_edition_label(row.get("as_of_plan"), plan_published),
+         "published": (plan_published or {}).get("date"),
+         "published_kind": (plan_published or {}).get("kind")},
         {"source": "Capital Projects Dashboard",
          "table": "capprojectsbudgetsandschedule",
          "period": row.get("as_of_dashboard")},
@@ -177,7 +190,7 @@ async def capital_overview():
         },
         "money": _money_block(row),
         "coverage": _coverage(row),
-        "sources": _sources(row),
+        "sources": _sources(row, await _plan_published()),
     }
 
 
@@ -281,13 +294,16 @@ async def _cc_context(scope_id):
             "key": "borough",
             "label": f"{b['borough'].title()} projects with no published location",
             "borough": b["borough"],
-            "filters": {"in_cc": False, "borough": b["borough"]},
+            # ⚠ `has_location: False` makes the predicate what the label says (review 2026-11-14
+            # L26): "in no council district" alone also held the projects whose published
+            # location lies in none (water, citywide geometry), which DO have a location.
+            "filters": {"in_cc": False, "borough": b["borough"], "has_location": False},
             "note": ("These may or may not be in this district — the City "
                      "publishes no location for them.")})
     specs.append({
         "key": "no_location",
         "label": "Projects with no published location at all",
-        "filters": {"in_cc": False, "has_borough": False},
+        "filters": {"in_cc": False, "has_borough": False, "has_location": False},
         "note": ("Neither a location nor a borough is published for these, so "
                  "they cannot be placed anywhere."),
     })
@@ -361,7 +377,7 @@ async def capital_scope_stats(scope_type: str, scope_id: str):
                         "in a district, so district coverage is bounded by what "
                         "the City maps."}
     row = dict(rows[0])
-    return {
+    out = {
         "available": True, "found": True,
         "scope_type": scope_type, "scope_id": scope_id,
         "projects": row.get("projects"),
@@ -372,12 +388,15 @@ async def capital_scope_stats(scope_type: str, scope_id: str):
             "completed": row.get("completed"),
             "late_forecast": row.get("late_forecast"),
         },
-        "money": _money_block(row),
+        "money": _money_block(row, "program" if scope_type == "program" else "slice"),
         "coverage": _coverage(row),
-        "sources": _sources(row),
+        "sources": None,
         **({"not_in_this_district": await _cc_context(scope_id)}
            if scope_type == "cc" else {}),
     }
+    # ⚠ Read LAST, after every other query, so it never reorders them.
+    out["sources"] = _sources(row, await _plan_published())
+    return out
 
 
 @router.get("/get/capital/money-measures", tags=["Capital Projects"])
@@ -534,8 +553,6 @@ _PERIOD_SHAPE = {
     "dash_money": "month",
 }
 
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
-           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 # ⚠ A STORED KEY IS NOT COPY. `cpdd` / `dash_money` are how the history table
 # names its four sources; a reader has no way to know that `dash_money` means the
@@ -570,11 +587,11 @@ def _period_label(source, period):
         if want == "date" and digits and len(raw) == 8:
             y, m, d = int(raw[:4]), int(raw[4:6]), int(raw[6:])
             if 1 <= m <= 12 and 1 <= d <= 31:
-                return f"{d} {_MONTHS[m - 1]} {y}"
+                return datetext.date(raw)          # an impossible day comes back as the raw value
         elif want == "month" and digits and len(raw) == 6:
             y, m = int(raw[:4]), int(raw[4:])
             if 1 <= m <= 12:
-                return f"{_MONTHS[m - 1]} {y}"
+                return datetext.month(f"{y:04d}-{m:02d}")
     except (ValueError, IndexError):  # pragma: no cover - guarded above
         pass
     return raw
@@ -751,6 +768,11 @@ async def _commitments(maprojid):
     ⚠ Keyed on `maprojid` because that is what the commitments table carries,
     and it is unique. A project outside the current plan has none, which is the
     absence being reported, not a lookup failure.
+
+    ⚠⚠ `plancommdate` is MM/DD/YYYY TEXT: `ORDER BY plancommdate` sorted by
+    MONTH, so 850BBJ-K listed Jun 2029 before Jul 2025 (MCP audit 2026-12-02).
+    Ordered by the real date through `contractterm.sql_date`; a malformed value
+    sorts last — `test_capital_commitments_sort_by_date.py`.
     """
     if not maprojid:
         return []
@@ -758,7 +780,9 @@ async def _commitments(maprojid):
         'SELECT budgetline, projecttype, plancommdate, commitmentdescription, '
         'typcname, plannedcommit_total, plannedcommit_citycost, '
         'plannedcommit_noncitycost FROM capitalprojectscommitments '
-        'WHERE maprojid = $1 ORDER BY plancommdate, budgetline', (maprojid,), panel='commitments')
+        'WHERE maprojid = $1 ORDER BY '
+        + contractterm.sql_date('plancommdate') + ' NULLS LAST, plancommdate, budgetline',
+        (maprojid,), panel='commitments')
     return _label_dates([dict(r) for r in rows])
 
 
@@ -1015,7 +1039,7 @@ async def _council_awards(lines):
         'c."Award" AS award, c."Budget_Line" AS budget_line, c."Title" AS title, '
         'c."Council_District" AS council_district, c."Borough" AS borough '
         f'FROM councilcapitalbudget c WHERE {norm_col} = ANY($1) '
-        'ORDER BY c."Fiscal_Year" DESC NULLS LAST, c."Sponsor" '
+        'ORDER BY c."Fiscal_Year" DESC NULLS LAST, c."Sponsor", c.ctid '
         f'LIMIT {_RELATED_CAP}', (keys,))
     out = [dict(r) for r in rows]
     return {
@@ -1068,7 +1092,7 @@ def _mdy(value):
 
 
 def _mdy_label(value):
-    """`MM/DD/YYYY` as `23 Feb 2030`, or None.
+    """`MM/DD/YYYY` as `February 23, 2030` (datetext.date: the site's one format, owner 2026-12-04), or None.
 
     ⚠⚠ ONE FORMATTER, AT THE ENDPOINT. The page carried TWO date formats —
     `02/23/2030` in the schedule and the chart, `26 Oct 2023` in the history and
@@ -1086,7 +1110,7 @@ def _mdy_label(value):
         # reads as "not published", which is a different claim.
         raw = "" if value is None else str(value).strip()
         return raw or None
-    return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
+    return datetext.date(d)
 
 
 def _slippage(hist):
@@ -1170,6 +1194,236 @@ def _slippage(hist):
     }
 
 
+async def _latest_dashboard_period():
+    """The newest Capital Projects Dashboard reporting period any project carries.
+
+    ⚠ Read LAST in `capital_project` (after every panel query), so it adds one
+    cheap aggregate over the 17k-row spine without reordering the others.
+    """
+    rows = await _select(
+        "SELECT max(dash_period) AS period FROM capital_projects")
+    return (dict(rows[0]).get("period") if rows else None) or None
+
+
+def _schedule_period(row, latest_period, hist, today=None):
+    """WHICH publication the phase and forecast on this page come from.
+
+    ⚠⚠ THE DEFECT THIS EXISTS FOR (measured 2026-10-12). A project's schedule was
+    served with no period, so a forecast the City published long ago read as
+    the current one. 850BBJ-Q (Queens borough-based jail) showed "Phase
+    Construction · Forecast completion 18 Feb 2024" in October 2026 with nothing
+    saying that date came from a Dashboard that still printed it in May 2026,
+    long after it had passed. Of the 824 Dashboard rows in phase Construction in
+    May 2026, **149 publish a completion date already earlier than the period
+    itself** and 323 one earlier than today; the reader could not tell either
+    from a current, on-time forecast.
+
+    ⚠ THREE SEPARATE FACTS, NONE INFERRED FROM ANOTHER:
+      * `period`: the Dashboard period the spine row (phase + forecast) is from;
+      * `republished_in_latest`: whether that is the newest period Databook
+        holds (a project the Dashboard stopped listing keeps its last schedule);
+      * `forecast_passed` / `forecast_before_period`: whether the forecast date
+        is before today / before the period it was published in. A past date is
+        the City's own figure and is never hidden or "corrected"; it is said.
+    The delay reason and day variance come from the SCHEDULE HISTORY, whose
+    newest row can be from a different period, so that period is served too.
+    """
+    import datetime
+    period = row.get("dash_period")
+    if not period or not row.get("current_phase"):
+        return {"available": False, "period": period,
+                "period_label": _period_label("dashboard", period)}
+    today = today or datetime.date.today()
+    fc = _mdy(row.get("forecast_completion"))
+    raw = str(period).strip()
+    period_start = None
+    if raw.isdigit() and len(raw) == 6 and 1 <= int(raw[4:]) <= 12:
+        period_start = datetime.date(int(raw[:4]), int(raw[4:]), 1)
+    latest = (str(latest_period).strip() or None) if latest_period else None
+    republished = (raw == latest) if latest else None
+
+    label = _period_label("dashboard", period)
+    latest_label = _period_label("dashboard", latest) if latest else None
+    passed = (fc < today) if fc else None
+    before_period = (fc < period_start) if (fc and period_start) else None
+
+    parts = [f"As published in the Capital Projects Dashboard for {label}."]
+    if republished is False:
+        parts.append(f"The Dashboard has not republished this project since; "
+                     f"its newest period is {latest_label}.")
+    if before_period:
+        parts.append("The forecast completion date was already past when the "
+                     "City published it.")
+    elif passed:
+        parts.append("The forecast completion date has since passed.")
+
+    sched_rows = [h for h in hist if h.get("source") == "dash_sched"]
+    reason_period = sched_rows[-1].get("period") if sched_rows else None
+    return {
+        "available": True,
+        "period": period,
+        "period_label": label,
+        "latest_period": latest,
+        "latest_period_label": latest_label,
+        "republished_in_latest": republished,
+        "forecast_passed": passed,
+        "forecast_before_period": before_period,
+        "reason_period": reason_period,
+        "reason_period_label": _period_label("dash_sched", reason_period),
+        "note": " ".join(parts),
+    }
+
+
+# ⚠⚠ ONE CAPITAL PROJECT ID, SEVERAL AGENCY PROJECTS (defect 29, owner: "list
+# all"). The Capital Projects Dashboard publishes one row per AGENCY project
+# (`PID`), and several PIDs can sit under one FMS id in the same period: **71 FMS
+# ids carry 225 rows in May 2026** (measured 2026-10-12, local copy of fb86-vt7u).
+# The spine keeps ONE of them (`build_capital_projects.py`'s `DISTINCT ON ...
+# ORDER BY period DESC` has no tie-break), so 850BBJ-Q read "Construction,
+# forecast 18 Feb 2024" on prod (PID 3882, "Dismantal of Queens Detention
+# Facility") while PID 4440 ("BBJ Construction of New Queens Detention
+# Facility", "(Design Built)") and PID 4108 (a water main) were never shown.
+# They are DIFFERENT pieces of work, each with its own phase and forecast, so no
+# tie-break is right: every one is served, keyed exactly as the spine keys the
+# Dashboard (agency code via CPDB's acronym map, else the acronym; upper/btrim
+# FMS id; the spine row's own period).
+# ⚠ The Dashboard's budget and spend are the FMS id's (identical on all three
+# 850BBJ-Q rows), so they are NOT repeated per agency project.
+# ⚠ `upper(btrim("FMS ID"))` is spelled exactly as the index declared in
+# data_scheduler.TABLE_INDEXES (`test_mcp_capital_ties_and_plan.py`).
+_DASH_PROJECTS_SQL = (
+    "WITH k AS (SELECT * FROM unnest($1::text[], $2::text[], $3::text[]) "
+    "           AS k(akey, id, period)), "
+    "agencymap AS (SELECT DISTINCT btrim(magencyacro) AS acro, "
+    "                     lpad(btrim(magency),3,'0') AS code "
+    "              FROM capitalprojectslist "
+    "              WHERE btrim(coalesce(magencyacro,'')) <> '') "
+    "SELECT k.akey AS agency_key, k.id AS fms_id, k.period, "
+    "       nullif(btrim(coalesce(b.\"PID\", '')), '') AS pid, "
+    "       nullif(btrim(coalesce(b.\"Agency Project Name\", '')), '') AS name, "
+    "       nullif(btrim(coalesce(b.\"Current Phase\", '')), '') AS phase, "
+    "       nullif(btrim(coalesce(b.\"Current Phase Start\", '')), '') AS phase_start, "
+    "       nullif(btrim(coalesce(b.\"Forecast Current Phase End\", '')), '') AS phase_end, "
+    "       nullif(btrim(coalesce(b.\"Forecast Completion\", '')), '') AS forecast_completion "
+    "FROM capprojectsbudgetsandschedule b "
+    "LEFT JOIN agencymap m ON m.acro = btrim(b.\"Managing Agency\") "
+    "JOIN k ON k.id = upper(btrim(b.\"FMS ID\")) "
+    "      AND k.period = btrim(b.\"Reporting Period\") "
+    "      AND k.akey = coalesce(m.code, btrim(b.\"Managing Agency\")) "
+    "ORDER BY k.akey, k.id, lpad(btrim(coalesce(b.\"PID\", '')), 12, '0')")
+
+
+async def _dashboard_agency_projects(rows):
+    """{(agency_key, FMS id): [agency project, ...]}: for every spine row carrying a
+    Dashboard period, each agency project the Dashboard lists under that id in
+    that period. One query for a whole list page."""
+    keys = [(r.get("agency_key"), r.get("fms_id"), r.get("dash_period"))
+            for r in rows if r.get("dash_period") and r.get("fms_id")]
+    if not keys:
+        return {}
+    res = await _select_optional(
+        _DASH_PROJECTS_SQL,
+        ([str(k[0]) for k in keys], [str(k[1]).strip().upper() for k in keys],
+         [str(k[2]).strip() for k in keys]),
+        panel="dashboard agency projects")
+    out = {}
+    for r in res:
+        r = dict(r)
+        phase = r.get("phase")
+        out.setdefault((r["agency_key"], r["fms_id"]), []).append({
+            "pid": r.get("pid"),
+            "name": r.get("name"),
+            "phase": phase,
+            # The rule the tools print: a parenthesised value is a status the
+            # Dashboard publishes, not a schedule phase.
+            "phase_is_standard": bool(phase) and not phase.startswith("("),
+            "phase_start_label": _mdy_label(r.get("phase_start")),
+            "forecast_phase_end_label": _mdy_label(r.get("phase_end")),
+            "forecast_completion": r.get("forecast_completion"),
+            "forecast_completion_label": _mdy_label(r.get("forecast_completion")),
+        })
+    return out
+
+
+def _dashboard_projects_block(row, found, today=None):
+    """What one spine row's id carries in its Dashboard period: the count, every
+    agency project (each forecast flagged as `_schedule_period` flags the spine's
+    one), and a sentence when there are several."""
+    import datetime
+    today = today or datetime.date.today()
+    raw = str(row.get("dash_period") or "").strip()
+    period_start = None
+    if raw.isdigit() and len(raw) == 6 and 1 <= int(raw[4:]) <= 12:
+        period_start = datetime.date(int(raw[:4]), int(raw[4:]), 1)
+    items = [dict(i) for i in (found.get((row.get("agency_key"),
+                                          str(row.get("fms_id") or "").strip().upper())) or [])]
+    for i in items:
+        fc = _mdy(i.get("forecast_completion"))
+        i["forecast_passed"] = (fc < today) if fc else None
+        i["forecast_before_period"] = (fc < period_start) if (fc and period_start) else None
+    label = _period_label("dashboard", row.get("dash_period"))
+    note = None
+    if len(items) > 1:
+        note = (f"The Capital Projects Dashboard lists {len(items)} agency projects "
+                f"under this capital project id in {label}, each with its own phase "
+                f"and forecast completion. The single phase and forecast shown for "
+                f"the project are one of them, not a summary of all.")
+    return {"count": len(items), "several": len(items) > 1,
+            "period": row.get("dash_period"), "period_label": label,
+            # ⚠ The ONE agency project the spine kept: the schedule history (forecast
+            # moves, delay reason) is joined through it (build_capital_history's
+            # `dash_pid`), so it describes that agency project only.
+            "spine_pid": row.get("dash_pid"),
+            "rows": items, "note": note}
+
+
+# ⚠⚠ THE PLAN EDITION IN WORDS (defect 44). Every capital payload named the plan
+# by CPDB's `ccpversion` code alone (`fisa_2026`), which a reader cannot decode.
+# What the data holds: the code (`capitalprojectslist.ccpversion`, one value on
+# all 12,929 rows) and the date DCP last published that dataset
+# (`dataset_registry.last_source_updated_at`, Socrata's `rowsUpdatedAt`: 24 Aug
+# 2026 for fi59-268w). The words are built from those two, never from a
+# hand-typed code->edition table. ⚠ Whether the edition is the Preliminary,
+# Executive or Adopted plan is NOT in the data (DCP's dataset description says
+# "Current version: 26exec", which Databook does not ingest), so it is not
+# claimed.
+_PLAN_TABLE = "capitalprojectslist"
+
+
+async def _plan_published():
+    """When DCP published the CPDB projects dataset Databook holds, or None. Only
+    a date Databook has LOADED is claimed as the publication date: when the newest
+    source update has not been loaded yet, the load date is served instead."""
+    res = await _select_optional(
+        "SELECT last_source_updated_at, last_ingested_at FROM dataset_registry "
+        "WHERE table_name = $1 LIMIT 1", (_PLAN_TABLE,), panel="plan edition date")
+    if not res:
+        return None
+    r = dict(res[0])
+    src, ing = r.get("last_source_updated_at"), r.get("last_ingested_at")
+    if src and ing and ing >= src:
+        return {"kind": "published", "date": src}
+    if ing:
+        return {"kind": "loaded", "date": ing}
+    return None
+
+
+def _plan_edition_label(version, published=None):
+    """`fisa_2026` and its publication date -> the plan named in words."""
+    code = str(version or "").strip()
+    if not code:
+        return None
+    when = ""
+    d = (published or {}).get("date")
+    if d is not None and hasattr(d, "month"):
+        day = datetext.date(d)
+        when = (f", published by DCP on {day}" if published.get("kind") == "published"
+                else f", as loaded by Databook on {day}")
+    return (f"the City's Capital Commitment Plan as compiled in the Department of "
+            f"City Planning's Capital Projects Database{when} (DCP's version "
+            f"code {code})")
+
+
 # ⚠⚠ THE STRIP IS NOW EVERY MEASURE, AND IT IS DERIVED FROM `capitalmoney`
 # RATHER THAN TYPED HERE. It used to be four — planned, committed, spent,
 # Checkbook — with the other two reachable only in a Money section further down
@@ -1186,7 +1440,7 @@ def _slippage(hist):
 _STRIP_MONEY = tuple(m["key"] for m in capitalmoney.MEASURES)
 
 
-def _key_facts(row, values, money, slip, coverage, geom):
+def _key_facts(row, values, money, slip, coverage, geom, sched_period=None):
     """What a reader asks in the first two seconds: how much, what phase, when,
     is it late, and which publications carry this project at all.
 
@@ -1210,6 +1464,9 @@ def _key_facts(row, values, money, slip, coverage, geom):
         "phase_is_standard": row.get("phase_is_standard"),
         "forecast_completion": row.get("forecast_completion"),
         "forecast_completion_label": _mdy_label(row.get("forecast_completion")),
+        # ⚠ The phase and forecast travel WITH the period they are from — see
+        # `_schedule_period`. Same dict as `schedule.schedule_period`.
+        "schedule_period": sched_period or {"available": False},
         # ⚠ From the slippage block, so the headline figure and the chart cannot
         # disagree — and absent rather than 0 when the forecast never moved,
         # because "unchanged" and "no history published" are different facts.
@@ -1447,6 +1704,10 @@ async def capital_project(ident: str, agency: str = None):
     slip = _slippage(hist)
     same_line = await _related_on_budget_lines(ak, fid, lines)
     awards = await _council_awards(lines)
+    sched_period = _schedule_period(row, await _latest_dashboard_period(), hist)
+    # ⚠ Both read after every panel query, so neither reorders them.
+    dash_projects = _dashboard_projects_block(row, await _dashboard_agency_projects([row]))
+    plan_published = await _plan_published()
 
     values = {k: (float(row[c]) if row.get(c) is not None else None)
               for k, c in _SPINE_MONEY.items()}
@@ -1497,7 +1758,8 @@ async def capital_project(ident: str, agency: str = None):
                      "publication and no longer appears in this one."),
         },
         "money": money,
-        "key_facts": _key_facts(row, values, money, slip, coverage, geom),
+        "key_facts": _key_facts(row, values, money, slip, coverage, geom,
+                                sched_period),
         "schedule": {
             "available": bool(row.get("current_phase")),
             "reason": None if row.get("current_phase") else
@@ -1505,6 +1767,14 @@ async def capital_project(ident: str, agency: str = None):
                       "schedule for this project.",
             "current_phase": row.get("current_phase"),
             "phase_is_standard": row.get("phase_is_standard"),
+            # ⚠⚠ EVERY agency project the Dashboard lists under this id in the
+            # same period (defect 29): the phase and forecast above are ONE of
+            # them, chosen by the spine build with no tie-break.
+            "agency_projects": dash_projects,
+            # ⚠⚠ The Dashboard period this phase and forecast are from, whether
+            # it is the newest, and whether the forecast has passed — see
+            # `_schedule_period`. Without it a 2024 forecast read as current.
+            "schedule_period": sched_period,
             "phase_start": row.get("phase_start"),
             "phase_start_label": _mdy_label(row.get("phase_start")),
             "forecast_phase_end": row.get("forecast_phase_end"),
@@ -1567,7 +1837,8 @@ async def capital_project(ident: str, agency: str = None):
         "slippage": slip,
         "source_coverage": coverage,
         "sources": _sources({"as_of_plan": row.get("ccpversion"),
-                             "as_of_dashboard": row.get("dash_period")}),
+                             "as_of_dashboard": row.get("dash_period")},
+                            plan_published),
     }
 
 
@@ -1586,6 +1857,11 @@ _SORTS = {
     "id": "fms_id",
 }
 _LIST_MAX_PER_PAGE = 200
+
+
+def _like_escape(s: str) -> str:
+    """A caller's text as a LITERAL inside an ILIKE pattern (Postgres's escape character is `\\`)."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _page(value, default=1, minimum=1, maximum=None):
@@ -1788,7 +2064,8 @@ def _list_filters(agency=None, category=None, phase=None, borough=None,
         # raw value silently returns the wrong half of a borough.
         add(_borough_sql() + " = $?", _norm_borough(borough))
     if q:
-        add("p.description ILIKE $?", f"%{str(q).strip()}%")
+        # The caller's text is a LITERAL: `\`, `%`, `_` escaped (review 2026-11-14 L28).
+        add("p.description ILIKE $?", f"%{_like_escape(str(q).strip())}%")
     if budget_line:
         # ⚠⚠ NORMALISED ON BOTH SIDES, THROUGH `modules/budgetline`. The spine
         # stores `AG-D001`; a caller will send `AG D001` or `AGD001`, because
@@ -2203,6 +2480,11 @@ async def capital_projects_by_org(org_id: str):
                 d[k] = float(d[k])
         out.append(d)
     in_plan = sum(1 for d in out if d.get("in_current_plan"))
+    # ⚠ MEASURED, never typed (CLAUDE.md: no measured figure in code; review 2026-11-14 L26): these
+    # were the literals 17024 and 12456 from one day's spine, and stayed so as the spine changed.
+    cov = await _select("SELECT count(*) AS total, count(wegov_org_id) AS with_org FROM capital_projects")
+    cov = dict(cov[0]) if cov else {}
+    total, with_org = cov.get("total"), cov.get("with_org")
     return {
         "available": True,
         "rows": out,
@@ -2211,11 +2493,11 @@ async def capital_projects_by_org(org_id: str):
         # ⚠ SERVED, never implied: a reader comparing this tab to the citywide
         # page needs the denominator this org is a slice of.
         "coverage": {
-            "spine_total": 17024,
-            "with_org_id": 12456,
-            "note": "Databook links 12,456 of 17,024 tracked capital projects to "
-                    "an organisation. A project with no published organisation "
-                    "does not appear on any agency's tab.",
+            "spine_total": total,
+            "with_org_id": with_org,
+            "note": (f"Databook links {with_org:,} of {total:,} tracked capital projects to "
+                     "an organisation. A project with no published organisation "
+                     "does not appear on any agency's tab.") if total else None,
         },
         "note": "Every project the City's capital plan attributes to this "
                 "organisation, from Databook's capital project spine.",
@@ -2393,16 +2675,31 @@ async def capital_projects(page: str = "1", per_page: str = "50",
     # which the CEILING clamp cannot be (the count is only known after this
     # query). Below 1 was the unbounded direction, and `_page` closes it.
     offset = (page_n - 1) * per
-    rows = await _select(
+    # ⚠ A page past the end answers no rows WITHOUT the query (review 2026-11-14 L26): `page` has no
+    # ceiling, and an OFFSET beyond Postgres's bigint was a 500.
+    past_end = offset > 0 and offset >= total
+    rows = [] if past_end else await _select(
         "SELECT agency_key, fms_id, maprojid, agency_acro, agency_name, "
         "wegov_org_id, description, type_category, borough, current_phase, "
         "forecast_completion, in_current_plan, in_dashboard, in_cpdd_2023, "
         "planned_total_usd, adopt_total_usd, commit_total_usd, spent_total_usd, "
+        "dash_period, "
         "EXISTS (SELECT 1 FROM capital_project_geometry gx "
         "  WHERE gx.agency_key = p.agency_key AND gx.fms_id = p.fms_id) AS has_location "
         f"FROM capital_projects p{clause} "
         f"ORDER BY {col} {'DESC' if desc else 'ASC'} NULLS LAST, agency_key, fms_id "
         f"LIMIT {per} OFFSET {offset}", params)
+    rows = [dict(r) for r in rows]
+    # ⚠⚠ A row's `current_phase` / `forecast_completion` is ONE of the Dashboard's
+    # agency projects under its id (defect 29). Where there are several, every
+    # one is served beside it, in one query for the page.
+    found = await _dashboard_agency_projects(rows)
+    for r in rows:
+        if r.get("dash_period"):
+            block = _dashboard_projects_block(r, found)
+            r["agency_project_count"] = block["count"]
+            if block["several"]:
+                r["agency_projects"] = block
 
     return {
         "available": True,

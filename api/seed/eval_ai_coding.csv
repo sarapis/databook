@@ -1,0 +1,98 @@
+unit,publisher,value_m,verdict,kind,oss_base,split,evidence
+# AI-CODING EVAL SET (docs/OPPORTUNITIES-PLAN.md ruling 2; api/classify_ai_coding.py --eval).
+#
+# The definition being labelled: well-scoped software a small City team could build and
+# maintain with AI coding tools -- forms, case tracking, dashboards, simple workflows --
+# NOT platforms or regulated systems of record; INCLUDING products with a good open-source
+# alternative that AI coding could customise for the City's use case.
+#
+# One row per assessment unit (a product line of a publisher with several, else the
+# publisher), labelled by hand on 2026-10-21 from the line's recorded contract purposes
+# and what the product is. VALUE-WEIGHTED: the 25 largest units by committed value
+# (licence contracts, masters excluded) plus 23 from the middle, chosen so the
+# customise-open-source case is represented (9 rows).
+# SECOND CHECK 2026-10-21 (a second builder, every label re-read against the unit's prod
+# inputs): 3 verdicts changed (PeerPlace, CoherentRx, Voicecast; each row's evidence starts
+# "Second check" and says why), 3 units renamed to their prod names, 22 units added from the
+# middle of the value range (10 opportunities, 12 hard "no"s; "Added on the second check").
+# value_m is committed $M on PROD on 2026-10-21 (classify_ai_coding.py --list-units), used
+# to weight precision and recall by value. ConvergeOne and Compliance Wage Monitoring are not
+# in scope on prod today: kept, unscored.
+#
+# verdict  strong | possible | no
+# kind     build-fresh | customise-open-source | "" (when verdict is no)
+# oss_base the open-source base for customise-open-source
+# split    train | test. ⚠ TEST IS HELD OUT: tune the prompt on `--eval --split train` only,
+#          and score test once, at the end (test_assessment_units.py pins the split). The split
+#          is stratified: every 4th unit by value within the opportunities and within the "no"s.
+# ⚠ A label is a judgement, not a fact. Change one through review, with its evidence.
+Axon,Axon,114.61,no,,,test,Body-worn camera hardware plus evidence management: a regulated chain-of-custody system of record tied to devices.
+Octave,Octave,65.08,no,,,train,"911 emergency dispatch: life-safety, regulated, 24x7 telephony integration."
+NICE,NICE,170.24,no,,,train,Call recording and digital evidence management for criminal justice: a platform with telephony capture.
+Casebuilder,SoundThinking,46.10,no,,,train,Investigative case management for police: a criminal-justice system of record (CJIS).
+SoundThinking (ShotSpotter),SoundThinking,22.00,no,,,train,"Acoustic gunshot detection: a sensor network and a service, not software a team writes."
+Summer,Summer,40.60,no,,,train,"Public Service Loan Forgiveness assistance: a service with case advisers, bought for its service."
+Geotab,Geotab,53.36,no,,,train,Fleet telematics: in-vehicle hardware plus a data platform.
+Ivalua,Ivalua,44.41,no,,,test,Procurement and contract management suite: an enterprise system of record.
+ConvergeOne,ConvergeOne,30.29,no,,,train,Call centre telephony and routing: carrier-grade infrastructure.
+Itineris,Itineris,29.45,no,,,train,Customer information system for utility billing and revenue: a regulated financial system of record.
+Citrix,Citrix,27.46,no,,,test,Application delivery and load balancing: infrastructure platform.
+Talkspace,Talkspace,26.00,no,,,train,"Virtual mental-health care: a clinical service, not software."
+AssetWorks,AssetWorks,21.84,no,,,train,Fleet and fuel management at City scale: an enterprise asset system integrated with fuel hardware.
+Broadcom (CA),Broadcom,3.86,no,,,train,Mainframe database and systems management: infrastructure.
+Salesforce,Salesforce,16.93,possible,build-fresh,,test,"Used as CRM and case management (commercial waste tracking, constituent cases): the individual case-tracking apps are well scoped, though the whole CRM is a platform."
+Tyler Technologies Property Tax System,Tyler Technologies,15.17,no,,,test,Property tax administration: a statutory revenue system of record.
+Information Builders,Information Builders,76.92,possible,customise-open-source,Apache Superset,train,Business intelligence and reporting: dashboards over existing data are well scoped; Superset or Metabase cover the reporting layer.
+INRIX,INRIX,13.81,no,,,train,"Traffic data and analytics: bought for the proprietary data, not the software."
+Esri ArcGIS,Esri,13.47,no,,,train,"GIS platform (desktop, server, online): QGIS replaces the desktop seats, but the platform is not something a small team builds or customises with AI coding."
+Mindbreeze,Mindbreeze,12.06,no,,,train,Enterprise legal search and discovery over large corpora: a platform.
+PowerSchool TIENET,PowerSchool,9.59,no,,,train,"Special-education case management (IEPs): a regulated student-records system of record. (Unit renamed from ""PowerSchool"" to its name on prod, 2026-10-21.)"
+Dataminr,Dataminr,10.33,no,,,test,Real-time event detection: bought for its proprietary data feed.
+Microsoft,Microsoft,10.18,no,,,train,Enterprise agreement and support for Microsoft platforms.
+BioVault/AFIS,IDEMIA,8.53,no,,,train,Biometric fingerprint identification: a regulated forensic system.
+Infor,Infor,6.92,no,,,test,ERP and enterprise asset management: a system of record.
+18B Case Tracking System,18B Case Tracking System,5.32,strong,build-fresh,,train,"Case tracking and voucher management for assigned counsel: a case-tracking and simple payment-voucher workflow, squarely the definition. (Unit renamed from ""18B Case Tracking and Voucher System"" to its name on prod, 2026-10-21.)"
+Evident Change,Evident Change,6.42,possible,build-fresh,,train,"Child-welfare data reporting and monitoring: dashboards are buildable, but the data is sensitive and the analytic model is the vendor's."
+Eccovia,Eccovia,6.17,no,,,train,Homeless management information system: a HUD-regulated system of record.
+Arbola,Arbola,3.63,possible,build-fresh,,test,"Matter management for a legal office: case tracking with document links, well scoped."
+Eptura,Eptura,3.53,possible,customise-open-source,openMAINT,train,Maintenance work orders and facilities management: work-order tracking is a simple workflow; an open-source CMMS could be adapted.
+Sansio,Sansio,3.22,no,,,test,"Electronic patient care reporting for EMS: a regulated clinical record (NEMSIS, HIPAA)."
+DocuSign,DocuSign,3.28,possible,customise-open-source,DocuSeal,train,Electronic signatures and document workflow: DocuSeal is an open-source e-signature base; legal-evidence requirements keep it at possible.
+Socrata,Tyler Technologies,1.22,possible,customise-open-source,CKAN,train,"Open-data portal hosting: CKAN is the established open-source portal and can be customised, though it is a platform to run."
+Care4,Care4,1.96,possible,build-fresh,,test,"Case management for youth in foster care (Fair Futures): case tracking, but child-welfare data raises the bar."
+OfficeSpace Software,OfficeSpace Software,1.64,possible,build-fresh,,train,"Office space, floor plans and work orders: a scheduling and tracking tool, well scoped."
+PeerPlace,PeerPlace,5.16,possible,build-fresh,,train,"Second check 2026-10-21: strong -> possible. Client tracking and case management for senior services, but across a provider network with clients' health and benefits data and State reporting; held at possible like Care4 and Binti."
+CoherentRx,CoherentRx,2.60,no,,,train,"Second check 2026-10-21: possible -> no. Its recorded purposes include ""Clinical patient management"": a clinical record, which the definition excludes; the scheduling part alone does not decide the line."
+Compliance Wage Monitoring,Compliance Wage Monitoring,1.07,strong,build-fresh,,test,"Wage compliance tracking and monitoring: forms, submissions and a review workflow."
+eXFORMA / MobiTask,Groveware,1.15,strong,customise-open-source,ODK,train,Inspection form management on mobile: ODK (Open Data Kit) is a mature open-source base for field forms.
+Binti,Binti,1.15,possible,build-fresh,,train,Foster parent certification: application forms and a certification workflow; state licensing rules keep it at possible.
+Quickbase,Quickbase,0.56,strong,build-fresh,,test,Grants monitoring and file workflow built on a low-code tool: the apps themselves are simple forms and workflows.
+HighGear,HighGear,0.92,strong,build-fresh,,train,No-code workflow and process management: the workflows bought are simple ones.
+Absorb Software,Absorb Software,0.96,possible,customise-open-source,Moodle,train,Learning management and staff training: Moodle is a widely adopted open-source LMS to customise.
+SurveyMonkey,SurveyMonkey,0.74,strong,customise-open-source,LimeSurvey,train,Online surveys: LimeSurvey is a direct open-source equivalent that can be customised.
+GovOS,GovOS,1.02,strong,customise-open-source,Form.io,train,"Digital forms and document routing: forms and simple workflows, with open-source form builders to start from. (Unit renamed from ""Seamless GovOS"" to its name on prod, 2026-10-21.)"
+Fulcrum,Fulcrum,1.15,strong,customise-open-source,ODK,train,Field data collection and simple app building: ODK covers field forms.
+Voicecast,Voicecast,1.20,possible,build-fresh,,test,Second check 2026-10-21: no -> possible. What the City buys is a contact list and a send workflow; delivery comes from a carrier API whichever way it is built (build-vs-buy rated high). Not life-safety alerting (Everbridge stays no).
+Unite Us,Unite Us,1.34,no,,,test,A social-care referral network: the value is the network of providers on it.
+STARLIMS,STARLIMS,4.14,no,,,test,"Laboratory information management system: a regulated laboratory system of record. (Added on the second check, 2026-10-21.)"
+Elastic,Elastic,3.29,no,,,train,"Elasticsearch support and hosting: search and log infrastructure, a platform. (Added on the second check, 2026-10-21.)"
+Everbridge,Everbridge,3.92,no,,,train,"Emergency mass notification and critical event management: life-safety, carrier delivery. (Added on the second check, 2026-10-21.)"
+Qmatic,Qmatic,0.46,no,,,train,"Queue and appointment management for walk-in centres, integrated with ticket kiosks and displays: tied to hardware. (Added on the second check, 2026-10-21.)"
+Zencity,Zencity,1.50,no,,,train,"Community sentiment analysis: bought for its proprietary data aggregation. (Added on the second check, 2026-10-21.)"
+E-Team,E-Team,0.58,no,,,train,"Emergency management incident tracking: a life-safety system. (Added on the second check, 2026-10-21.)"
+CivilServe,CivilServe,0.49,no,,,test,"Warrant and court case tracking for the Sheriff: a criminal-justice system of record. (Added on the second check, 2026-10-21.)"
+Tyler Technologies Warrant Tracking,Tyler Technologies,0.77,no,,,train,"Warrant management: a criminal-justice system of record. (Added on the second check, 2026-10-21.)"
+e-Builder,e-Builder,4.52,no,,,train,"Construction project management for the capital programme, with its budgets and payments: an enterprise system of record. (Added on the second check, 2026-10-21.)"
+Foothold Technology,Foothold Technology,1.09,no,,,train,"Electronic health records and a homeless management information system: regulated records. (Added on the second check, 2026-10-21.)"
+Vision Government Solutions,Vision Government Solutions,4.85,no,,,train,"Computer-assisted mass appraisal for property tax: a statutory revenue system. (Added on the second check, 2026-10-21.)"
+Community Software Solutions,Community Software Solutions,3.13,no,,,train,"Senior-services management bundled with payroll and volunteer payments: the payroll makes it a regulated financial system. (Added on the second check, 2026-10-21.)"
+Nintex,Nintex,0.76,possible,build-fresh,,train,"Workflow automation: the workflows themselves are simple ones, but they sit on an enterprise engine (as HighGear, less clearly scoped). (Added on the second check, 2026-10-21.)"
+MyComply,MyComply,2.75,possible,build-fresh,,train,"Construction worker safety training and certification tracking: records, forms and a compliance check; the DOB rules and site ID cards keep it at possible. (Added on the second check, 2026-10-21.)"
+Datawrapper,Datawrapper,0.50,strong,build-fresh,,train,"Data visualisation and charting for publishing: charts and dashboards, squarely in the definition. (Added on the second check, 2026-10-21.)"
+Tableau,Tableau,0.70,possible,customise-open-source,Apache Superset,train,"Data visualisation and BI: dashboards, with Apache Superset a reviewed strong open-source base; held at possible like Information Builders. (Added on the second check, 2026-10-21.)"
+Meridian Learning Management System,Meridian Learning Management System,1.24,possible,customise-open-source,Moodle,train,"Agency staff training and compliance: Moodle is an established open-source LMS to customise; SCORM content migration keeps it at possible. (Added on the second check, 2026-10-21.)"
+monday.com,monday.com,0.35,strong,build-fresh,,train,"Project management and workflow tracking: simple task and workflow tracking. (Added on the second check, 2026-10-21.)"
+Xplor Recreation Management,Xplor Recreation Management,0.56,possible,build-fresh,,train,"Parks and recreation facility booking and management: a booking workflow; payments keep it at possible. (Added on the second check, 2026-10-21.)"
+Mitratech TeamConnect,Mitratech TeamConnect,0.43,possible,build-fresh,,train,"Legal case and matter management for a legal office: case tracking, as Arbola. (Added on the second check, 2026-10-21.)"
+Law Manager,Law Manager,0.90,possible,build-fresh,,test,"Legal case management: case tracking for a legal office, as Arbola. (Added on the second check, 2026-10-21.)"
+Intranet Quorum (IQ),Intranet Quorum (IQ),0.39,possible,build-fresh,,test,"Constituent correspondence tracking and workflow: case tracking and simple workflow, though sold as a government CRM. (Added on the second check, 2026-10-21.)"

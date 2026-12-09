@@ -10,31 +10,28 @@
 @php
     $ab = $agrBlocks ?? null;
     if (!isset($fmtM)) {
-        $fmtM = function ($v) {
-            $v = (float) $v;
-            if ($v >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-            if ($v >= 1000000)    return '$' . number_format($v / 1000000, 1) . 'M';
-            if ($v >= 1000)       return '$' . number_format($v / 1000, 0) . 'K';
-            return '$' . number_format($v, 0);
-        };
+        $fmtM = \App\Custom\Money::short(...);
     }
 @endphp
             @if($ab)
             @php
                 $agrActive = $ab['active'] ?? ['count' => 0, 'ceiling' => 0];
-                $agrEnded  = max(0, ($ab['count'] ?? 0) - (int) ($agrActive['count'] ?? 0));
+                // Served: a parsed end date before today (audit M3), never count - active.
+                $agrEnded  = (int) ($ab['ended'] ?? 0);
+                $agrUniverse = number_format((int) ($ab['passport_count'] ?? 0)) . ' in PASSPort, '
+                    . number_format((int) ($ab['checkbook_only'] ?? 0)) . ' registered only in Checkbook NYC';
             @endphp
             <div class="row g-4 mb-4">
-                <div class="col-lg-6">
+                <div class="{{ empty($agencySlice) ? 'col-lg-6' : 'col-lg-5' }}">
                     <div class="db-chart-card h-100">
                         <div class="db-chart-head">
-                            <span class="db-chart-title">Vendors holding the most running headroom</span>
+                            <span class="db-chart-title">Vendors holding the largest running registered amounts</span>
                         </div>
                         <div class="db-table-wrap">
-                            <table class="db-table">
+                            <div class="ds-scroll-x"><table class="db-table">
                                 <thead><tr>
                                     <th>Vendor</th><th class="text-end">Agreements</th>
-                                    <th class="text-end">Active ceiling</th>
+                                    <th class="text-end">Active registered amount</th>
                                 </tr></thead>
                                 <tbody>
                                 @foreach($ab['vendors_active'] ?? [] as $v)
@@ -55,25 +52,28 @@
                                     </tr>
                                 @endforeach
                                 </tbody>
-                            </table>
+                            </table></div>
                         </div>
                         <p class="ds-chart-note">
                             Top {{ count($ab['vendors_active'] ?? []) }} of
                             {{ number_format($ab['vendors_active_n'] ?? 0) }} vendors holding an
-                            agreement that is still running. Ceiling, not spend.
+                            agreement that is still running. Registered amount, not spend.
                         </p>
                     </div>
                 </div>
+                {{-- ⚠ On the agency tab its table sorts by end date, so the soonest-ending
+                     list repeats it; the year chart takes its place in this row. --}}
+                @if(empty($agencySlice))
                 <div class="col-lg-6">
                     <div class="db-chart-card h-100">
                         <div class="db-chart-head">
                             <span class="db-chart-title">Running out soonest</span>
                         </div>
                         <div class="db-table-wrap">
-                            <table class="db-table">
+                            <div class="ds-scroll-x"><table class="db-table">
                                 <thead><tr>
                                     <th>Agreement</th><th class="text-end">Ends</th>
-                                    <th class="text-end">Ceiling</th><th class="text-end">Spent to date</th>
+                                    <th class="text-end">Registered amount</th><th class="text-end">Spent to date</th>
                                 </tr></thead>
                                 <tbody>
                                 @foreach($ab['soonest'] ?? [] as $r)
@@ -85,66 +85,53 @@
                                             {{ $r['title'] ?: $r['contract_id'] }}
                                             @endif
                                         </td>
-                                        <td class="text-end text-muted">{{ $r['end_date'] ?? '' }}</td>
+                                        <td class="text-end text-muted">{{ \App\Custom\DateText::date($r['end_date'] ?? null) ?? '' }}</td>
                                         <td class="text-end">{{ $fmtM($r['ceiling'] ?? 0) }}</td>
-                                        {{-- ⚠⚠ "Not tracked here", NEVER "$0". Of 182 agreements only
-                                             {{ $ab['tracked'] }} carry a Checkbook record at all and
-                                             {{ $ab['drawn'] }} show any payment; a rendered $0 would
-                                             invert this page's own finding by asserting the City has
-                                             paid nothing against an agreement it may be drawing on. --}}
+                                        {{-- ⚠⚠ "Not tracked here", NEVER "$0": a rendered $0 would assert
+                                             the City has paid nothing against an agreement it may be
+                                             drawing on. Checkbook's spent-to-date first; where Checkbook
+                                             has none, the payments traced through its orders, marked so
+                                             (audit H9: QIAGEN and Oracle read "not tracked" with
+                                             $0.9M and $137.5M traced). --}}
                                         <td class="text-end text-muted">
-                                            @if(($r['spent'] ?? null) === null)
-                                                Not tracked here
-                                            @else
+                                            @if(($r['spent'] ?? null) !== null)
                                                 {{ $fmtM($r['spent']) }}
+                                            @elseif(($r['paid_orders'] ?? null) !== null)
+                                                {{ $fmtM($r['paid_orders']) }} <span class="small">through its orders</span>
+                                            @else
+                                                Not tracked here
                                             @endif
                                         </td>
                                     </tr>
                                 @endforeach
                                 </tbody>
-                            </table>
+                            </table></div>
                         </div>
                         <p class="ds-chart-note">
                             The {{ count($ab['soonest'] ?? []) }} nearest of
                             {{ number_format((int) ($agrActive['count'] ?? 0)) }} still running.
                             {{ number_format($agrEnded) }} of {{ number_format($ab['count'] ?? 0) }}
-                            have already ended.
+                            have already ended. Spent to date is Checkbook NYC's figure for the agreement.
                         </p>
                     </div>
                 </div>
+                @else
+                <div class="col-lg-7">
+                    @include('procurement.partials.agreements-year-card', ['ab' => $ab, 'fmtM' => $fmtM, 'cardClass' => 'h-100'])
+                </div>
+                @endif
             </div>
 
-            <div class="db-chart-card mb-3">
-                <div class="db-chart-head">
-                    <span class="db-chart-title">Ceiling running in each year</span>
-                </div>
-                <div class="db-chart-body" style="height: 300px;"><canvas id="ovAgrYearChart"></canvas></div>
-                {{-- ⚠⚠ THESE BARS DO NOT SUM TO THE TOTAL, AND THE NOTE SAYS SO.
-                     An agreement counts in EVERY year of its term, so the series
-                     adds to far more than the $3.2B of ceiling that exists —
-                     adding them answers no question. It is "how much headroom was
-                     live that year", not "how much was signed".
-                     ⚠⚠ AND THERE IS NO SPEND SERIES BESIDE IT BECAUSE THERE IS
-                     NONE TO DRAW. Measured against the spending lake itself:
-                     ZERO of the 182 agreements carry a payment under their own
-                     contract id (a positive control of 8 ordinary contracts was
-                     found by the identical query, so the probe works). Checkbook
-                     publishes one cumulative figure per contract with no year
-                     dimension. Drawdowns are filed under the purchase orders
-                     agencies raise, which carry their own ids. --}}
-                <p class="ds-chart-note">
-                    Headroom live in each year. An agreement counts in every year of its term, so
-                    <strong>these bars are not added together</strong> and do not sum to the
-                    {{ $fmtM($ab['ceiling'] ?? 0) }} on the books. There is no spending line: no
-                    agreement has payments by year under its own contract id, and the
-                    {{ number_format($ab['drawn'] ?? 0) }} with a Checkbook figure give only a lifetime total.
-                </p>
-            </div>
+            @if(empty($agencySlice))
+            @include('procurement.partials.agreements-year-card', ['ab' => $ab, 'fmtM' => $fmtM])
+            @endif
             <p class="ds-chart-note">
-                {{ number_format($ab['count'] ?? 0) }} agreements,
-                {{ $fmtM($ab['ceiling'] ?? 0) }} of ceiling in total;
+                {{ number_format($ab['count'] ?? 0) }} registered technology master agreements ({{ $agrUniverse }}),
+                {{ $fmtM($ab['ceiling'] ?? 0) }} of registered amount in total;
                 {{ number_format((int) ($agrActive['count'] ?? 0)) }} still running
                 ({{ $fmtM($agrActive['ceiling'] ?? 0) }}).
+                {{-- Audit M9: the spent and traced figures above are batch figures with dates. --}}
+                {{ \App\Custom\MasterFigures::asOf($ab['as_of'] ?? []) }}
             </p>
             @else
             <p class="text-muted">Agreement data is not available right now.</p>

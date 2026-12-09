@@ -20,10 +20,13 @@ def _fake_rows(sql, params):
                  "vendor_name": "Acme", "agency": "DOH"}]
     if "from solicitations" in s:
         return [{"name": "Health RFP", "epin": "E1", "agency": "DOH", "status": "Open"}]
-    if "schoollocations" in s:
-        return [{"code": "M015", "name": "Health HS", "typ": "High school"}]
+    if "school_register" in s or "schoolregister.table" in s:   # conftest mocks `modules`
+        return [{"code": "M015", "dbn": "02M015", "name": "Health HS", "typ": "High school"}]
     if "capitalprojectslist" in s:
-        return [{"maprojid": "HBX1086", "description": "Health Center", "magencyname": "DOH"}]
+        return [{"maprojid": "816HBX1086", "description": "Health Center", "magencyname": "DOH", "agency_key": "816", "fms_id": "HBX1086"}]
+    if "facilitydb" in s:
+        return [{"uid": "000a89936a8f431f51a594aebf9c087d", "facname": "HEALTH CLINIC", "facgroup": "HEALTH CARE",
+                 "boro": "BROOKLYN", "latitude": "40.68062258", "longitude": "-73.8872297457", "bbl": "3039230052.0"}]
     if "crol" in s:
         return [{"rid": "99", "title": "Health Notice", "agency": "DOH", "typ": "Award"}]
     if "civillistactive" in s:  # people UNION
@@ -31,10 +34,21 @@ def _fake_rows(sql, params):
     return []
 
 
+def _real(name):
+    """A real, dependency-free module by path: conftest replaces `modules` with a MagicMock."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location(
+        f"_real_{name}", os.path.join(os.path.dirname(__file__), "..", "modules", f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @pytest.fixture
 def mock_db():
     with patch("routers.search.PostgresModelAsync.select_safe",
-               new_callable=AsyncMock) as m:
+               new_callable=AsyncMock) as m, \
+         patch("routers.search.contractgrain", _real("contractgrain")):
         m.side_effect = _fake_rows
         yield m
 
@@ -48,7 +62,7 @@ async def test_grouped_search_returns_all_types(client, mock_db):
     types = {g["type"] for g in data["groups"]}
     # All 8 federated types present (each builder returned a row).
     assert types == {"organizations", "people", "titles", "contracts",
-                     "solicitations", "projects", "schools", "notices"}
+                     "solicitations", "projects", "schools", "facilities", "notices"}
     assert data["total"] == len(data["groups"])
 
 
@@ -70,10 +84,30 @@ async def test_suggest_is_flat_and_navigable(client, mock_db):
     for s in sugg:
         assert s["url"].startswith("/")
         assert s["type"] and s["title"]
+    # A contract carries its contract_id beside the page address (MyFollowing::findFollowable follows by it).
+    assert all(s.get("contract_id") == "C1" for s in sugg if s["type"] == "contracts")
+    assert any(s["type"] == "contracts" for s in sugg)
+    # A school carries its DBN, which a school follow names (its page address is the location code).
+    assert all(s.get("dbn") == "02M015" for s in sugg if s["type"] == "schools")
     # Typeahead excludes list-only / external types.
     assert {"solicitations", "notices"}.isdisjoint({s["type"] for s in sugg})
     # Capped at the dropdown limit.
     assert len(sugg) <= 8
+
+
+@pytest.mark.asyncio
+async def test_a_project_carries_its_spine_key_and_a_facility_its_point_for_the_find_box(client, mock_db):
+    """Added 2026-12-03 (owner: "Add both"): MyFollowing::findFollowable follows a project by agency_key|fms_id
+    and a facility by its uid with the point and lot its own page posts."""
+    [proj] = (await client.get("/get/search?q=health&type=projects")).json()["groups"]
+    assert proj["results"][0]["capital_key"] == "816|HBX1086" and proj["results"][0]["url"] == "/p/816HBX1086"
+    [fac] = (await client.get("/get/search?q=health&type=facilities")).json()["groups"]
+    r = fac["results"][0]
+    assert (r["url"], r["uid"], r["lat"], r["lng"], r["bbl"]) == ("/facility/000a89936a8f431f51a594aebf9c087d",
+        "000a89936a8f431f51a594aebf9c087d", 40.68062258, -73.8872297457, "3039230052")
+    assert r["meta"] == "Facility · Health Care · Brooklyn"
+    sql = " ".join(str(c.args[0]) for c in mock_db.call_args_list)
+    assert "LEFT JOIN LATERAL" in sql and "p.maprojid = hit.maprojid" in sql, "the spine key is joined after the LIMIT"
 
 
 @pytest.mark.asyncio
@@ -210,3 +244,50 @@ async def test_nycha_vendors_group_links(client, mock_db, monkeypatch):
     assert "10 contracts" in adams["meta"]
     ms = next(x for x in res if x["title"].startswith("MICROSOFT"))
     assert ms["url"] == "/procurement/vendor/1632138"
+
+
+# ── 2026-10-27: exact identifiers, titles first, one row per title / contract ─────
+
+def test_an_identifier_is_recognised_and_a_word_is_not():
+    import routers.search as rs
+    ids, epin, code = rs._id_forms("CT121520261411432")
+    assert "CT1-215-20261411432" in ids, "the undashed contract id is rebuilt to the indexed dashed form"
+    assert epin == "CT121520261411432" and code is None
+    assert rs._id_forms("70210")[2] == "70210", "a title code"
+    assert rs._id_forms("health") is None and rs._id_forms("POLICE OFFICER") is None, "words are not ids"
+
+
+@pytest.mark.asyncio
+async def test_an_exact_contract_number_leads_the_typeahead(client):
+    seen = []
+
+    def rows(sql, params):
+        seen.append((sql, params))
+        s = sql.lower()
+        if "contract_id = $1 or contract_id = $2" in s:
+            return [{"ctr_id": "5604827", "contract_id": "CT1-826-20228805328",
+                     "contract_title": "Shelter services", "vendor_name": "Acme"}]
+        if "nyccivilservicetitles" in s:
+            return [{"code": "1006C", "descr": "Health Services Manager"}]
+        return []
+
+    with patch("routers.search.PostgresModelAsync.select_safe", new_callable=AsyncMock) as m, \
+         patch("routers.search.contractgrain", _real("contractgrain")):
+        m.side_effect = rows
+        data = (await client.get("/get/search/suggest?q=CT182620228805328")).json()
+        grouped = (await client.get("/get/search?q=CT182620228805328")).json()
+    first = data["suggestions"][0]
+    assert first["url"] == "/procurement/contract/5604827" and first["exact"] is True
+    # a follow names the contract, not the page's row number: the Find box on /my/following reads this (2026-12-03)
+    assert first["contract_id"] == "CT1-826-20228805328"
+    assert [e["url"] for e in grouped["exact"]] == ["/procurement/contract/5604827"]
+    exact_sql = next(sql for sql, _ in seen if "contract_id = $1 or contract_id = $2" in sql.lower())
+    assert "DISTINCT ON (coalesce(contract_id" in exact_sql, "each contract once (contractgrain)"
+
+
+@pytest.mark.asyncio
+async def test_titles_lead_the_typeahead(client, mock_db):
+    data = (await client.get("/get/search/suggest?q=health")).json()
+    assert data["suggestions"][0]["type"] == "titles"
+    titles_sql = next(c.args[0] for c in mock_db.call_args_list if "nyccivilservicetitles" in c.args[0].lower())
+    assert 'DISTINCT ON ("Title Code")' in titles_sql, "one row per title code"

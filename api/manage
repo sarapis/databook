@@ -1,7 +1,6 @@
 from modules import autoload
 import re
 import sys
-import postgresql
 
 from config import Config
 from user import User

@@ -2,6 +2,4 @@
      DOMContentLoaded handler, with slice-pies-js loaded in the same handler. --}}
     ovPie('ovFunctionChart',    @json($prodBlocks['functions'] ?? null));
     ovPie('ovRouteChart',       @json($prodBlocks['route'] ?? null));
-    @if(($prodMiddle ?? 'families') === 'kind')
-    ovPie('ovPurchaseKindChart',        @json($prodBlocks['kinds'] ?? null));
-    @endif
+    {{-- The kind view is HTML bars (products-book), so it needs no script. --}}

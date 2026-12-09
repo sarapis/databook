@@ -120,6 +120,28 @@
      6.16:1 on the header navy, 5.16:1 on navy-600. */
   --db-brand-fg:   #8f4e00;   /* orange TEXT/icon on -bg or -wash (AA on both) */
 
+  /* ---- REVIEWED (provenance: a person checked this value) — purple ------- 
+     Owner decision 2026-09-28: not green (it reads as "go", and a reviewer can
+     confirm a BAD finding) and not blue (blue is the site's highlight/link
+     colour). Purple is free in this palette, so the mark cannot be mistaken for
+     status or for a link. Measured: -fg on -bg 9.15:1, -fg on white 10.43:1,
+     the solid on white 7.38:1 — AA with headroom. Databook adds these first;
+     the shared package follows (test_design_token_parity pins the count). */
+  --db-reviewed:        #6b3fa0;   /* solid: rules, meters, panel top border */
+  --db-reviewed-bg:     #f3eefa;   /* soft fill behind the mark */
+  --db-reviewed-fg:     #4f2d7f;   /* TEXT/icon on -bg or white */
+  --db-reviewed-border: #d9cbee;   /* soft border */
+
+  /* ---- VOLUNTEER (provenance: a contributed, reviewed value) — teal ------ 
+     Owner decision 2026-09-28: not blue, because blue is the site's highlight
+     and link colour (the mark first shipped on --db-info). Teal is used nowhere
+     else in the palette. Measured: -fg on -bg 6.71:1, -fg on white 7.58:1, the
+     solid on white 5.47:1 — AA. Databook adds these first (parity count). */
+  --db-volunteer:        #0f766e;   /* solid: rules, note edge, panel top border */
+  --db-volunteer-bg:     #e6f4f2;   /* soft fill behind the mark */
+  --db-volunteer-fg:     #115e59;   /* TEXT/icon on -bg or white */
+  --db-volunteer-border: #b3dcd6;   /* soft border */
+
   /* ---- TYPE -------------------------------------------------------------- */
   --db-font-sans: 'Public Sans', 'Inter', -apple-system, BlinkMacSystemFont,
                   'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -177,7 +199,10 @@
   --db-shadow-sm: 0 1px 2px rgba(11,31,58,0.06);
   --db-shadow-md: 0 4px 10px rgba(11,31,58,0.08);
   --db-shadow-lg: 0 12px 28px rgba(11,31,58,0.12);
-  --db-shadow-focus: 0 0 0 3px var(--db-accent-soft);
+  /* A solid link-blue (#005ea2) ring, at least 3:1 on white AND on the tinted alert and navy/gray
+     surfaces (review 2026-11-22 A1; re-review 2026-11-23 A4: accent blue was 2.7:1 on tints).
+     The white gap keeps it visible beside a dark button. */
+  --db-shadow-focus: 0 0 0 2px var(--db-bg), 0 0 0 4px var(--db-link);
 
   /* ---- LAYOUT ------------------------------------------------------------ */
   --db-container-max: 1280px;

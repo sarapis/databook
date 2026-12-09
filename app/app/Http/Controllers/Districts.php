@@ -24,10 +24,10 @@ class Districts extends Controller
 		if ($type && $id)
 		{
 			if ($type == 'cd') {
-				$res = DatabookAPI::req('/get/orgs/bycd/' . $id);
+				$res = DatabookAPI::req('/get/orgs/bycd/' . rawurlencode((string) $id));
 				$org = ($res && isset($res[0])) ? $res[0] : [];
 			} elseif ($type == 'cc') {
-				$res = DatabookAPI::req('/get/orgs/byccd/' . $id);
+				$res = DatabookAPI::req('/get/orgs/bycc/' . rawurlencode((string) $id));
 				$org = ($res && isset($res[0])) ? $res[0] : [];
 			}
 			else
@@ -38,30 +38,33 @@ class Districts extends Controller
         return view('districts', [
 					'type' => $type ?? 'cd',
 					'id' => $id ?? null,
-					'section' => $section ?? 'nyccouncildiscretionaryfunding',
+					'section' => $section ?? 'council_discretionary_public',
 					'breadcrumbs' => Breadcrumbs::districts(),
 					'menu' => $ds->menu,
 					'slist' => $ds->list,
 					'map' => ['cc' => 'inherit', 'cd' => 'inherit', 'nta' => 'inherit', 'sd' => 'inherit'],
-					'prjUrl' => DatabookAPI::url('/get/capitalprojects/geojson'),
+					'prjUrl' => DatabookAPI::url('/get/capital/geojson'),
 					'schoolsUrl' => route('schoolsGeoJson'),
 					'cdAgencyUrl' => DatabookAPI::url('/get/orgs/bycd/@@@'),
-					'ccAgencyUrl' => DatabookAPI::url('/get/orgs/byccd/@@@'),
+					'ccAgencyUrl' => DatabookAPI::url('/get/orgs/bycc/@@@'),
 				] + (($type && $id) 
 			   ####### seo ########
 					? [
 						'schema' => $schema,
-						'pagetitle' => "{$schema['name']} | WeGovNYC Databook",
+						'pagetitle' => (string) $schema['name'],
 						'snippet' => "NYC Open Data about neighborhood, city council and community districts - {$schema['name']}.",
 						'canonicalUrl' => $schema['url'] ?? '',
-						'subview' => str_replace('<h1></h1>', "<h1>{$schema['name']}</h1>", 
-							($section == 'projects') 
-								? $this->projectSectionXHR($type, $id) 
+						// The district's name in its heading, from the server: the page used to leave the
+						// heading empty for the citywide map to fill, and a page shown inside a map's
+						// expanded panel (?embed=map) draws no map (owner, 2026-11-19)
+						'subview' => self::titled(str_replace('<h1></h1>', "<h1>{$schema['name']}</h1>",
+							($section == 'projects')
+								? $this->projectSectionXHR($type, $id)
 								: $this->sectionXHR($type, $id, $section)
-						),
+						), $type, $id, $schema['name'] ?? ''),
 					  ] 
 					: [
-						'pagetitle' => 'District Open Data by NYC Databook - Neighborhood, city council and community district data',
+						'pagetitle' => 'NYC districts: council, community and school',
 						#'snippet' => 'NYC Open Data about neighborhood, city council and community districts',
 						#'canonicalUrl' => route('districts'),
 						'noindex' => true
@@ -69,6 +72,27 @@ class Districts extends Controller
 				));
     }
 
+
+    /**
+     * A section's markup with its empty profile heading named: "Community District 302", "City Council District 16",
+     * "School District 13" (DistrictName, the one owner of district names), a neighborhood by its own name.
+     */
+    public static function titled(string $html, string $type, $id, string $schemaName = ''): string
+    {
+        $name = $type === 'nta' ? (self::ntaName((string) $id) ?: (string) $id) : \App\Custom\DistrictName::name($type, $id);
+        return preg_replace('~(<h1\b[^>]*class="[^"]*db-profile-title[^"]*"[^>]*>)\s*(</h1>)~', '$1' . e($name) . '$2', $html, 1);
+    }
+
+    /** A neighborhood's own name ("Downtown Brooklyn-DUMBO-Boerum Hill") from its boundary file, keyed by its code. */
+    private static function ntaName(string $code): ?string
+    {
+        $fn = public_path('data/nta.geojson');
+        $g = is_readable($fn) ? json_decode((string) file_get_contents($fn), true) : null;
+        foreach (($g['features'] ?? []) as $f)
+            if ((string) ($f['properties']['nameAlt'] ?? '') === $code)
+                return trim((string) ($f['properties']['nameCol'] ?? '')) ?: null;
+        return null;
+    }
 
     /**
      * Show district section.
@@ -79,32 +103,35 @@ class Districts extends Controller
     {
 		$ds = new DistDatasets();
 		$details = $ds->get($section, $type);
+		if ($details && in_array($details['source'] ?? null, ['opendata', 'census']))
+			return $this->liveSectionXHR($ds, $details, $type, $id, $section);
 		return $details
 			? view('distsection', [
+					'breadcrumbs' => Breadcrumbs::districtType($type),
 					'type' => $type,
 					'id' => $id,
 					'section' => $section,
 					'slist' => $ds->list,
 					'menu' => $ds->menu($type),
 					'activeDropDown' => $ds->menuActiveDD($type, $section),
-					'url' => DatabookAPI::url("/get/districts/{$type}/{$id}/{$details['table']}?sort={$details['sort'][0]},{$details['sort'][1]}&f={$details['map'][$type]}"),
+					'url' => DatabookAPI::url("/get/districts/{$type}/" . rawurlencode((string) $id) . "/{$details['table']}?sort={$details['sort'][0]},{$details['sort'][1]}&f={$details['map'][$type]}"),
 					'sdStatsUrl' => ($type == 'sd')
-						? DatabookAPI::url("/get/schools/sdstats/{$id}")
+						? DatabookAPI::url("/get/schools/sdstats/" . rawurlencode((string) $id))
 						: null,
 					'dataset' => ($d = DatabookAPI::req('/get/datasets/profile/' . rawurlencode($details['fullname']))) && isset($d[0]) ? $d[0] : null,
-					'member' => (($type == 'cc') and ($id <> 'undefined')) ? (($m = DatabookAPI::req("/get/districts/ccmember/{$id}")) && isset($m[0]) ? $m[0] : []) : [],
+					'member' => (($type == 'cc') and ($id <> 'undefined')) ? (($m = DatabookAPI::req("/get/districts/ccmember/" . rawurlencode((string) $id))) && isset($m[0]) ? $m[0] : []) : [],
 					'details' => $details,
 					'linkedAgencyUrl' => 
 						$type == 'cd'
-							? DatabookAPI::url("/get/orgs/bycd/{$id}")
+							? DatabookAPI::url("/get/orgs/bycd/" . rawurlencode((string) $id))
 							: '',
 					'altName' => $type == 'cd' ? $ds->cdAltName[$id] ?? null : null,
 					'datasets' => $ds->stats_data_sources(
 							DatabookAPI::req('/get/datasets/all'),
 							$id, $type,
 							(($type == 'sd') 
-								? ['scademostats', 'schoollocations', 'scacapitalprojectschedules', 'demographics']
-								: ['nyccouncildiscretionaryfunding', 'capitalprojectsdollarscomp',
+								? ['scademostats', 'school_register', 'scacapitalprojectschedules', 'demographics']
+								: ['council_discretionary_public', 'capitalprojectsdollarscomp',
 									'capitalprojectslist', 'capprojectsbudgetsandschedule',
 									'capitalprojectscommitments',
 									'budgetrequestsregister', 'facilitydb'])
@@ -112,9 +139,52 @@ class Districts extends Controller
 							+ (($type == 'cd') ? [5 => 'nyccommunityboards'] : []),
 						\App\Custom\ProjectsDatasets::rowCounts()
 					),
-					'tblStatsUrl' => DatabookAPI::url("/get/districts/pstats-records_no/{$type}/{$id}/tblname"),
+					'tblStatsUrl' => DatabookAPI::url("/get/districts/pstats-records_no/{$type}/" . rawurlencode((string) $id) . "/tblname"),
 				])
 			: abort(404);
+    }
+
+
+    /**
+     * A section read live by the api from a source API — an NYC Open Data tab or
+     * the census panel — rather than from a Databook table.
+     *
+     * ⚠ No `dataset` profile lookup and no sources panel of Databook tables: the
+     * data is not in Databook's registry, and listing the capital/facilities
+     * sources under a 311 tab would misstate where the rows came from. The
+     * citation is the source dataset itself.
+     */
+    private function liveSectionXHR($ds, $details, $type, $id, $section)
+    {
+		$enc = rawurlencode($id);
+		$isCensus = $details['source'] == 'census';
+		return view('distsection', [
+			'breadcrumbs' => Breadcrumbs::districtType($type),
+			'type' => $type,
+			'id' => $id,
+			'section' => $section,
+			'slist' => $ds->list,
+			'menu' => $ds->menu($type),
+			'activeDropDown' => $ds->menuActiveDD($type, $section),
+			'url' => DatabookAPI::url($isCensus
+				? "/get/district-data/{$type}/{$enc}/census"
+				: "/get/district-data/{$type}/{$enc}/opendata/{$section}"),
+			'sdStatsUrl' => null,
+			'dataset' => [
+				'Citation URL' => $isCensus
+					? 'https://popfactfinder.planning.nyc.gov'
+					: "https://data.cityofnewyork.us/d/{$details['socrata']}",
+				'Name' => $details['fullname'],
+				'Last Updated' => '',
+			],
+			'member' => (($type == 'cc') and ($id <> 'undefined')) ? (($m = DatabookAPI::req("/get/districts/ccmember/" . rawurlencode((string) $id))) && isset($m[0]) ? $m[0] : []) : [],
+			'details' => $details,
+			'linkedAgencyUrl' => $type == 'cd' ? DatabookAPI::url("/get/orgs/bycd/" . rawurlencode((string) $id)) : '',
+			'altName' => $type == 'cd' ? $ds->cdAltName[$id] ?? null : null,
+			'datasets' => [],
+			'liveSource' => $details['source'],
+			'tblStatsUrl' => DatabookAPI::url("/get/districts/pstats-records_no/{$type}/" . rawurlencode((string) $id) . "/tblname"),
+		]);
     }
 
 
@@ -131,6 +201,7 @@ class Districts extends Controller
 		$details = $ds->get($section, $type);
 		return $details
 			? view('distprojectsection', [
+					'breadcrumbs' => Breadcrumbs::districtType($type),
 					'type' => $type,
 					'id' => $id,
 					'section' => $section,
@@ -166,16 +237,16 @@ class Districts extends Controller
 					'linkedAgencyUrl' => [
 						'nta' => '',
 						'sd' => '',
-						'cd' => DatabookAPI::url("/get/orgs/bycd/{$id}"),
-						'cc' => DatabookAPI::url("/get/orgs/bycc/{$id}"),
+						'cd' => DatabookAPI::url("/get/orgs/bycd/" . rawurlencode((string) $id)),
+						'cc' => DatabookAPI::url("/get/orgs/bycc/" . rawurlencode((string) $id)),
 					][$type],
 					'altName' => $type == 'cd' ? $ds->cdAltName[$id] ?? null : null,
 					'datasets' => $ds->stats_data_sources(
 							DatabookAPI::req('/get/datasets/all'),
 							$id, $type,
 							(($type == 'sd') 
-								? ['scademostats', 'schoollocations', 'scacapitalprojectschedules']
-								: ['nyccouncildiscretionaryfunding', 'capitalprojectsdollarscomp',
+								? ['scademostats', 'school_register', 'scacapitalprojectschedules']
+								: ['council_discretionary_public', 'capitalprojectsdollarscomp',
 									'capitalprojectslist', 'capprojectsbudgetsandschedule',
 									'capitalprojectscommitments',
 									'budgetrequestsregister', 'facilitydb'])
@@ -183,7 +254,7 @@ class Districts extends Controller
 							+ (($type == 'cd') ? [5 => 'nyccommunityboards'] : []),
 						\App\Custom\ProjectsDatasets::rowCounts()
 					),
-					'tblStatsUrl' => DatabookAPI::url("/get/districts/pstats-records_no/{$type}/{$id}/tblname"),
+					'tblStatsUrl' => DatabookAPI::url("/get/districts/pstats-records_no/{$type}/" . rawurlencode((string) $id) . "/tblname"),
 				])
 			: abort(404);
     }
@@ -202,6 +273,7 @@ class Districts extends Controller
 		$sampleSchool = DatabookAPI::req('/get/schools/K001')[0] ?? [];
         return view('schools', [
 					'breadcrumbs' => Breadcrumbs::schools(),
+					'pagetitle' => 'NYC Public Schools',
 					'map' => ['cc' => 'inherit', 'cd' => 'inherit', 'nta' => 'inherit', 'sd' => 'inherit'],
 					'url' => route('schoolsGeoJson'),
 					'sdStatsUrl' => DatabookAPI::url('/get/schools/sdstats/all'),
@@ -223,7 +295,7 @@ class Districts extends Controller
 			   ####### seo ########
 					[
 						'schema' => $schema,
-						'pagetitle' => "{$schema['name']} | WeGovNYC Databook",
+						'pagetitle' => (string) $schema['name'],
 						'snippet' => "NYC Open Data about neighborhood, city council and community districts - {$schema['name']}.",
 						'canonicalUrl' => $schema['url'] ?? '',
 						'subview' => str_replace('<h1></h1>', "<h1>{$schema['name']}</h1>", $this->section($type, $id, $section)),
@@ -242,10 +314,17 @@ class Districts extends Controller
      */
     public function schoolSection($code, $slug, $section)
     {
-		$school = DatabookAPI::req('/get/schools/' . $code)[0] ?? [];
+		$school = DatabookAPI::req('/get/schools/' . rawurlencode((string) $code))[0] ?? [];
 		//print_r($school);
 		$ds = new SchoolDatasets();
 		$details = $ds->get($section);
+		// A code no longer in the register keeps a page that says so (owner, 2026-11-30), served 410; only a code
+		// Databook never listed is a 404.
+		if (!$school && $details) {
+			$former = DatabookAPI::req('/get/schools/former/' . rawurlencode((string) $code))[0] ?? null;
+			if ($former && !empty($former['name']))
+				return response()->view('schoolFormer', ['former' => $former], 410);
+		}
 		return ($school && $details)
 			? view('schoolSection', [
 					'code' => $code,
@@ -253,17 +332,20 @@ class Districts extends Controller
 					'menu' => $ds->menu,
 					'activeDropDown' => $ds->menuActiveDD('sd', $section),
 					//'url' => DatabookAPI::url("/get/schoolsection/{$details['table']}?sort={$details['sort'][0]},{$details['sort'][1]}"),
-					'url' => DatabookAPI::url("/get/schools/section/{$school[$details['DBNkey']]}/{$details['table']}"),
+					// ⚠ a school with no building (or no tax lot) on record keys on '-', which matches no row: the
+					// section says it has none rather than reading a malformed URL
+					'url' => DatabookAPI::url('/get/schools/section/' . rawurlencode((string) (($school[$details['DBNkey']] ?? '') ?: '-')) . "/{$details['table']}"),
 					'dataset' => DatabookAPI::req('/get/datasets/profile/' . rawurlencode($details['fullname']))[0] ?? null,
 					'details' => $details,
 					'school' => $school,
 					'section' => $section,
 					'slug' => $slug,
+					'pagetitle' => \App\Custom\TabTitle::parts($school['name'] ?? null, $section === array_key_first($ds->list) ? null : ($ds->list[$section] ?? null), 'School'),
 					'breadcrumbs' => Breadcrumbs::schoolSect(
-										$school['Geographical_District_code'],
-										"School District {$school['Geographical_District_code']}",
+										$school['geo_district'] ?? $school['district'],
+										"School District " . ($school['geo_district'] ?? $school['district']),
 										$code,
-										$school['location_name'],
+										$school['name'],
 										$section,
 										$ds->list[$section]
 									),								// schoolSect($distId, $distName, $code, $schoolName, $sect, $sectN)
@@ -272,7 +354,7 @@ class Districts extends Controller
 							$school, null,
 						\App\Custom\ProjectsDatasets::rowCounts()
 					)['tbl'],
-					'schoolStatsUrl' => DatabookAPI::url("/get/schools/schoolStats/{$code}"),
+					'schoolStatsUrl' => DatabookAPI::url("/get/schools/schoolStats/" . rawurlencode((string) $code)),
 					'tblStatsUrls' => $ds->stats_data_sources(
 							DatabookAPI::req('/get/datasets/all'),
 							$school, null,

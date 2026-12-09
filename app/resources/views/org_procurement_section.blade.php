@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! $canonicalUrl !!}" />
 @endsection
 
 
@@ -37,7 +36,7 @@
             @include('procurement.partials.nycha_cards')
         @else
             <div class="db-eyebrow">Procurement</div>
-            <h1>{{ $org['name'] }}</h1>
+            <h1>{{ \App\Custom\OrgName::shown($org) }}</h1>
             <p class="db-page-lead">Procurement overview — contracts, solicitations, vendors, and spending.</p>
             @include('procurement.partials.agency_body')
         @endif

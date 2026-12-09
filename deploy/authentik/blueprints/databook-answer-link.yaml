@@ -1,0 +1,67 @@
+version: 1
+metadata:
+  name: Databook - the one-click sign-in link in a suggestion to answer a question
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# docs/QUESTIONS-ANSWER-FLOW-PLAN.md §8.1 (R4, owner 2026-11-04: "make answering as easy as
+# possible"). A suggestion email to someone WITH an account carries databook.nyc/a/{token},
+# good for 14 days. On each click databook.nyc checks its own token and asks Authentik (its
+# API token, AuthentikApi) for a RECOVERY link for that one user: a single-use flow token
+# that Authentik itself mints, minutes long. That link runs this flow, which only signs the
+# token's user in and then hands back to databook.nyc, which starts its ordinary OIDC sign-in
+# (silent: the Authentik session now exists) and lands on the question.
+#
+# ⚠ It is the brand's recovery flow: the ONLY door an API-minted recovery link opens. Nothing
+#   on the sign-in pages links to it (no identification stage names it), and opened without
+#   a token it has no pending user, so its login stage fails closed.
+# ⚠ A privileged account (an admin: only admins sign in strongly, #1190, #1447) is NEVER
+#   signed in by it: the login stage's policy fails, the stage is skipped, and the flow ends
+#   with nobody signed in. databook.nyc does not mint one for them either (two locks).
+# ⚠ The gate test (test_the_sign_in_gate_opens_only_for_an_emailed_link_a_passkey_or_an_
+#   invitation_that_proved_the_inbox) still holds: this link is EMAILED to the address the
+#   account is for, and only that address's account can be signed in by it.
+entries:
+  # ⚠ The sign-in blueprint (and through it the branding one) FIRST: this sets one field of the
+  # brand, and a blueprint that creates the brand before databook-branding.yaml leaves it without
+  # `default` or flows (prod's first start, 2026-10-01). It also makes the login stage found below.
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers: {path: custom/databook-signin.yaml}
+      required: true
+  - model: authentik_flows.flow
+    id: flow-answer-link
+    identifiers: {slug: databook-answer-link}
+    attrs:
+      name: Databook answer link
+      title: Signing you in
+      designation: recovery
+      authentication: none
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-answer-link-not-privileged
+    identifiers: {name: databook-answer-link-not-privileged}
+    attrs:
+      expression: |
+        user = request.context.get("pending_user")
+        if not user or not user.pk or not user.is_active:
+            return False
+        return not ak_is_group_member(user, name__in=["databook-reviewers", "databook-admins"])
+  - model: authentik_stages_redirect.redirectstage
+    id: s-answer-link-back
+    identifiers: {name: databook-answer-link-back}
+    attrs:
+      mode: static
+      # databook.nyc's /a/continue reads which question from its own session and starts OIDC.
+      target_static: !Format ["%sa/continue", !Env [DATABOOK_WEB_HOME, "https://databook.nyc/"]]
+      keep_context: false
+  - model: authentik_flows.flowstagebinding
+    id: b-answer-link-login
+    identifiers: {target: !KeyOf flow-answer-link, stage: !Find [authentik_stages_user_login.userloginstage, [name, default-authentication-login]], order: 10}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-answer-link-login, policy: !KeyOf p-answer-link-not-privileged, order: 0}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-answer-link, stage: !KeyOf s-answer-link-back, order: 20}
+  - model: authentik_brands.brand
+    identifiers: {domain: authentik-default}
+    attrs:
+      flow_recovery: !KeyOf flow-answer-link

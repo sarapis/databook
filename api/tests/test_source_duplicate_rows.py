@@ -20,6 +20,7 @@ Two kinds of guard, because the defect has two shapes:
 import ast
 import importlib.util
 import os
+import re
 
 import pytest
 
@@ -258,33 +259,13 @@ def test_no_query_in_api_reads_the_raw_school_locations_table():
         "modules/sourcedupes.relation():\n  " + "\n  ".join(problems))
 
 
-def test_the_known_readers_all_route_through_the_owner():
-    """The mirror of the scan above. The banned-pattern test passes if every
-    reader is DELETED; this one counts that they still exist and still go
-    through `relation()`, per file, so losing one cannot go quiet.
-    """
-    expected = {
-        "main.py": 2,                             # the two shared relations
-        os.path.join("routers", "search.py"): 1,  # the schools search arm
-        "data_scheduler.py": 1,                   # the cached globstats tile
-    }
-    for rel, want in expected.items():
+def test_the_2019_locations_file_has_no_reader_left():
+    """Since 2026-11-30 every school reader reads the school register (modules/schoolregister), which is
+    one row per school by its key, so none needs this dedupe any more. The three that did (main.py's
+    shared relation, the search arm, the cached home tile) are checked here to stay off the old file; the
+    banned-pattern scan above still guards any raw read that comes back."""
+    for rel in ("main.py", os.path.join("routers", "search.py"), "data_scheduler.py",
+                os.path.join("routers", "mapdata.py"), "mcp_server.py"):
         src = open(os.path.join(_API, rel), encoding="utf-8").read()
-        tree = ast.parse(src)
-        got = 0
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            if isinstance(fn, ast.Attribute) and fn.attr == "relation" \
-               and isinstance(fn.value, ast.Name) and fn.value.id == "sourcedupes" \
-               and node.args and isinstance(node.args[0], ast.Constant) \
-               and node.args[0].value == _TABLE:
-                got += 1
-        assert got == want, f"{rel}: {got} sourcedupes.relation('{_TABLE}') calls, expected {want}"
-
-    # main.py must actually USE both relations it builds — a constant that is
-    # computed and never interpolated is the shape of a fix that does nothing.
-    main = open(os.path.join(_API, "main.py"), encoding="utf-8").read()
-    assert main.count("{_SCHOOL_LOCATIONS_T2}") == 4, "the four district joins"
-    assert main.count("{_SCHOOL_LOCATIONS}") == 5, "count, list, district count, 2 lookups"
+        reads = re.findall(r"(?:FROM|JOIN)\s+" + _TABLE + r"\b|relation\(\s*['\"]" + _TABLE, src, re.I)
+        assert not reads, f"{rel} reads {_TABLE} again ({reads}): read the school register"

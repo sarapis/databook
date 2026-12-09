@@ -1,0 +1,11 @@
+{
+  "why": "Ops Q33 (owner, 2026-11-17): the judge's re-check share rises for a new model. The page now says so, matching modules/evalreview.pass_every.",
+  "documents": {
+    "testing-the-answers": [
+      [
+        "as much a defect as one that is too strict. For each,",
+        "as much a defect as one that is too strict. The share is 1 in 10, and 1 in 2 for a\nrun among the first four with its chat model and judge model, when a judge's\nleniency is least known. For each,"
+      ]
+    ]
+  }
+}

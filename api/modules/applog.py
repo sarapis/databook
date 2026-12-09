@@ -86,7 +86,9 @@ import sys
 # logger so that a cycle dying could raise a Sentry event instead of being a bare
 # `print` nobody was alerted by. The one-logger-per-configured-root guard in
 # test_applog.py is what caught the omission.
-APP_LOGGER_ROOTS = ("routers", "modules", "data_scheduler")
+# `extractors` (2026-11-15): a Checkbook download refused on a failed page logs at
+# ERROR (extractors.checkbook_page), and the scheduler imports the extractors too.
+APP_LOGGER_ROOTS = ("routers", "modules", "data_scheduler", "extractors")
 
 # Carries the level name and the logger name on purpose — see the module
 # docstring. A format without `%(levelname)s` is how the previous state became

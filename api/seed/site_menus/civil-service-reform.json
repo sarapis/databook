@@ -1,0 +1,26 @@
+{
+  "why": "Civil Service Reform's menu as topics (owner, 2026-10-27): Hiring time, Exams, Titles, Hiring systems, Recommendations, and For City employees, each topic's pages a row under the menu. Databook's pages sit in the topic they serve, marked as leaving the site, instead of one 'Use the data' menu. Specifications, Low-paying titles and What other governments did join the menu so the topic rows can list them.",
+  "menu": [
+    {"slug": "time-to-hire", "title": "Time to hire", "route": "project-site.document"},
+    {"slug": "other-governments", "title": "What other governments did", "route": "project-site.document"},
+    {"slug": "exams-offered", "title": "How often exams are offered", "route": "civil-service.exams"},
+    {"slug": "exams", "title": "Exam schedule", "route": "jobsExams"},
+    {"slug": "titles", "title": "How the City uses its titles", "route": "civil-service.titles"},
+    {"slug": "specifications", "title": "Specifications", "route": "civil-service.descriptions"},
+    {"slug": "low-pay", "title": "Low-paying titles", "route": "civil-service.low-pay"},
+    {"slug": "explorer", "title": "Titles explorer", "route": "titles"},
+    {"slug": "compare", "title": "Compare titles", "route": "titlesCompare"},
+    {"slug": "hiring-software", "title": "The software a hire passes through", "route": "project-site.document"},
+    {"slug": "from-my-title", "title": "From my title", "route": "jobsFromTitle"},
+    {"slug": "jobs", "title": "Jobs", "route": "jobs"},
+    {"slug": "recommendations", "title": "Recommendations", "route": "project-site.document"}
+  ],
+  "sections": [
+    {"slug": "hiring-time", "title": "Hiring time", "pages": ["time-to-hire", "other-governments"]},
+    {"slug": "exams", "title": "Exams", "pages": ["exams-offered", "exams"]},
+    {"slug": "titles", "title": "Titles", "pages": ["titles", "specifications", "low-pay", "explorer", "compare"]},
+    {"slug": "systems", "title": "Hiring systems", "pages": ["hiring-software"]},
+    {"slug": "recommendations", "title": "Recommendations", "pages": ["recommendations", "get-involved"]},
+    {"slug": "employees", "title": "For City employees", "pages": ["from-my-title", "exams", "jobs"]}
+  ]
+}

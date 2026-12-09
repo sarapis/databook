@@ -6,39 +6,45 @@
 
 @section('content')
 <div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+    <div class="container" style="padding-bottom: var(--db-space-5);">
 
-        {{-- Header --}}
-        <div class="d-flex flex-wrap justify-content-between align-items-end mb-4" style="gap: var(--db-space-2);">
-            <div>
-                <div class="db-eyebrow">Procurement</div>
-                <h1>Contract Explorer</h1>
-                <p class="db-page-lead">Explore government contracts, solicitations and vendors using data from the Mayor's Office of Contract Services, Open Data, and Checkbook NYC.</p>
-            </div>
-            <a href="{{ route('procurement.datasources') }}" class="db-btn db-btn-outline">Learn More About the Data</a>
-        </div>
+        <x-db.page-head title="Procurement" class="mb-3"
+            description="The City's contracts, solicitations and vendors, from the Mayor's Office of Contract Services, NYC Open Data and Checkbook NYC.">
+            <x-slot:actions>
+                <a href="{{ route('procurement.review-priority') }}" class="db-btn db-btn-outline db-btn-sm">Contracts worth a closer look</a>
+                <a href="{{ route('procurement.datasources') }}" class="db-btn db-btn-outline db-btn-sm">How this section is built</a>
+            </x-slot:actions>
+        </x-db.page-head>
 
-        {{-- Summary stats --}}
+        {{-- Summary stats. A failed or slow call shows a dash and says so, never zeros
+             (ProcurementController::index, $statsUnavailable). --}}
+        @php
+            $na = $statsUnavailable ?? false;
+            $tile = fn ($k) => $na ? '—' : number_format($stats[$k] ?? 0);
+        @endphp
+        @if ($na)
+            <div class="db-alert db-alert-warning mb-3"><div class="db-alert-body">The contract and spending figures are not available right now. Try again in a minute.</div></div>
+        @endif
         <div class="db-stat-grid mb-5">
             <a href="{{ route('procurement.contracts') }}" class="db-stat" style="text-decoration:none;">
                 <div class="db-stat-label">Contracts</div>
-                <div class="db-stat-value">{{ number_format($stats['contracts']) }}</div>
+                <div class="db-stat-value">{{ $tile('contracts') }}</div>
             </a>
             <a href="{{ route('procurement.vendors') }}" class="db-stat" style="text-decoration:none;">
                 <div class="db-stat-label">Vendors</div>
-                <div class="db-stat-value">{{ number_format($stats['vendors']) }}</div>
+                <div class="db-stat-value">{{ $tile('vendors') }}</div>
             </a>
             <a href="{{ route('procurement.solicitations') }}" class="db-stat" style="text-decoration:none;">
                 <div class="db-stat-label">Solicitations</div>
-                <div class="db-stat-value">{{ number_format($stats['solicitations']) }}</div>
+                <div class="db-stat-value">{{ $tile('solicitations') }}</div>
             </a>
             <a href="{{ route('orgs') }}" class="db-stat" style="text-decoration:none;">
                 <div class="db-stat-label">Agencies</div>
-                <div class="db-stat-value">{{ number_format($stats['agencies']) }}</div>
+                <div class="db-stat-value">{{ $tile('agencies') }}</div>
             </a>
             <a href="{{ route('procurement.transactions') }}" class="db-stat is-accent" style="text-decoration:none;">
                 <div class="db-stat-label">Total Spending @include('procurement.partials.source_badge', ['source' => 'checkbook'])</div>
-                <div class="db-stat-value">${{ number_format(($stats['spending'] ?? 0) / 1e9, 1) }}B</div>
+                <div class="db-stat-value">{{ ($na || ($stats['spending'] ?? null) === null) ? '—' : '$' . number_format($stats['spending'] / 1e9, 1) . 'B' }}</div>
             </a>
         </div>
 
@@ -46,11 +52,11 @@
         <h3 class="mb-3">Featured Research</h3>
         <div class="db-card mb-5" style="overflow:hidden;">
             <div class="row g-0">
-                <div class="col-md-8 d-flex align-items-center" style="background:var(--db-primary); color:#fff; padding:var(--db-space-5);">
+                <div class="col-md-8 d-flex align-items-center" style="background:var(--db-primary); color:var(--db-white); padding:var(--db-space-5);">
                     <div>
-                        <h2 style="color:#fff;" class="mb-3">Digital Service Reform</h2>
+                        <h2 style="color:var(--db-white);" class="mb-3">Digital Service Reform</h2>
                         <p class="mb-4" style="color:var(--db-text-on-navy-muted); font-size:var(--db-text-md);">An in-depth analysis of who is selling digital services to NYC, what those services entail, when contracts expire, and identifying renewal risks.</p>
-                        <a href="/research/digital-reform" class="db-btn db-btn-lg" style="background:var(--db-brand); color:var(--db-primary);">Explore Project</a>
+                        <a href="{{ route('research.digital-reform') }}" class="db-btn db-btn-primary db-btn-lg">Explore Project</a>
                     </div>
                 </div>
                 <div class="col-md-4 d-flex align-items-center justify-content-center" style="background:var(--db-navy-050); padding:var(--db-space-4); color:var(--db-gray-400);">
@@ -67,16 +73,21 @@
             <div class="db-chart-body" style="height: 300px;"><canvas id="timeChart"></canvas></div>
         </div>
 
+        {{-- ⚠ Committed money only, each contract once (audit B2): a master agreement's
+             registered amount is not money committed, so it is stated here, apart. --}}
+        @php $regAmt = $stats['registered_amount'] ?? null; $regN = $stats['registered_amount_count'] ?? null; @endphp
+        <p class="db-text-muted mb-3" style="font-size: var(--db-text-sm);">The four charts below show committed money on registered contracts, each contract counted once.@if(!$na && $regAmt !== null && $regN) Master agreements are not in them: their registered amounts, ${{ number_format($regAmt / 1e9, 1) }}B across {{ number_format($regN) }} agreements, are not money committed.@endif</p>
+
         <div class="row">
             <div class="col-md-6 mb-4">
                 <div class="db-chart-card h-100">
-                    <div class="db-chart-head"><span class="db-chart-title">Top Agencies (Spending) @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
+                    <div class="db-chart-head"><span class="db-chart-title">Top Agencies (Committed) @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
                     <div class="db-chart-body" style="height: 250px;"><canvas id="agencyChart"></canvas></div>
                 </div>
             </div>
             <div class="col-md-6 mb-4">
                 <div class="db-chart-card h-100">
-                    <div class="db-chart-head"><span class="db-chart-title">Top Vendors (Spending) @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
+                    <div class="db-chart-head"><span class="db-chart-title">Top Vendors (Committed) @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
                     <div class="db-chart-body" style="height: 250px;"><canvas id="vendorChart"></canvas></div>
                 </div>
             </div>
@@ -85,13 +96,13 @@
         <div class="row">
             <div class="col-md-6 mb-4">
                 <div class="db-chart-card h-100">
-                    <div class="db-chart-head"><span class="db-chart-title">Top Industries @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
+                    <div class="db-chart-head"><span class="db-chart-title">Top Industries (Committed) @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
                     <div class="db-chart-body" style="height: 280px;"><canvas id="industryChart"></canvas></div>
                 </div>
             </div>
             <div class="col-md-6 mb-4">
                 <div class="db-chart-card h-100">
-                    <div class="db-chart-head"><span class="db-chart-title">Procurement Methods @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
+                    <div class="db-chart-head"><span class="db-chart-title">Procurement Methods (Committed) @include('procurement.partials.source_badge', ['source' => 'mocs'])</span></div>
                     <div class="db-chart-body" style="height: 280px;"><canvas id="methodChart"></canvas></div>
                 </div>
             </div>
@@ -133,7 +144,7 @@
         try { globStatView(@json($globStats ?? [])); } catch (e) { console.warn('capital stats hydrate failed', e); }
     });
 </script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+@include('sub.chartjs')
 <script>
     DBChart.apply(Chart);
 
@@ -162,10 +173,10 @@
         new Chart(document.getElementById('timeChart'), {
             type: 'line',
             data: {
-                labels: {!! json_encode($stats['charts']['time']['labels'] ?? []) !!},
+                labels: {{ Js::from($stats['charts']['time']['labels'] ?? []) }},
                 datasets: [{
                     label: 'Total Spending',
-                    data: {!! json_encode($stats['charts']['time']['values'] ?? []) !!},
+                    data: {{ Js::from($stats['charts']['time']['values'] ?? []) }},
                     borderColor: DBChart.accent,
                     backgroundColor: DBChart.accentFill,
                     borderWidth: 2, fill: true, tension: 0.3, pointRadius: 3, pointHoverRadius: 6
@@ -180,8 +191,8 @@
         new Chart(document.getElementById('agencyChart'), {
             type: 'bar',
             data: {
-                labels: {!! json_encode($stats['charts']['agencies']['labels'] ?? []) !!},
-                datasets: [{ label: 'Spending', data: {!! json_encode($stats['charts']['agencies']['values'] ?? []) !!}, backgroundColor: DBChart.navy, borderRadius: 4 }]
+                labels: {{ Js::from($stats['charts']['agencies']['labels'] ?? []) }},
+                datasets: [{ label: 'Committed', data: {{ Js::from($stats['charts']['agencies']['values'] ?? []) }}, backgroundColor: DBChart.navy, borderRadius: 4 }]
             },
             options: { ...commonOptions, indexAxis: 'y',
                 scales: { x: { grid: { color: DBChart.grid }, ticks: { callback: money } }, y: { grid: { display: false } } },
@@ -193,8 +204,8 @@
         new Chart(document.getElementById('vendorChart'), {
             type: 'bar',
             data: {
-                labels: {!! json_encode($stats['charts']['vendors']['labels'] ?? []) !!},
-                datasets: [{ label: 'Spending', data: {!! json_encode($stats['charts']['vendors']['values'] ?? []) !!}, backgroundColor: DBChart.accent, borderRadius: 4 }]
+                labels: {{ Js::from($stats['charts']['vendors']['labels'] ?? []) }},
+                datasets: [{ label: 'Committed', data: {{ Js::from($stats['charts']['vendors']['values'] ?? []) }}, backgroundColor: DBChart.accent, borderRadius: 4 }]
             },
             options: { ...commonOptions, indexAxis: 'y',
                 scales: { x: { grid: { color: DBChart.grid }, ticks: { callback: money } }, y: { grid: { display: false } } },
@@ -203,8 +214,8 @@
         });
 
         // Industries (Doughnut)
-        const industryLabels = {!! json_encode($stats['charts']['industries']['labels'] ?? []) !!};
-        const industryValues = {!! json_encode($stats['charts']['industries']['values'] ?? []) !!};
+        const industryLabels = {{ Js::from($stats['charts']['industries']['labels'] ?? []) }};
+        const industryValues = {{ Js::from($stats['charts']['industries']['values'] ?? []) }};
         if (industryLabels.length > 0) {
             new Chart(document.getElementById('industryChart'), {
                 type: 'doughnut',
@@ -216,8 +227,8 @@
         }
 
         // Procurement Methods (Doughnut)
-        const methodLabels = {!! json_encode($stats['charts']['methods']['labels'] ?? []) !!};
-        const methodValues = {!! json_encode($stats['charts']['methods']['values'] ?? []) !!};
+        const methodLabels = {{ Js::from($stats['charts']['methods']['labels'] ?? []) }};
+        const methodValues = {{ Js::from($stats['charts']['methods']['values'] ?? []) }};
         if (methodLabels.length > 0) {
             new Chart(document.getElementById('methodChart'), {
                 type: 'doughnut',

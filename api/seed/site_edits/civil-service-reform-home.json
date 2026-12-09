@@ -1,0 +1,99 @@
+{
+  "why": "Civil Service Reform's Home (owner, 2026-10-27): the figure band, who it is for and the recommendations preview (project.home); the About page's findings with their figures marked, and its description of the menu as topics (PR #1032); Time to hire's headline figures marked.",
+  "documents": {
+    "start": [
+      [
+        "- **Across the top, what the project found.**\n  [Time to hire](/time-to-hire/) (how long hiring takes, and why half of it cannot\n  be measured), [Exams and lists](/exams/) (how often each title's exam is offered\n  and what becomes of its lists), [Titles](/titles/) (how much of the title system\n  is used, with its [specifications](/titles/specifications/) and the\n  [low-paying titles](/titles/low-pay/)), [Software](/hiring-software/) (the\n  systems a hire passes through, and [what other governments did](/other-governments/))\n  and [Recommendations](/recommendations/).\n- **The City's own data stays on Databook**, under *Use the data*: the\n  [titles explorer](https://databook.nyc/titles?from=civil-service-reform),\n  [comparing titles](https://databook.nyc/titles/compare?from=civil-service-reform),\n  [the titles your own title leads to](https://databook.nyc/jobs/from-my-title?from=civil-service-reform),\n  the [exam schedule](https://databook.nyc/jobs-exams?from=civil-service-reform) and\n  [current jobs](https://databook.nyc/jobs?from=civil-service-reform). Each agency's\n  page has a People tab: its Civil List, payroll, headcount and demographics.",
+        "- **Across the top, the project's topics.** [Hiring time](/time-to-hire/) (how long\n  hiring takes, why half of it cannot be measured, and\n  [what other governments did](/other-governments/)), [Exams](/exams/) (how often each\n  title's exam is offered and what becomes of its lists), [Titles](/titles/) (how much\n  of the title system is used, with its [specifications](/titles/specifications/) and\n  the [low-paying titles](/titles/low-pay/)), [Hiring systems](/hiring-software/) (the\n  systems a hire passes through) and [Recommendations](/recommendations/). Each topic's\n  pages are a row under the menu.\n- **The City's own data stays on Databook**, inside the topic it serves and marked as\n  leaving the site: the\n  [titles explorer](https://databook.nyc/titles?from=civil-service-reform) and\n  [comparing titles](https://databook.nyc/titles/compare?from=civil-service-reform) under\n  Titles, the [exam schedule](https://databook.nyc/jobs-exams?from=civil-service-reform)\n  under Exams, and, under *For City employees*,\n  [the titles your own title leads to](https://databook.nyc/jobs/from-my-title?from=civil-service-reform)\n  and [current jobs](https://databook.nyc/jobs?from=civil-service-reform). Each agency's\n  page has a People tab: its Civil List, payroll, headcount and demographics."
+      ],
+      [
+        "- **Across the top** are Home and what the project found: the pages that compute\n  their figures every day, and the documents that carry the measurements, the\n  software map and the recommendations. *Use the data* opens Databook's own pages.",
+        "- **Across the top** are Home and the project's topics: the pages that compute their\n  figures every day, and the documents that carry the measurements, the software map\n  and the recommendations. Databook's own pages sit in the topic they serve, marked as\n  leaving the site."
+      ],
+      [
+        "takes a median of about a year.",
+        "takes a median of <i data-figure=\"time_to_hire.median_days\">350</i> days, and only <i data-figure=\"time_to_hire.joined\">477</i> of <i data-figure=\"time_to_hire.windows\">914</i> exams can be followed that far."
+      ],
+      [
+        "dataset does not include. See [Titles](/titles/).",
+        "dataset does not include: <i data-figure=\"titles.people_outside_list\">70,765</i> of the <i data-figure=\"titles.people_total\">292,165</i> people on the Civil List. See [Titles](/titles/)."
+      ],
+      [
+        "specifications the City released are often decades old. See\n  [Title specifications](/titles/specifications/).",
+        "specifications the City released are often decades old: <i data-figure=\"titles.used_without_spec\">1,142</i> of the <i data-figure=\"titles.used\">1,863</i> titles in use have none, and <i data-figure=\"titles.dormant\">761</i> listed titles are dormant. See\n  [Title specifications](/titles/specifications/).\n- **Provisional employees wait years for an exam.** <i data-figure=\"provisionals.long_pct\">47.5</i>% of the City's <i data-figure=\"provisionals.total\">13,528</i> provisional employees have served 25 months or more (DCAS's report of <i data-figure=\"provisionals.report_date\">2026-08-31</i>). See the [open questions](/questions/)."
+      ]
+    ],
+    "time-to-hire": [
+      [
+        "the median exam takes **350 days** from the",
+        "the median exam takes **<i data-figure=\"time_to_hire.median_days\">350</i> days** from the"
+      ],
+      [
+        "That covers only **477 of 914** exams (52%):",
+        "That covers only **<i data-figure=\"time_to_hire.joined\">477</i> of <i data-figure=\"time_to_hire.windows\">914</i>** exams (<i data-figure=\"time_to_hire.joined_pct\">52</i>%):"
+      ]
+    ]
+  },
+  "project": {
+    "home_plan": {
+      "figures": [
+        {
+          "key": "time_to_hire.median_days",
+          "suffix": " days",
+          "label": "median from an exam's application close to an established list",
+          "page": "time-to-hire"
+        },
+        {
+          "key": "provisionals.long_pct",
+          "suffix": "%",
+          "label": "of provisional employees have served more than two years",
+          "page": "questions"
+        },
+        {
+          "key": "titles.people_outside_list",
+          "label": "people on the Civil List hold titles the City's titles list leaves out",
+          "page": "titles"
+        },
+        {
+          "key": "titles.used_without_spec",
+          "label": "titles in use have no released specification",
+          "page": "specifications"
+        }
+      ],
+      "audiences": [
+        {
+          "who": "Agency HR",
+          "pages": [
+            "low-pay",
+            "explorer",
+            "compare"
+          ]
+        },
+        {
+          "who": "City employees",
+          "pages": [
+            "from-my-title",
+            "exams",
+            "jobs"
+          ]
+        },
+        {
+          "who": "Researchers and press",
+          "pages": [
+            "time-to-hire",
+            "hiring-software",
+            "about"
+          ]
+        },
+        {
+          "who": "Council and advocates",
+          "pages": [
+            "recommendations",
+            "questions"
+          ]
+        }
+      ],
+      "preview": "recommendations"
+    }
+  }
+}

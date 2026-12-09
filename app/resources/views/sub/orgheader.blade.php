@@ -1,5 +1,5 @@
 {{-- Unified profile header + tab nav (db-* design system).
-     Data hooks preserved: logo→orgProfile link, type-label (orgs?type=), tags (orgs?tag=),
+     Data hooks preserved: logo→orgProfile link, type-label (orgs?type=),
      district "Representing" links, parent "Reports to" + orgsChartFocus diagram link,
      social icon loop with copyLinkM()/popover hooks + #details-permalink/#orgRSSNews textareas,
      and the $menu/$slist section nav (orgProfile/orgSection routes, $active/$activeDropDown). --}}
@@ -49,6 +49,33 @@
             'city-council-discretionary'  => 'Council Funding',
         ]);
     }
+
+    // Digital (2026-09-24; renamed from Digital Services 2026-10-01): a top-level
+    // tab after Procurement, for orgs in the section's contract scope or with a
+    // web-estate host. One owner for the scope:
+    // App\Custom\DigitalServicesScope (cached, fails soft to "no tab").
+    // News ("Meetings" for a community board), right after About, for an org whose own news Databook reads
+    // (docs/PROJECT-NEWS-PLAN.md §7). One owner: App\Custom\OrgNews (cached, fails soft to "no tab").
+    if (isset($menu) && isset($org['id']) && \App\Custom\OrgNews::has($org['id'])) {
+        $withNews = [];
+        foreach ($menu as $k => $v) {
+            if (is_int($k)) { $withNews[] = $v; } else { $withNews[$k] = $v; }
+            if ($v === 'about') { $withNews[] = 'news'; }
+        }
+        $menu = $withNews;
+        $slist = array_merge($slist ?? [], ['news' => \App\Custom\OrgNews::tabLabel($org)]);
+    }
+
+    if (isset($menu) && isset($org['id']) && \App\Custom\DigitalServicesScope::has($org['id'])) {
+        $withDs = [];
+        foreach ($menu as $k => $v) {
+            if (is_int($k)) { $withDs[] = $v; } else { $withDs[$k] = $v; }
+            if ($v === 'procurement-highlights') { $withDs[] = 'digital'; }
+        }
+        if (!in_array('digital', $withDs, true)) { $withDs[] = 'digital'; }
+        $menu = $withDs;
+        $slist = array_merge($slist ?? [], ['digital' => 'Digital']);
+    }
 @endphp
 <div class="db-profile-header" id="org-header">
 	<div class="inner_container">
@@ -57,7 +84,7 @@
 				@if ($org['logo_file'] ?? null)
 					<div class="db-profile-logo">
 						<a href="{{ route('orgProfile', ['id' => $id, 'orgslug' => Str::slug($org['name'], '-')]) }}">
-							<img class="org-logo" src="/img/logo/{{ $org['logo_file'] }}" alt="{{ $org['name'] }}" />
+							<img class="org-logo" src="/img/logo/{{ $org['logo_file'] }}" alt="{{ \App\Custom\OrgName::shown($org) }}" />
 						</a>
 					</div>
 				@endif
@@ -69,13 +96,8 @@
 								<span class="db-type-label">{{ $org['type'] }}</span>
 							</a>
 						@endif
-						@if ($org['tags'] ?? null)
-							@foreach (json_decode($org['tags'], true) as $tag)
-								<a href="{{ route('orgs') }}?tag={{ urlencode($tag) }}" class="no-underline">
-									<span class="db-tag">{{ $tag }}</span>
-								</a>
-							@endforeach
-						@endif
+						{{-- No subject tags: legacy values nobody reviewed, hidden until they are (owner,
+						     2026-11-14). The api drops them (orgprivate.UNREVIEWED_COLUMNS). --}}
 					</div>
 
 					{{--
@@ -84,13 +106,19 @@
 						URL, the contracts.agency join and the cache keys stay on
 						$org['name'], which is why display_name exists at all.
 					--}}
-					@php $dispName = ($org['display_name'] ?? null) ?: $org['name']; @endphp
-					<h1 class="db-profile-title">{{ $dispName }}</h1>
-					@if ($dispName !== $org['name'])
+					@php $dispName = \App\Custom\OrgName::shown($org); $filedAs = \App\Custom\OrgName::filedAs($org); @endphp
+					<h1 class="db-profile-title" @if (!empty($org['id'])) data-db-item="org:{{ $org['id'] }}" data-db-item-label="Organization {{ $dispName }}" @endif>{{ $dispName }}</h1>
+					@if ($filedAs !== null)
 						<div class="db-profile-meta">
 							<span class="db-meta-item"><i class="bi bi-info-circle"></i>
-								Also known as {{ $org['name'] }}</span>
+								Also known as {{ $filedAs }}</span>
 						</div>
+					@endif
+					{{-- Follow this organization (docs/FOLLOWING-EXPANSION-PLAN.md §5a option A): one follow, its
+					     options grouped by tab, on every tab of the profile. --}}
+					@if (!empty($org['id']))
+						<x-db.follow kind="org" :target="(string) $org['id']" :params="['slug' => \Illuminate\Support\Str::slug($org['name'] ?? '', '-')]"
+							class="d-flex flex-wrap gap-2 mt-2" source="org-{{ $active ?? 'about' }}" />
 					@endif
 
 					@php
@@ -107,12 +135,35 @@
 						$cvHow = $cvTier === 'curated'
 							? 'human-confirmed match'
 							: 'matched on name (' . $cvTier . ')';
-						$cvAmount = $cvAwarded >= 1000000
-							? '$' . number_format($cvAwarded / 1000000, 1) . 'M'
-							: '$' . number_format($cvAwarded);
+						$cvFmt = \App\Custom\Money::short(...);
+						$cvAmount = $cvFmt($cvAwarded);
+						// Committed money only; a master agreement's limit is headroom, said apart.
+						$cvCeiling = $cv ? (float)($cv['ceiling'] ?? 0) : 0;
+						$cvCeilingPhrase = $cvCeiling > 0 ? ', plus ' . $cvFmt($cvCeiling) . ' registered amount' : '';
+
+						// Jointly overseen (owner decision 2026-10-13): NYC's registry lists
+						// some orgs under SEVERAL parents (the Special Narcotics Prosecutor
+						// under all five District Attorneys; FISA, OPA and the PPB under the
+						// Mayor and the Comptroller). The api sends them as `joint_parents`
+						// (api/modules/jointparents.py); [] means the one stored parent below.
+						// Each entry's link and separator are decided HERE, never inline.
+						$jointParents = [];
+						$jointRaw = array_values(array_filter((array)($org['joint_parents'] ?? []),
+							fn ($p) => is_array($p) && !empty($p['id']) && trim($p['name'] ?? '') !== ''));
+						$jointN = count($jointRaw);
+						foreach ($jointRaw as $i => $p) {
+							$jointParents[] = [
+								'name' => trim($p['name']),
+								'href' => preg_match('~Classification|Official~si', $p['type'] ?? '')
+									? null
+									: route('orgProfile', ['id' => $p['id'], 'orgslug' => Str::slug($p['name'], '-')]),
+								'sep' => $i === $jointN - 1 ? '' : ($i === $jointN - 2 ? ' and ' : ', '),
+							];
+						}
+						$hasJoint = $jointN > 1;
 					@endphp
 
-					@if (($org['communityDistrictName'] ?? null) || ($org['cityCouncilDistrictName'] ?? null) || ($org['parent_id'] ?? null) || $cv)
+					@if (($org['communityDistrictName'] ?? null) || ($org['cityCouncilDistrictName'] ?? null) || ($org['parent_id'] ?? null) || $hasJoint || $cv)
 						<div class="db-profile-meta">
 							@if ($org['communityDistrictName'] ?? null)
 								<span class="db-meta-item"><i class="bi bi-geo-alt"></i> Representing
@@ -134,7 +185,24 @@
 										]) }}">{{ trim($org['cityCouncilDistrictName']) }}</a>
 								</span>
 							@endif
-							@if ($org['parent_id'] ?? null)
+							@if ($hasJoint)
+								{{-- The list is ONE inline span: .db-meta-item is inline-flex, so
+								     loose links and separators would each become a flex column. --}}
+								<span class="db-meta-item"><i class="bi bi-diagram-3"></i>
+									<span>Jointly overseen by
+									@foreach ($jointParents as $jp)
+										@if ($jp['href'])
+											<a href="{{ $jp['href'] }}">{{ $jp['name'] }}</a>{{ $jp['sep'] }}
+										@else
+											{{ $jp['name'] }}{{ $jp['sep'] }}
+										@endif
+									@endforeach
+									</span>
+									<a href="{{ route('orgsChartFocus', ['id' => $org['id']]) }}" class="db-icon-btn" title="View org chart" style="width:28px;height:28px;">
+										<i class="bi-diagram-3-fill"></i>
+									</a>
+								</span>
+							@elseif ($org['parent_id'] ?? null)
 								<span class="db-meta-item"><i class="bi bi-diagram-3"></i> Reports to
 									@if (preg_match('~Classification|Official~si', $org['parent_type'] ?? ''))
 										<span>{{ trim($org['parent_name'] ?? '') }}</span>
@@ -151,7 +219,7 @@
 									<i class="bi bi-file-earmark-text"></i> Holds City contracts
 									<a href="{{ route('procurement.vendor', ['id' => $cv['supplier_id']]) }}">{{ $cv['vendor_name'] }}</a>
 									@if ($cvContracts)
-										<span class="db-meta">({{ number_format($cvContracts) }} {{ $cvLabel }}, {{ $cvAmount }} awarded)</span>
+										<span class="db-meta">({{ number_format($cvContracts) }} {{ $cvLabel }}, {{ $cvAmount }} committed{{ $cvCeilingPhrase }})</span>
 									@endif
 								</span>
 							@endif
@@ -171,6 +239,14 @@
 								<i class="bi-{{ $pp[0] }} share_icon_container" data-bs-toggle="popover" data-content="News RSS feed link copied to clipboard" placement="left" trigger="manual" style="cursor: pointer;"></i>
 							</a>
 							<textarea id="orgRSSNews" class="details">{!! route('orgRSSNews', ['id' => $id]) !!}</textarea>
+						@elseif (in_array($f, ['url', 'twitter', 'facebook']))
+							{{-- Absolute or nothing: a schemeless value was a RELATIVE link (App\Custom\OrgLinks) --}}
+							@php $orgHref = \App\Custom\OrgLinks::href($f, $org[$f] ?? null); @endphp
+							@if ($orgHref)
+								<a class="db-icon-btn" href="{{ $orgHref }}" target="_blank" rel="nofollow">
+									<i class="bi-{{ $pp[0] }}"></i>
+								</a>
+							@endif
 						@elseif ($org[$f] ?? null)
 							<a class="db-icon-btn" href="{{ $pp[1] }}{{ $org[$f] }}" target="_blank" rel="nofollow">
 								<i class="bi-{{ $pp[0] }}"></i>

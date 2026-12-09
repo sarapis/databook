@@ -6,11 +6,9 @@
 
 @section('content')
 <div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+    <div class="container" style="padding-bottom: var(--db-space-5);">
 
-        <div class="db-eyebrow">Procurement</div>
-        <h1>Solicitations</h1>
-        <p class="db-page-lead">Search and explore active solicitations from New York City agencies.</p>
+        <x-db.page-head title="Solicitations" tab="City solicitations" description="Search and explore active solicitations from New York City agencies." />
 
         {{-- Filter bar --}}
         <form action="{{ route('procurement.solicitations') }}" method="GET" class="db-filter-bar mt-3 mb-4">
@@ -50,6 +48,20 @@
             <a href="{{ route('procurement.solicitations') }}" class="db-btn db-btn-ghost db-btn-sm">Reset</a>
             @endif
         </form>
+        {{-- Follow this search (FOLLOWING-PLAN §6): the filters shown are what is followed; the list
+             below is the preview. With no filter, the feed alone (every new solicitation). --}}
+        @php $solFollow = array_filter(['q' => (string) $q, 'method' => (string) $method, 'industry' => (string) $industry], fn ($v) => trim($v) !== ''); @endphp
+        <div class="mb-3 d-flex flex-wrap gap-2 align-items-center">
+            @if ($solFollow)
+                @include('sub.follow-panel', ['fpKind' => 'search', 'fpTarget' => '', 'fpParams' => $solFollow,
+                    'fpTitle' => 'Follow this search',
+                    'fpLead' => 'Get an email when a new solicitation matches these filters, and when a matching one is released for responses. The list below is what matches today.',
+                    'fpFeed' => route('feed.solicitations', $solFollow)])
+            @else
+                <span class="small text-muted">Search or filter to follow new solicitations that match.</span>
+                <a class="db-btn db-btn-ghost db-btn-sm" href="{{ route('feed.solicitations') }}"><i class="bi bi-rss" aria-hidden="true"></i> Feed of every new solicitation</a>
+            @endif
+        </div>
 
         {{-- Results table --}}
         <div class="db-table-wrap">
@@ -70,7 +82,8 @@
                     <tbody>
                         @forelse($data['data'] as $sol)
                         <tr>
-                            <td><a href="{{ route('procurement.solicitation', ['epin' => $sol['EPIN']]) }}" class="fw-semibold">{{ $sol['EPIN'] ?? 'N/A' }}</a></td>
+                            {{-- PASSPort publishes a few rows with no EPIN (4 of 12,397 on 2026-10-08): no page to link, and route() throws on an empty one (the list 500'd on every page holding such a row). --}}
+                            <td>@if (trim((string) ($sol['EPIN'] ?? '')) !== '')<a href="{{ route('procurement.solicitation', ['epin' => $sol['EPIN']]) }}" class="fw-semibold">{{ $sol['EPIN'] }}</a>@else<span class="text-muted">No EPIN</span>@endif</td>
                             <td>{{ $sol['Procurement Name'] ?? 'Untitled' }}</td>
                             <td>{{ $sol['Agency'] ?? 'N/A' }}</td>
                             <td><span class="db-badge db-badge-info"><span class="db-dot"></span>{{ $sol['RFx Status'] ?? 'Unknown' }}</span></td>

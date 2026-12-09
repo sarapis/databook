@@ -11,6 +11,7 @@ per-programme annual run-rate) and the rule was a private helper in one router.
 Two copies of "how long is this contract" is how two pages come to disagree
 about the same contract.
 """
+from datetime import date
 
 
 def years(start, end):
@@ -19,11 +20,16 @@ def years(start, end):
     ⚠ Returns None rather than guessing when either date is unusable. A default
     of 1 would silently turn a 5-year contract into a 5x-inflated annual cost —
     a fabricated number that looks like a measurement.
+    ⚠⚠ COUNTS DAYS, END DATE INCLUSIVE. It counted whole months and ignored the day,
+    so the City's standard July-to-June term (07/01/2022 - 06/30/2027) read 4.92
+    years, not 5, and every per-year figure built on it ran 1.7-8% high (Call
+    centers, audit 2026-10-20 P16: +2.4-2.9%). The end date is the term's last day.
     """
     try:
         sm, sd, sy = str(start).strip().split("/")
         em, ed, ey = str(end).strip().split("/")
-        n = (int(ey) - int(sy)) + (int(em) - int(sm)) / 12.0
+        days = (date(int(ey), int(em), int(ed)) - date(int(sy), int(sm), int(sd))).days + 1
+        n = days / 365.2425
         return round(n, 2) if 0.25 <= n <= 40 else None
     except (ValueError, AttributeError, TypeError):
         return None

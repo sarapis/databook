@@ -6,6 +6,7 @@ seven guards here have passed against a real bug by inspecting a mention or an
 input rather than what the code did.
 """
 import ast
+import importlib.util
 import os
 import re
 
@@ -91,7 +92,11 @@ def _load(names):
     would measure a different system than the one that ships.
     """
     tree = ast.parse(_read(ROUTER))
-    ns = {}
+    # the router's dates are modules/datetext's (one format site-wide, 2026-12-04): the real one, by path
+    spec = importlib.util.spec_from_file_location('_datetext_for_triage', os.path.join(API, 'modules', 'datetext.py'))
+    datetext = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(datetext)
+    ns = {'datetext': datetext}
     for node in tree.body:
         keep = False
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -111,17 +116,17 @@ def test_a_period_is_formatted_by_its_source_not_by_its_length():
     date; the three Dashboard sources publish `YYYYMM`, a reporting PERIOD whose
     months are exactly 01, 05 and 09 — three editions a year.
 
-    ⚠ Rendering `202405` as "1 May 2024" would invent a precision the City did
+    ⚠ Rendering `202405` as "May 1, 2024" would invent a precision the City did
     not publish, which is why the shape is not guessed from the string.
     """
     ns = _load({'_period_label', '_PERIOD_SHAPE', '_MONTHS'})
     f = ns['_period_label']
 
-    assert f('cpdd', '20231026') == '26 Oct 2023'
-    assert f('cpdd', '20190425') == '25 Apr 2019'
+    assert f('cpdd', '20231026') == 'October 26, 2023'
+    assert f('cpdd', '20190425') == 'April 25, 2019'
     for src in ('dashboard', 'dash_sched', 'dash_money'):
         assert f(src, '202405') == 'May 2024', src
-    assert f('dash_money', '200609') == 'Sep 2006'
+    assert f('dash_money', '200609') == 'September 2006'
 
     # ⚠⚠ KEYED ON THE SOURCE. If the rule read the string's LENGTH, an 8-digit
     # value under a month source would format as a date and vice versa — a
@@ -599,7 +604,7 @@ def test_the_chart_sits_in_the_fixed_height_wrapper():
         'the wrapper requirement changes too')
 
     # ⚠ The page must DRAW the served points, never recompute them.
-    assert re.search(r'var SLIP = \{!! json_encode\(\$slip\[.points.\]\) !!\}', view), (
+    assert re.search(r'var SLIP = \{\{ Js::from\(\$slip\[.points.\]\) \}\}', view), (
         'the chart does not read the served points')
     assert 'p.forecast_completion' in view and 'p.delay_reason' in view, (
         "the tooltip drops the actual date or the City's stated reason, which is "

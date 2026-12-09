@@ -2,8 +2,7 @@
 
 @section('head')
     <meta name="description" content="{{ \Illuminate\Support\Str::limit(strip_tags($article['description'] ?? $article['content'] ?? ''), 155) }}" />
-    <meta property="og:title" content="{{ $article['title'] }}" />
-    <meta property="og:description" content="{{ \Illuminate\Support\Str::limit(strip_tags($article['description'] ?? $article['content'] ?? ''), 155) }}" />
+    {{-- og:title and og:description come from sub/head (the title and the description above), once. --}}
     @if(isset($article['image']['url']))
     <meta property="og:image" content="{{ $article['image']['url'] }}" />
     @endif
@@ -28,14 +27,6 @@
     <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
 
         {{-- Breadcrumb --}}
-        <nav class="db-breadcrumb">
-            <a href="{{ route('root') }}">Home</a>
-            <span class="db-breadcrumb-sep">/</span>
-            <a href="{{ route('blog') }}">Blog</a>
-            <span class="db-breadcrumb-sep">/</span>
-            <span class="is-current">{{ $article['title'] }}</span>
-        </nav>
-
         <div class="row">
             {{-- Article column --}}
             <div class="col-lg-8">
@@ -53,7 +44,7 @@
                             <div>
                                 <div style="font-weight: var(--db-weight-semibold); color: var(--db-text); font-size: var(--db-text-sm);">{{ $author }}</div>
                                 <div style="color: var(--db-text-muted); font-size: var(--db-text-xs);">
-                                    {{ date('M d, Y', strtotime($article['originalPublishDate'] ?? $article['publishedAt'])) }}
+                                    {{ \App\Custom\DateText::date($article['originalPublishDate'] ?? $article['publishedAt']) }}
                                     @if(isset($article['readingTime'])) · {{ $article['readingTime'] }} min read @endif
                                 </div>
                             </div>
@@ -92,7 +83,7 @@
                         <div class="db-card-body">
                             <div class="db-eyebrow mb-1">Explore the data</div>
                             <p class="mb-3" style="color: var(--db-text-muted); font-size: var(--db-text-sm);">Get normalized NYC government data from our datasets.</p>
-                            <a href="{{ route('about.data') }}" class="db-btn db-btn-primary db-btn-sm">View datasets <i class="bi bi-arrow-right"></i></a>
+                            <a href="{{ route('about.tables') }}" class="db-btn db-btn-primary db-btn-sm">View datasets <i class="bi bi-arrow-right"></i></a>
                         </div>
                     </div>
                 </div>

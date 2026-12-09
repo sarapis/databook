@@ -229,6 +229,54 @@ def test_vendor_activity_aggregates_amount_spent(tmp_path, monkeypatch):
     assert nycha.vendor_activity_for_names([]) is None
 
 
+def test_one_name_reads_the_daily_rollup_and_agrees_with_the_exact_query(tmp_path, monkeypatch):
+    # #1142: the per-vendor query scanned the whole spending lake for every vendor profile.
+    duckdb = pytest.importorskip("duckdb")
+    from routers import nycha
+    (tmp_path / "nycha_contracts").mkdir()
+    for fy in (2023, 2024):
+        (tmp_path / "nycha_spending" / f"fiscal_year={fy}").mkdir(parents=True)
+    con = duckdb.connect()
+    con.execute("""CREATE TABLE c AS SELECT * FROM (VALUES
+        ('C1','ACME','p','rc','m','t','i','f','PIN','2023-01-01','2025-01-01',2,100000.0,150000.0,60000.0,'2023'),
+        ('C1','ACME','p','rc','m','t','i','f','PIN','2023-01-01','2025-01-01',2,100000.0,150000.0,60000.0,'2024'),
+        ('C3','ACME','p','rc','m','t','i','f','PIN','2023-01-01','2025-01-01',1,10.0,20.0,5.0,'2024'),
+        ('C2','BETA','p','rc','m','t','i','f','PIN','2023-01-01','2025-01-01',1,500000.0,500000.0,500000.0,'2024')
+    ) t(contract_id, vendor, purpose, responsibility_center, award_method, contract_type,
+        industry, funding_source, pin, start_date, end_date, number_of_releases,
+        contract_original_amount, contract_current_amount, contract_invoiced_amount, fiscal_year)""")
+    con.execute(f"COPY c TO '{tmp_path}/nycha_contracts/nycha_contracts.parquet' (FORMAT PARQUET)")
+    # D9 carries TWO vendor names (45 such documents on prod): the multi-name path must count it once.
+    con.execute("""CREATE TABLE s AS SELECT * FROM (VALUES
+        ('D1','ACME', 60.0, 100.0, 'Contracts', 2024),
+        ('D1','ACME', 40.0, 100.0, 'Contracts', 2024),
+        ('D9','ACME',  5.0,  10.0, 'Contracts', 2023),
+        ('D9','ACME LLC', 5.0, 10.0, 'Contracts', 2023),
+        ('D2','BETA', 50.0,  50.0, 'Contracts', 2024)
+    ) t(document_id, vendor, amount_spent, check_amount, spending_category, fy)""")
+    for fy in (2023, 2024):
+        con.execute(f"COPY (SELECT * EXCLUDE (fy) FROM s WHERE fy = {fy}) TO "
+                    f"'{tmp_path}/nycha_spending/fiscal_year={fy}/part-0.parquet' (FORMAT PARQUET)")
+    con.close()
+    monkeypatch.setattr(nycha, "_BASE", str(tmp_path))
+    monkeypatch.setattr(nycha, "_avail_cache", {"ts": 0.0, "val": {}})
+    monkeypatch.setattr(nycha, "_CACHE", {})
+
+    exact = {n: nycha._query_vendor_activity([n]) for n in ("ACME", "ACME LLC", "BETA", "NOBODY")}
+    calls = []
+    real = nycha._query_vendor_activity
+    monkeypatch.setattr(nycha, "_query_vendor_activity", lambda names: calls.append(names) or real(names))
+    for n in ("ACME", "ACME LLC", "BETA"):
+        assert nycha.vendor_activity_for_names([n]) == exact[n], n
+    assert nycha.vendor_activity_for_names(["NOBODY"]) is None
+    assert calls == [], "one name must read the rollup, never scan the lake itself"
+    assert exact["ACME"]["spending"] == {"total": 105.0, "payments": 2, "min_year": 2023, "max_year": 2024}
+
+    both = nycha.vendor_activity_for_names(["ACME", "ACME LLC"])
+    assert calls == [["ACME", "ACME LLC"]], "several names keep the exact query"
+    assert both["spending"]["payments"] == 2, "D9 is one payment, not one per name"
+
+
 # --- Vendor directory + NYCHA-native vendor profile --------------------------
 
 @pytest.mark.asyncio

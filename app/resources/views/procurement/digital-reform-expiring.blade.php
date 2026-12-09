@@ -3,7 +3,6 @@
 @section('head')
 <style>
     /* Expiring Digital Service Contracts (Renewal Review Queue) - page glue. */
-    .db-page-lead { max-width: 68ch; }
     /* The flag mix: an HTML bar list rather than a canvas, because every row is
        a link into the filtered queue and a canvas click is invisible to the
        keyboard and to a screen reader. */
@@ -83,8 +82,12 @@
 <div class="inner_container">
     <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
 
+        {{-- Inside its project site the top menu's Home is the way back (decision 26). --}}
+        @if (empty($siteFrame))
         <a href="{{ route('research.digital-reform') }}" class="db-btn db-btn-ghost db-btn-sm mb-2"><i class="bi bi-arrow-left"></i> Digital Services</a>
+        @endif
         <h1>Contracts</h1>
+        @include('project-site._citing')
         {{-- ⚠ ONE sentence. This lead used to be two drafts merged ("searchable
              below ... searchable below"), and the caveats it carried now live in
              the two disclosures under it. --}}
@@ -93,6 +96,7 @@
             buys, what renews before 2030, and which renewals deserve a second look.
         </p>
         @include('sub.analysis-tag')
+        @include('sub.registered-amount-note')
         {{-- ONE scope note for the whole section — see the partial. A guard asserts
              all three pages include it, because three pages explaining themselves
              three different ways is how the section ended up with two universes. --}}
@@ -108,6 +112,9 @@
                 <div class="db-stat-sub">
                     {{ number_format($stats['active_count'] ?? 0) }} not known to have ended &middot;
                     {{ number_format($stats['ended_count'] ?? 0) }} ended
+                    @if(($stats['no_figure_count'] ?? 0) > 0)
+                    &middot; {{ number_format($stats['no_figure_count']) }} with no registered figure yet
+                    @endif
                 </div>
             </div>
             <div class="db-stat is-accent">
@@ -120,10 +127,10 @@
             </div>
             @if(($stats['ceiling_total'] ?? 0) > 0)
             <div class="db-stat">
-                <div class="db-stat-label"><i class="bi bi-layers"></i> Ceilings, not spend</div>
+                <div class="db-stat-label"><i class="bi bi-layers"></i> Registered amounts, not spend</div>
                 <div class="db-stat-value">${{ number_format(($stats['ceiling_total'] ?? 0) / 1000000, 0) }}M</div>
                 <div class="db-stat-sub">{{ number_format($stats['master_count'] ?? 0) }} master agreements &mdash;
-                    <a href="{{ route('research.digital-reform.agreements') }}">headroom, never added</a></div>
+                    <a href="{{ route('research.digital-reform.agreements') }}">registered, never added</a></div>
             </div>
             @endif
         </div>
@@ -161,9 +168,17 @@
                         <label for="contract_agency">Agency</label>
                         <select name="contract_agency" id="contract_agency">
                             <option value="">All agencies</option>
-                            @foreach(($contractOptions['agencies'] ?? []) as $ag)
-                                <option value="{{ $ag }}" {{ $contractAgency === $ag ? 'selected' : '' }}>{{ $ag }}</option>
-                            @endforeach
+                            {{-- One option per ORGANISATION (agencyalias.options); the api expands it
+                                 to every spelling. `agencies` (raw strings) is the fallback. --}}
+                            @if(!empty($contractOptions['agency_options']))
+                                @foreach($contractOptions['agency_options'] as $ag)
+                                    <option value="{{ $ag['value'] }}" {{ ($contractAgency === $ag['value'] || in_array($contractAgency, $ag['spellings'] ?? [], true)) ? 'selected' : '' }}>{{ $ag['label'] }}</option>
+                                @endforeach
+                            @else
+                                @foreach(($contractOptions['agencies'] ?? []) as $ag)
+                                    <option value="{{ $ag }}" {{ $contractAgency === $ag ? 'selected' : '' }}>{{ $ag }}</option>
+                                @endforeach
+                            @endif
                         </select>
                     </div>
                     {{-- "Kind" is the composition SEGMENT — the Kind column below and the
@@ -198,8 +213,12 @@
                 </div>
                 @endif
             </div>
+            {{-- Title, Method, Start Date and Kind fold into each row's detail when the table
+                 does not fit its box (db-tables.js foldColumns): inside the signed-in site
+                 shell and the project's Tools rail this page has ~846px at 1400px wide,
+                 against ~1,264px for all nine columns (measured 2026-10-23). --}}
             <div class="table-responsive">
-                <table class="db-table db-table-striped">
+                <table class="db-table db-table-striped" id="ds-contracts-table" data-db-fold>
                     <thead>
                         <tr>
                             <th>
@@ -209,9 +228,9 @@
                             </th>
                             <th>Agency</th>
                             <th>Contract ID</th>
-                            <th>Title</th>
-                            <th>Method</th>
-                            <th>
+                            <th class="db-fold">Title</th>
+                            <th class="db-fold">Method</th>
+                            <th class="db-fold">
                                 <a href="{{ request()->fullUrlWithQuery(['contract_sort' => 'date', 'contract_order' => ($contractSort == 'date' && $contractOrder == 'asc') ? 'desc' : 'asc']) }}#all-digital-contracts" class="text-dark text-decoration-none">
                                     Start Date @if($contractSort == 'date'){!! $contractOrder == 'asc' ? '&uarr;' : '&darr;' !!}@endif
                                 </a>
@@ -226,7 +245,7 @@
                                     Amount @if($contractSort == 'amount'){!! $contractOrder == 'asc' ? '&uarr;' : '&darr;' !!}@endif
                                 </a>
                             </th>
-                            <th>Kind</th>
+                            <th class="db-fold">Kind</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -239,16 +258,17 @@
                                     <a href="/procurement/vendors?q={{ urlencode($c['vendor_name']) }}">{{ $c['vendor_name'] }}</a>
                                 @endif
                             </td>
-                            <td>{{ $c['agency'] }}</td>
+                            <td>@if ($ah = \App\Custom\DigitalServicesScope::agencyHref($c['agency']))<a href="{{ $ah }}">{{ $c['agency'] }}</a>@else{{ $c['agency'] }}@endif</td>
                             <td><a href="/procurement/contract/{{ $c['ctr_id'] ?? $c['contract_id'] }}">{{ $c['contract_id'] }}</a></td>
-                            <td class="text-muted small">{{ $c['contract_title'] ?? '' }}</td>
-                            <td class="text-muted small">{{ $c['procurement_method'] ?? '' }}</td>
-                            <td>{{ $c['start_date'] }}</td>
-                            <td>{{ $c['end_date'] }}</td>
-                            <td class="db-num">${{ number_format($c['award_amount'] ?? 0, 0) }}</td>
+                            <td class="text-muted small db-fold">{{ $c['contract_title'] ?? '' }}</td>
+                            <td class="text-muted small db-fold">{{ $c['procurement_method'] ?? '' }}</td>
+                            <td class="db-fold">{{ \App\Custom\DateText::date($c['start_date']) }}</td>
+                            <td>{{ \App\Custom\DateText::date($c['end_date']) }}</td>
+                            @php [$amtText, $amtNote, $amtSort] = \App\Custom\ContractAmount::cell($c, fn ($v) => '$' . number_format($v, 0)); @endphp
+                            <td class="db-num" data-order="{{ $amtSort }}">@if ($amtText === 'Not registered')<span class="text-muted">{{ $amtText }}</span>@else{{ $amtText }}@endif @if ($amtNote !== '')<div class="small text-muted">{{ $amtNote }}</div>@endif</td>
                             {{-- ⚠ The row's composition segment, resolved by the same module as
                                  the bar. It replaced a badge that read the constant "Digital". --}}
-                            <td><span class="db-badge {{ ($c['is_license'] ?? false) ? 'db-badge-info' : 'db-badge-neutral' }}">{{ $c['segment'] ?? '' }}</span></td>
+                            <td class="db-fold"><span class="db-badge {{ ($c['is_license'] ?? false) ? 'db-badge-info' : 'db-badge-neutral' }}">{{ $c['segment'] ?? '' }}</span></td>
                         </tr>
                         @empty
                         <tr><td colspan="9" class="text-center text-muted py-4">No contracts match your filters.</td></tr>
@@ -283,6 +303,12 @@
             $calHorizonYear = substr((string) ($cal['horizon'] ?? '2030-01-01'), 0, 4);
             // Precomputed: a Blade directive glued to a word character is not compiled.
             $calNoEndPhrase = $calNoEnd > 0 ? '; ' . number_format($calNoEnd) . ' carry no usable end date' : '';
+            // RENEWAL PENDING: registered term over (or none), an amendment in
+            // approval would extend it. In the queue, not in any year's bar.
+            $calPending = (int) (($cal['renewal_pending'] ?? [])['contracts'] ?? 0);
+            $calPendingPhrase = $calPending > 0
+                ? '; ' . number_format($calPending) . ' are renewal pending: their registered term is over and an amendment awaiting registration would extend it (in the queue below, not in a year above)'
+                : '';
             // ⚠ COMMITTED MONEY AND CEILINGS ARE NOT ONE NUMBER. Master agreements
             // are headroom agencies may buy against — 0% carry a payment under
             // their own id. Summing them produced a headline that was 44% ceiling.
@@ -325,15 +351,22 @@
                 </div>
                 @if($expCeiling > 0)
                 <div class="db-stat">
-                    <div class="db-stat-label"><i class="bi bi-layers"></i> Ceilings, not spend</div>
+                    <div class="db-stat-label"><i class="bi bi-layers"></i> Registered amounts, not spend</div>
                     <div class="db-stat-value">${{ number_format($expCeiling / 1000000, 1) }}M</div>
-                    <div class="db-stat-sub">{{ $expCeilingSub }} &mdash; headroom to buy against</div>
+                    <div class="db-stat-sub">{{ $expCeilingSub }} &mdash; registered, not spend</div>
                 </div>
                 @endif
                 <div class="db-stat">
                     <div class="db-stat-label"><i class="bi bi-key"></i> Software licenses</div>
                     <div class="db-stat-value">{{ number_format($expSummary['licenses'] ?? 0) }}</div>
-                    <div class="db-stat-sub">${{ number_format(($expSummary['licenses_value'] ?? 0) / 1000000, 1) }}M &middot;
+                    {{-- Committed money and the masters' registered amount, apart (2026-10-06: this was one
+                         blended figure, $699.2M on prod, adding $192.1M of limits to $507.1M committed). --}}
+                    @php
+                        $licFmt = \App\Custom\Money::short(...);
+                        $licLimit = \App\Custom\AuthorizedLimit::limitText($licFmt, $expSummary['licenses_ceiling'] ?? 0, $expSummary['licenses_ceiling_count'] ?? 0);
+                        $licSub = $licFmt($expSummary['licenses_committed'] ?? 0) . ' committed' . ($licLimit ? ' · ' . $licLimit . ', never added' : '');
+                    @endphp
+                    <div class="db-stat-sub">{{ $licSub }} &middot;
                         <a href="{{ route('research.digital-reform.products') }}">analysed in full</a></div>
                 </div>
             </div>
@@ -350,19 +383,21 @@
                         <div class="ds-seglinks">
                             @foreach($calYears as $cy)
                                 @if((int) ($cy['in_queue'] ?? 0) > 0)
-                                    <a href="{{ route('research.digital-reform.review', ['expiring_year' => $cy['year']]) }}#expiring-contracts">{{ $cy['year'] }}: {{ number_format($cy['contracts']) }}</a>
+                                    {{-- The queue is in the Workspace: linked only for someone signed in. --}}
+                                    @php $cyHref = \App\Custom\RenewalQueue::href(['expiring_year' => $cy['year']], 'expiring-contracts'); @endphp
+                                    @if($cyHref)<a href="{{ $cyHref }}">{{ $cy['year'] }}: {{ number_format($cy['contracts']) }}</a>@else<span>{{ $cy['year'] }}: {{ number_format($cy['contracts']) }}</span>@endif
                                 @endif
                             @endforeach
                         </div>
                         <p class="ds-chart-note">
-                            Committed money and master-agreement <strong>ceilings</strong> are separate
-                            bars and are never added: a ceiling is the most that may be bought, not money
+                            Committed money and master-agreement <strong>registered amounts</strong> are separate
+                            bars and are never added: a registered amount is the amount registered for the agreement, not money
                             owed. Years from {{ $calHorizonYear }} are outside the review window.
                             {{-- ⚠ All three buckets are stated because a calendar that silently
                                  drops rows reads as the whole inventory. They sum to the
                                  contract count, and a guard pins that. --}}
                             Of {{ number_format($calTotal) }} contracts, {{ number_format($calEnded['contracts']) }}
-                            have already ended and are not shown{{ $calNoEndPhrase }}.
+                            have already ended and are not shown{{ $calNoEndPhrase }}{{ $calPendingPhrase }}.
                         </p>
                         @else
                         <p class="text-muted px-3 py-3" style="font-size: var(--db-text-sm);">
@@ -380,11 +415,12 @@
                                     $fmMeta = $flagMeta[$fm['key']] ?? ['icon' => 'bi-flag'];
                                     $fmW = max(1, round($fm['pct']));
                                 @endphp
-                                <a class="ds-flag-row" href="{{ route('research.digital-reform.review', ['expiring_flag' => $fm['key']]) }}#expiring-contracts">
+                                @php $fmHref = \App\Custom\RenewalQueue::href(['expiring_flag' => $fm['key']], 'expiring-contracts'); @endphp
+                                @if($fmHref)<a class="ds-flag-row" href="{{ $fmHref }}">@else<div class="ds-flag-row">@endif
                                     <span class="ds-flag-name"><i class="bi {{ $fmMeta['icon'] }}"></i> {{ $fm['label'] }}</span>
                                     <span class="ds-flag-n">{{ number_format($fm['n']) }}</span>
                                     <span class="ds-flag-bar" aria-hidden="true"><i style="width: {{ $fmW }}%;"></i></span>
-                                </a>
+                                @if($fmHref)</a>@else</div>@endif
                             @endforeach
                         </div>
                         <p class="ds-chart-note">
@@ -411,8 +447,10 @@
                         @php $d = $c['days_to_expiry'] ?? null; @endphp
                         <tr>
                             <td class="text-nowrap">
-                                <a href="/procurement/contract/{{ $c['ctr_id'] ?? $c['contract_id'] }}" class="rr-exp-date">{{ $c['end_date'] }}</a>
-                                @if($d !== null)<div class="rr-exp-days">in {{ number_format($d) }} {{ $d == 1 ? 'day' : 'days' }}</div>@endif
+                                <a href="/procurement/contract/{{ $c['ctr_id'] ?? $c['contract_id'] }}" class="rr-exp-date">{{ \App\Custom\DateText::date($c['end_date'] ?? null) ?: 'No registered term' }}</a>
+                                @if(!empty($c['renewal_pending']))
+                                <div><span class="db-badge db-badge-warning">Renewal pending</span></div>
+                                @elseif($d !== null)<div class="rr-exp-days">in {{ number_format($d) }} {{ $d == 1 ? 'day' : 'days' }}</div>@endif
                             </td>
                             <td>
                                 @if($c['vendor_id'] ?? null)
@@ -421,11 +459,15 @@
                                     {{ $c['vendor_name'] }}
                                 @endif
                             </td>
-                            <td class="small">{{ $c['agency'] }}</td>
+                            <td class="small">@if ($ah = \App\Custom\DigitalServicesScope::agencyHref($c['agency']))<a href="{{ $ah }}">{{ $c['agency'] }}</a>@else{{ $c['agency'] }}@endif</td>
                             <td class="small text-muted">{{ ($c['function_category'] ?? '') !== '' ? $c['function_category'] : ($c['contract_title'] ?? '') }}</td>
                             <td class="db-num">
+                                @if(($c['value_recorded'] ?? true) === false)
+                                <span class="text-muted">Not registered</span>
+                                @else
                                 ${{ number_format($c['value'] ?? $c['award_amount'] ?? 0, 0) }}
-                                @if(($c['amount_kind'] ?? 'committed') === 'ceiling')<div class="rr-grown">ceiling, not spend</div>@endif
+                                @endif
+                                @if(($c['amount_kind'] ?? 'committed') === 'ceiling')<div class="rr-grown">registered amount, not spend</div>@endif
                             </td>
                             <td class="db-num">{{ count($c['flags'] ?? []) }}</td>
                         </tr>
@@ -436,8 +478,9 @@
                 </table>
             </div>
         </div>
+        @if(\App\Custom\RenewalQueue::available())
         <div class="d-flex flex-wrap align-items-center gap-3 mb-2">
-            <a href="{{ route('research.digital-reform.review') }}" class="db-btn db-btn-primary">
+            <a href="{{ \App\Custom\RenewalQueue::href() }}" class="db-btn db-btn-primary">
                 <i class="bi bi-list-check"></i> Open the Renewal Review Queue <i class="bi bi-arrow-right"></i>
             </a>
             <span class="text-muted" style="font-size: var(--db-text-sm);">
@@ -445,6 +488,7 @@
                 a dossier per contract, and a CSV download.
             </span>
         </div>
+        @endif
         </section>
 
 
@@ -452,7 +496,7 @@
     </div> <!-- /.container -->
 </div> <!-- /.inner_container -->
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+@include('sub.chartjs')
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     DBChart.apply(Chart);
@@ -482,7 +526,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 datasets: [
                     { label: 'Committed', data: calYears.map(d => d.committed), borderRadius: 4,
                       backgroundColor: calYears.map(d => inWin(d) ? DBChart.navy : DBChart.sliceOther) },
-                    { label: 'Master-agreement ceiling (not spend)', data: calYears.map(d => d.ceiling), borderRadius: 4,
+                    { label: 'Master-agreement registered amount (not spend)', data: calYears.map(d => d.ceiling), borderRadius: 4,
                       backgroundColor: calYears.map(d => inWin(d) ? DBChart.slice[3] : DBChart.sliceUnknown) }
                 ]
             },

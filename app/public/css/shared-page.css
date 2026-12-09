@@ -1,0 +1,23 @@
+/* A page a person made, outside their workspace (layouts/shared.blade.php; design study
+   2026-11-21, phase C). Its own file, because the page's Content-Security-Policy allows no
+   inline style. Tokens only (style.css may declare none; test_css_palette.py). */
+body.db-shared { background: var(--db-bg); color: var(--db-text); font-family: var(--db-font-sans); margin: 0; }
+.db-shared-bar { background: var(--db-info-bg); border-bottom: 1px solid var(--db-info-border); color: var(--db-info-fg); padding: .5rem 1rem; font-size: .9rem; text-align: center; }
+.db-shared-head { border-bottom: 1px solid var(--db-border); padding: .75rem 1rem; }
+.db-shared-brand { color: var(--db-primary); font-weight: 700; letter-spacing: .02em; text-decoration: none; }
+.db-shared-main { max-width: 1040px; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+.db-shared-artifact h1 { font-size: 1.6rem; margin-bottom: .25rem; overflow-wrap: anywhere; }
+.db-shared-byline { color: var(--db-text-muted); font-size: .9rem; margin-bottom: 1.25rem; }
+.db-shared-foot { border-top: 1px solid var(--db-border); color: var(--db-text-muted); font-size: .85rem; max-width: 1040px; margin: 0 auto; padding: 1rem; }
+.db-shared-links a { color: inherit; }
+.db-shared-report { margin-top: .75rem; }
+.db-shared-report summary { cursor: pointer; text-decoration: underline; }
+.db-shared-report-form { display: grid; gap: .4rem; max-width: 520px; margin-top: .5rem; }
+.db-shared-report-form select, .db-shared-report-form textarea { border: 1px solid var(--db-gray-600); border-radius: 4px; padding: .35rem .5rem; font: inherit; }
+.db-shared-report-form .db-btn { justify-self: start; }
+.db-shared-note { font-size: .8rem; margin: .25rem 0; }
+.db-shared-note.is-error { color: var(--db-danger); }
+.db-shared-admin { border-top: 1px solid var(--db-border); margin-top: 1rem; padding-top: .75rem; }
+.db-shared-copy { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0; }
+.db-shared-embed { padding: .75rem; }
+.db-shared-embed h1 { font-size: 1.2rem; }

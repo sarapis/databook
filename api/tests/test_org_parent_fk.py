@@ -188,15 +188,6 @@ def test_mcp_org_tools_do_not_select_parent_name_off_the_table():
         "both org tools (search + profile) must render the parent"
 
 
-def test_chatbot_does_not_render_child_of_as_the_parent():
-    """It used to answer `**Parent**: ["recIXPDD84xmPdV2s"]` — an Airtable
-    record id, JSON brackets and all."""
-    src = open(os.path.join(os.path.dirname(__file__), '..', 'chatbot.py'),
-               encoding="utf-8").read()
-    assert "org.get('child_of'" not in src and 'org.get("child_of"' not in src
-    assert "parent_name" in src
-
-
 def test_org_chart_builder_keys_the_tree_by_org_id():
     """The PHP builder used to key `$mm` by `airtable_id` and parse the parent
     out of `child_of`. Keying by id is what makes an imported org referenceable

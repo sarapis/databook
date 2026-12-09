@@ -67,7 +67,15 @@ def test_every_endpoint_authenticates():
               and any(isinstance(d, ast.Call) and 'router' in ast.unparse(d)
                       for d in n.decorator_list)]
     assert len(routes) >= 3, f'only found {len(routes)} routes — scanner is wrong'
-    missing = [n.name for n in routes if 'require_editor' not in _code(n)]
+    # `gate(` is org_admin's one gate: the machine credential (require_editor)
+    # and then the signed-in person's grant. test_the_gate_authenticates_before_
+    # anything_else pins that it really calls require_editor first.
+    # `_require_seed_key(request)` is the daily seed PR's machine-only gate
+    # (pinned in test_review_seed_sync.py: the machine key or SEED_SYNC_KEY, in
+    # the header, nothing else).
+    missing = [n.name for n in routes
+               if 'require_editor' not in _code(n) and 'gate(request' not in _code(n)
+               and '_require_seed_key(request)' not in _code(n)]
     assert not missing, (
         'review endpoints that do not authenticate, so unreviewed candidates '
         f'would be servable to the public: {missing}')
@@ -79,7 +87,7 @@ def test_a_decision_cannot_be_recorded_unattributed():
     at the store, not just in the router, so a bulk script cannot bypass it."""
     with pytest.raises(ValueError):
         import asyncio
-        asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+        asyncio.new_event_loop().run_until_complete(
             rq.record(None, 'program-names',
                       rq.Decision(item_id='x', verb=rq.ACCEPT, actor='   ')))
 
@@ -110,7 +118,8 @@ def test_a_broken_queue_reports_an_error_rather_than_zero():
     broken" being byte-identical is how the people search returned nothing for
     eight weeks (#256). A queue whose table is absent must be visible as an
     error, never as a queue with nothing to do."""
-    code = _code(_fn('list_queues'))
+    # The queue rows are built by _queue_rows (shared by /queues and /dashboard).
+    code = _code(_fn('_queue_rows'))
     assert "'error'" in code, 'a failing queue no longer reports an error'
     assert "'awaiting': None" in code, (
         'a failing queue reports a NUMBER for awaiting — a broken generator '
@@ -133,9 +142,9 @@ def test_the_actor_is_read_only_after_authenticating():
     nginx's verified credential rather than from a form field.
     """
     code = _code(_fn('record_decision'))
-    assert 'require_editor' in code and '_actor(' in code, \
+    assert 'gate(request' in code and 'actor_of(' in code, \
         'the endpoint no longer authenticates or no longer resolves an actor'
-    assert code.index('require_editor') < code.index('_actor('), (
+    assert code.index('gate(request') < code.index('actor_of('), (
         'the actor is resolved BEFORE authentication — a forwarded identity is '
         'only trustworthy once the caller is known')
 
@@ -146,7 +155,7 @@ def test_an_unattributed_decision_is_refused_at_the_store():
     written, and the shared-account ambiguity is exactly what this avoids."""
     import asyncio
     with pytest.raises(ValueError):
-        asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+        asyncio.new_event_loop().run_until_complete(
             rq.record(None, 'program-names',
                       rq.Decision(item_id='x', verb=rq.ACCEPT, actor='')))
 
@@ -190,7 +199,7 @@ def test_a_refused_link_is_never_written():
     import asyncio
     for bad in ('javascript:alert(1)', ''):
         with pytest.raises(ValueError):
-            asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+            asyncio.new_event_loop().run_until_complete(
                 rq.add_link(None, 'program-names', 'X', bad, 'n', 'devin'))
 
 
@@ -234,3 +243,17 @@ def test_link_changes_are_scoped_to_their_queue():
     mod = ' '.join(_read(MOD).split())
     assert mod.count('WHERE id = $1 AND queue = $2') >= 2, (
         'delete and/or the source toggle is no longer scoped to the queue')
+
+
+def test_the_gate_authenticates_before_anything_else():
+    """Every review route authenticates through org_admin.gate, so the gate is
+    now the thing standing between unreviewed rows and the public: it must call
+    require_editor, and do so before it looks at a user token at all."""
+    src = open(os.path.join(os.path.dirname(ROUTER), 'org_admin.py')).read()
+    tree = ast.parse(src)
+    gate = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef) and n.name == 'gate')
+    code = ast.unparse(gate)
+    assert 'await require_editor(request)' in code, 'the gate no longer authenticates'
+    assert code.index('require_editor') < code.index('USER_TOKEN_HEADER'), (
+        'the gate reads the user token before authenticating the caller')

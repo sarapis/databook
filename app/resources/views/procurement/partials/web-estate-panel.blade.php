@@ -40,7 +40,7 @@
                 </p>
             @else
                 <p class="lic-sub mb-0">
-                    The City holds contracts for this family; the scan of 243 public
+                    The City holds contracts for this publisher; the scan of 243 public
                     hosts found no publishable-grade evidence of it running.
                 </p>
             @endif

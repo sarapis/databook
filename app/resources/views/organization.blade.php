@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! $canonicalUrl !!}" />
 @endsection
 
 
@@ -27,28 +26,31 @@
 						<h1 class="display-4">...</h1>
 					@else
 						<p class="lead mt-4">
-							{!! nl2br($org['description']) !!}
+							{!! nl2br(e($org['description'])) !!}
 						</p>
 					@endif
-					@if ($org['url'])
+					{{-- Only an http(s) link: a stored `javascript:` value would run on click (review 2026-11-14 M17). --}}
+					@php $orgHref = \App\Custom\OrgLinks::href('url', $org['url'] ?? ''); @endphp
+					@if ($orgHref)
 						<div class="mt-3">
-							<a href="{!! $org['url'] !!}" class="db-btn db-btn-primary no-underline" target="_blank" rel="nofollow">
+							<a href="{{ $orgHref }}" class="db-btn db-btn-primary no-underline" target="_blank" rel="nofollow">
 								<i class="bi bi-box-arrow-up-right"></i> Official source
 							</a>
 						</div>
 					@endif
 
 					@php
-						// Greenbook-derived leadership + address (see api/enrich_agency.py).
-						// Address prefers the WeGov seed, falls back to the derived value.
+						// Greenbook-derived leadership (see api/enrich_agency.py). The address
+						// is chosen ONCE by the api (modules/orgaddress: a register edit, else
+						// the Green Book, else the seed): the seed first sent EEPC to the US
+						// EEOC's Washington office.
 						// NOTE: precompute badge label/title in PHP — Blade won't compile an
 						// @if glued to a preceding word char (e.g. "derived@if(...)").
 						$headName    = trim($org['derived_head_name'] ?? '');
 						$headTitle   = trim($org['derived_head_title'] ?? '');
 						$headTierB   = ($org['derived_head_confidence'] ?? '') === 'B';
-						$seedAddr    = trim($org['main_address'] ?? '');
-						$addr        = $seedAddr !== '' ? $seedAddr : trim($org['derived_address'] ?? '');
-						$addrDerived = $seedAddr === '' && trim($org['derived_address'] ?? '') !== '';
+						$addr        = trim($org['address'] ?? '');
+						$addrDerived = ($org['address_source'] ?? null) === 'greenbook';
 						$headBadge   = 'derived' . ($headTierB ? ' · verify' : '');
 						$headBadgeTip = 'Derived from the NYC Greenbook' . ($headTierB ? ' — director-tier match, verify' : '');
 					@endphp
@@ -66,7 +68,7 @@
 									<i class="bi bi-geo-alt text-muted"></i>
 									<span>{{ $addr }}</span>
 									@if($addrDerived)
-										<span class="db-badge db-badge-neutral" style="font-size: .62em; vertical-align: middle;" title="Derived from the NYC Greenbook (no address in the WeGov seed)">derived</span>
+										<span class="db-badge db-badge-neutral" style="font-size: .62em; vertical-align: middle;" title="From the NYC Green Book: the address most of its entries for this agency list">derived</span>
 									@endif
 								</div>
 							@endif
@@ -113,6 +115,7 @@
 					</div>
 				</div>
 			</div>
+			@if ($hasOrgNews ?? false) @include('partials.org-news.band', ['org' => $org, 'orgNews' => $orgNews]) @endif
 			<div class="row mb-5">
 				<div class="col-md-{{ $dw }}">
 					<div class="notice_org">
@@ -121,9 +124,9 @@
 						<div class="db-alert-body">
 							<i class="bi bi-info-circle"></i> <strong>Scope:</strong> this is the City's
 							<strong>central careers portal</strong> only. Employers that run their own hiring
-							systems do not appear here &mdash; including the Department of Education, CUNY,
-							the Board of Elections, the City Council, the District Attorneys and the Borough
-							Presidents. So this is <strong>not a count of every City vacancy</strong>, and an
+							systems do not post here &mdash; including the Department of Education, CUNY,
+							the Board of Elections and the City Council &mdash; and some other offices post only
+							some of their jobs here. So this is <strong>not a count of every City vacancy</strong>, and an
 							agency showing no openings may simply hire elsewhere.
 						</div>
 					</div>
@@ -156,6 +159,8 @@
 					<div class="notice_org">
 						<h2 class="card-title mb-4">Positions</h2>
 					</div>
+					{{-- The aggregate is the org's newest Civil List calendar year; the year comes with the rows. --}}
+					<p class="db-muted small mb-2" id="spending_by_title_year"></p>
 					<div class="col row px-0" id="spending_by_title">
 						<div height="200" width="285" style="overflow: visible; display: inline-block; vertical-align: top;">
 							<canvas id="titleSpendingChart" height="200" width="285" style="width:100%; height:200px;"></canvas>
@@ -198,7 +203,7 @@
 									</div>
 									<div id="socCollapseOne" class="collapse show" aria-labelledby="socHeadingOne" data-parent="#socAccordion">
 										<div class="card-text" id="tw_content">
-											<a class="twitter-timeline" data-height="740" href="{{ $org['twitter'] }}">&nbsp;</a> <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
+											<a class="twitter-timeline" data-height="740" href="{{ \App\Custom\OrgLinks::href('twitter', $org['twitter']) }}">&nbsp;</a> <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
 										</div>
 									</div>
 								</div>
@@ -372,7 +377,7 @@
 						<canvas id="chart_prj" height="195" style="width:100%; height:195px; display:none;"></canvas>
 						<p id="chart_prj_note" class="db-text-muted mb-0" style="display:none; font-size:var(--db-text-2xs)">
 							Current budget by publication date, from the 2023 project detail
-							series &mdash; NYC last published it 2023-10-26.
+							series &mdash; NYC last published it October 26, 2023.
 							<a href="{{ route('orgSection', ['id' => $id, 'orgslug' => Str::slug($org['name'], '-'), 'section' => 'projects']) }}">This agency&rsquo;s capital projects</a>
 							are read from Databook&rsquo;s current capital spine.
 						</p>
@@ -433,7 +438,6 @@
 	<!-- app  -->
 	<script src="/ical/js/app.js"></script>
 	<link href="/ical/css/app.css" rel="stylesheet" type="text/css">
-	<link rel="canonical" href="https://getbootstrap.com/docs/4.6/components/modal/">
 	<!-- /calendar -->
 	
 	<!-- /Chart.js -->
@@ -450,7 +454,7 @@
 			
 			datatable = $('#jobTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $url !!}", cb);
+					fapireq({{ Js::from($url) }}, cb);
 			    },
 				"lengthChange": false,
 				pageLength : 5,
@@ -482,44 +486,18 @@
 				@if (($details['filters'] ?? null) || ($details['pubdate_filter'] ?? null))
 					initComplete: function () {
 						@if ($details['filters'])
-							this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-								var delim = {!! json_encode($details['fltDelim']) !!};
-								var column = this;
-								var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="jobTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-									.appendTo($("div.toolbar .row"))
-									.on('change', function () {
-										var val = $(this).val()
-										column
-											.search(val ? val : '', false, false)
-											.draw();
-									});
-								select.wrap('<div class="drop_dowm_select col"></div>');
-								$('div.toolbar').insertAfter('#jobTable_filter');
-
-								var tt = []
-								dd = column.data()
-
-								column.data().each(function (d, j) {
-									d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-									if (c in delim && typeof d == 'string') {
-										d.split(delim[c]).forEach(function (v, k) {
-											tt.push(v)
-										})
-									}
-									else
-										tt.push(d)
-								})
-								tt = [...new Set(tt)]
-
-								tt.sort().forEach(function (d, j) {
-									select.append('<option value="'+d+'">'+d+'</option>')
-								});
+							// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+							// Ids stay filter-<col>, so the presets below still find them by id.
+							var flt = DBTable.columnFilters(this.api(), {
+								columns: [{{ $details['fltsCols'] }}],
+								delims: {{ Js::from($details['fltDelim']) }},
 							});
+							if (Object.keys(flt).length) { $('div.toolbar').insertAfter('#jobTable_filter'); }
 
 							@foreach ($details['filters'] as $i=>$v)
 								@if ($v)
 									setTimeout(function(){
-										$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+										$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 									}, 500 + 1000 * {{ $i }});
 								@endif
 							@endforeach
@@ -714,11 +692,14 @@
 
 		function graphsUpdate() {
 			// const vv = datatable.rows('', {search: 'applied'}).data()
-			fapireq('{!! $positionDataUrl !!}', function (data) {
+			fapireq({{ Js::from($positionDataUrl) }}, function (data) {
 				const vv = data.data;
 				var tmprr = {'by_titlecode': {}};
 
 				if (vv.length > 0 && vv[0]['title'] !== undefined) {
+					if (vv[0]['year']) {
+						$('#spending_by_title_year').text('Top titles by summed salary rate, Civil List ' + vv[0]['year'])
+					}
 					vv.forEach(function(b) {
 						tmprr['by_titlecode'][b['title']] = parseFloat(b['sum']);
 					});
@@ -789,7 +770,7 @@
 
 
 	<script>
-		var datasets = {!! json_encode($datasets) !!}
+		var datasets = {{ Js::from($datasets) }}
 		var datatable = null
 
 
@@ -1092,7 +1073,7 @@
 		
 		var cachedStats = {}
 		function loadStats() {
-			var uu = {!! json_encode($finStatUrls) !!}
+			var uu = {{ Js::from($finStatUrls) }}
 			var year = $('#fin_stat_select option:selected').val()
 			for (let k in uu) {
 				if (cachedStats[k] ?? null) {
@@ -1176,16 +1157,6 @@
 		$(document).ready(function () {
 			loadStats();
 			
-			// Load procurement stats
-			fapireq('{!! $procurementSummaryUrl !!}', function(data) {
-				if (data) {
-					$('#procurement_contracts').text(data.contracts_count ? data.contracts_count.toLocaleString() : '0');
-					$('#procurement_awarded').text(data.total_awarded ? '$' + (data.total_awarded / 1000000).toFixed(1) + 'M' : '$0');
-					$('#procurement_active').text(data.active_contracts ? data.active_contracts.toLocaleString() : '0');
-					$('#procurement_solicitations').text(data.solicitations_count ? data.solicitations_count.toLocaleString() : '0');
-				}
-			});
-			
 
 			datatable = $('#myTable').DataTable({
 				data: datasets,
@@ -1205,16 +1176,18 @@
 				rowGroup: { dataSrc: 3 },
 				dom: 'rtp',
 				initComplete: function () {
+					{{-- A section with no dataset of its own (Workforce, 2026-10-19) has no record
+					     count to load; reading its table unguarded 500ed every org About page. --}}
 					@foreach(array_keys($slist) as $i=>$dsName)	
-						@if($i > 0)
+						@if($i > 0 && ($dsName == 'notices/events' || ($allDS[$dsName]['sectionTitle'] ?? null) || ($allDS[$dsName]['table'] ?? null)))
 							loadTableStat(
 								"{{ str_replace('/', '_', $dsName) }}", 
 								@if ($dsName == 'notices/events')
-									"{!! $tableStatUrls['noticesEvents'] !!}"
+									{{ Js::from($tableStatUrls['noticesEvents']) }}
 								@elseif ($allDS[$dsName]['sectionTitle'] ?? null)
-									"{!! str_replace('sectionTitle', $allDS[$dsName]['sectionTitle'], $tableStatUrls['notices']) !!}"
+									{{ Js::from(str_replace('sectionTitle', $allDS[$dsName]['sectionTitle'], $tableStatUrls['notices'])) }}
 								@else
-									"{!! str_replace('tablename', $allDS[$dsName]['table'], $tableStatUrls['reg']) !!}"
+									{{ Js::from(str_replace('tablename', $allDS[$dsName]['table'], $tableStatUrls['reg'])) }}
 								@endif
 							);
 						@endif
@@ -1222,9 +1195,9 @@
 				}
 			});
 			
-			set_calendar("{!! route('orgIcalEvents', ['id' => $id]) !!}");
+			set_calendar({{ Js::from(route('orgIcalEvents', ['id' => $id])) }});
 
-			fapireq('{!! $newsUrl !!}', function (data) {
+			fapireq({{ Js::from($newsUrl) }}, function (data) {
 				$('#notices img').remove()
 				if ('data' in data && data.data.length) {
 					data.data.forEach( function (n, i, arr) {
@@ -1246,7 +1219,7 @@
 					$('<div class="text-center col-md-12 mt-5">No upcoming notices</div>').appendTo('#notices')
 			})
 
-			fapireq('{!! $eventsUrl !!}', function (data) {
+			fapireq({{ Js::from($eventsUrl) }}, function (data) {
 				$('#events img').remove()
 				if ('data' in data && data.data.length) {
 					$('#events div').show()
@@ -1255,7 +1228,7 @@
 			});
 		})
 	</script>
-	<script type="application/ld+json">{!! json_encode($schema) !!}</script>
+	<script type="application/ld+json">@json($schema)</script>
 	
 
 	

@@ -1,0 +1,15 @@
+{
+  "why": "Owner, 2026-11-04: the open-source catalogue (Open source the City runs) gets its own place in the menu as \"Existing OSS\", and \"Web estate\" is renamed \"Sites\". The rest of the menu is unchanged. Existing OSS sits right after Sites because both read off the same monthly scan. The Sites page keeps its address /web-estate, so links to it still work.",
+  "menu": [
+    {"slug": "story", "title": "Story", "route": "research.digital-reform.story"},
+    {"slug": "contracts", "title": "Contracts", "route": "research.digital-reform.contracts"},
+    {"slug": "products", "title": "Products", "route": "research.digital-reform.products"},
+    {"slug": "data", "title": "Data", "route": "research.digital-reform.data"},
+    {"slug": "master-agreements", "title": "Master agreements", "route": "research.digital-reform.agreements"},
+    {"slug": "opportunities", "title": "Opportunities", "route": "research.digital-reform.opportunities"},
+    {"slug": "agencies", "title": "Agencies", "route": "research.digital-reform.agencies"},
+    {"slug": "web-estate", "title": "Sites", "route": "research.digital-reform.web-estate"},
+    {"slug": "existing-oss", "title": "Existing OSS", "route": "research.digital-reform.open-source"},
+    {"slug": "vendors", "title": "Vendors", "route": "research.digital-reform.vendors"}
+  ]
+}

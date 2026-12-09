@@ -207,12 +207,19 @@ class TestProcurementTableIndexes:
         register_untracked_tables(). Pin the declared columns to the DDL the
         ingest actually creates.
         """
+        import re
         from data_scheduler import TABLE_INDEXES, _CONTRACTS_COLS
         for idx_name, col in TABLE_INDEXES["contracts"]:
-            assert col in _CONTRACTS_COLS, (
-                f"{idx_name} indexes contracts.{col}, which is not in "
-                f"_CONTRACTS_DDL — CREATE INDEX would fail and be swallowed"
-            )
+            # An expression index (`left(epin, 10)`, solicitationlink; nested, as
+            # `lower(trim(vendor_name))`) names its columns inside the expression:
+            # every bare identifier that is not a function call must exist the same way.
+            names = [n for n in re.findall(r"\b([A-Za-z_]\w*)\b(?!\s*\()", col)]
+            assert names, f"{idx_name}: no column found in {col!r}"
+            for name in names:
+                assert name in _CONTRACTS_COLS, (
+                    f"{idx_name} indexes contracts.{name}, which is not in "
+                    f"_CONTRACTS_DDL — CREATE INDEX would fail and be swallowed"
+                )
 
     def test_every_indexed_table_has_the_hook_registered(self):
         """An index declared for a table with no hook is never recreated."""

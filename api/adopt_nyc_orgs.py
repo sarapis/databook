@@ -124,6 +124,10 @@ try:
     import dbcreds
 except ImportError:
     from modules import dbcreds
+try:
+    import jointparents
+except ImportError:
+    from modules import jointparents
 
 
 SOCRATA_ID = "t3jq-9nkf"
@@ -208,35 +212,13 @@ ID_BLOCK_LO = 170100000
 ID_BLOCK_HI = 170199999
 
 # ⚠ OTI's `reports_to` is FREE TEXT that does not reliably reference OTI's own
-# `name` field. Measured: of 35 distinct values, 11 match no OTI org name --
-# `Mayor` (the org is `Office of the Mayor`), `City Council` (`New York City
-# Council`), `Bronx County District Attorney's Office` (`Bronx District
-# Attorney's Office`), and so on.
-#
-# Only unambiguous rewrites go here -- each resolves to exactly ONE org.
-# Deliberately absent, because guessing a parent is worse than leaving it empty:
-#   'Deputy Mayor for Administration and Chief of Staff'  no such org
-#   'Deputy Mayor for Communications'                     no such org
-#   "Mayor's Community Affairs Unit"                      no such org
-#   'Deputy Mayor of Housing Economic and Workforce Development'  a typo'd
-#       variant that could mean either of two real Deputy Mayors
-# Their full `reports_to` string is preserved in `nyc_org_enrichment` either way.
-#
-# ⚠ NOT aliased: `Deputy Mayor for Public Safety` -> `Deputy Mayor for Community
-# Safety`. A human explicitly REJECTED that pair in the crosswalk review (they
-# are different offices), and this map must not quietly reinstate it.
-REPORTS_TO_ALIASES = {
-    "Mayor": "Office of the Mayor",
-    "Chief of Staff": "Chief of Staff to the Mayor",
-    "City Council": "New York City Council",
-    "Bronx County District Attorney's Office": "Bronx District Attorney's Office",
-    # Richmond County IS Staten Island -- the same borough/county equivalence
-    # build_nyc_org_crosswalk.py encodes for the DAs.
-    "Office of the District Attorney Richmond County":
-        "Staten Island District Attorney's Office",
-    "Deputy Mayor for Strategic Initiatives":
-        "Deputy Mayor for Strategic Policy Initiatives",
-}
+# `name` field; `REPORTS_TO_ALIASES` holds the unambiguous rewrites. It lives in
+# `modules/jointparents.py` (with the reasons for every entry and every deliberate
+# omission) because the api resolves the SAME names to show a jointly overseen org
+# under each of its parents: one alias table, so the stored parent and the set
+# can never resolve a name differently. Their full `reports_to` string is
+# preserved in `nyc_org_enrichment` either way.
+REPORTS_TO_ALIASES = jointparents.ALIASES
 
 SCHEMA = """
 ALTER TABLE wegov_orgs ADD COLUMN IF NOT EXISTS nyc_record_id TEXT;
@@ -319,18 +301,10 @@ def scalar(v) -> str:
     return str(v)
 
 
-def norm(s: str) -> str:
-    """Loose comparison key for detecting name/parent disagreement.
-
-    ⚠ Apostrophes are DROPPED, not spaced. Replacing them with a space turns
-    `Mayor's` into `MAYOR S`, so `Mayor's Office of X` reads as different from
-    `Mayors Office of X` -- which would both invent false name disagreements and
-    stop `reports_to` from resolving. This is the #147 lesson (`ADAM'S` ->
-    `ADAMS`) applied here.
-    """
-    s = (s or "").upper().replace("&", " AND ").replace("’", "'").replace("'", "")
-    s = re.sub(r"[^A-Z0-9 ]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+# Loose name comparison key (apostrophes DROPPED, not spaced -- the #147
+# lesson). Owned by modules/jointparents.py so the api's parent resolution and
+# this job's agree byte for byte.
+norm = jointparents.norm
 
 
 # `synthetic_airtable_id()` lived here until Phase 6. It minted `recOTI000314`

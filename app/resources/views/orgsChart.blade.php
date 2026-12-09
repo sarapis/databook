@@ -1,8 +1,7 @@
 @extends('layout')
 
 @section('head')
-	<meta name="description" content="Data-powered profiles of every NYC government agency." />
-	<meta rel="canonical" href="{!! route('orgs') !!}" />
+	<meta name="description" content="How New York City government is organized: who reports to whom, from the Mayor to each agency, board and office." />
 	<style>
 		.db-node.is-current { background: var(--db-navy-100); border-color: var(--db-accent); }
 		.db-orgchart { max-width: 920px; }
@@ -15,11 +14,10 @@
 
 @section('content')
 <div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
 
-		<div class="db-eyebrow">Organizations</div>
-		<h1>Citywide Organizational Chart</h1>
-		<p class="db-page-lead">The relationship between city officials and agencies, top to bottom. Click an entity to open its profile; use the arrows to expand or collapse branches.</p>
+		<x-db.page-head title="City Org Chart"
+			description="Who reports to whom, from the Mayor and the other elected offices down. Click an entity to open its profile; use the arrows to expand or collapse branches." />
 
 		@php
 			$cv = $chartView ?? 'databook';
@@ -95,7 +93,7 @@
 		<p class="db-page-lead" style="margin-top: var(--db-space-4); font-size: var(--db-text-sm);">
 			<i class="bi bi-info-circle"></i> Generated from the city’s official (but outdated) organizational chart
 			<a href="https://www1.nyc.gov/office-of-the-mayor/org-chart.page" rel="nofollow">published here</a>, with edits for legibility and currency.
-			Spot an inaccuracy? <a href="https://wegovnyc.notion.site/Contact-Us-54b075fa86ec47ebae48dae1595afc2c" rel="nofollow">Let us know</a>.
+			Spot an inaccuracy? <a href="{{ \App\Custom\SiteLinks::CONTACT_URL }}" rel="nofollow">Let us know</a>.
 		</p>
 
 	</div>
@@ -124,13 +122,18 @@
 	});
 @if (!empty($defId))
 	// Focus the requested org: expand its ancestors, highlight, scroll into view.
-	var target = chart.querySelector('a[href*="/organization/{{ $defId }}"]');
-	if (target) {
+	// A jointly overseen org is drawn under EACH of its parents, so every
+	// occurrence is opened and marked; the first is scrolled to. The href is
+	// matched exactly: a prefix match would also catch a longer id.
+	var targets = chart.querySelectorAll('a[href="/organization/{{ (int) $defId }}"]');
+	targets.forEach(function (target) {
 		var node = target.closest('.db-node');
 		if (node) node.classList.add('is-current');
 		var li = target.closest('li');
 		while (li) { li.classList.remove('is-collapsed'); li = li.parentElement ? li.parentElement.closest('li') : null; }
-		setTimeout(function () { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 250);
+	});
+	if (targets.length) {
+		setTimeout(function () { targets[0].scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 250);
 	}
 @endif
 })();

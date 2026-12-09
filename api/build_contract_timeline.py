@@ -53,9 +53,10 @@ import os
 import asyncpg
 
 try:
-    from modules import dbcreds
+    from modules import dbcreds, spendgrain
 except ImportError:  # pragma: no cover - path differs between run styles
     import dbcreds
+    import spendgrain
 
 # Refuse to publish a rebuild that loses more than this share of any table.
 MAX_DROP = 0.50
@@ -125,21 +126,31 @@ def build_duckdb(keys: list):
         f"FROM {lake} WHERE contract_id IS NOT NULL AND contract_id <> '' "
         f"AND {NKEY} IN (SELECT k FROM keys)")
 
+    # ⚠⚠ Paid, the payment count and the timeline are CITY payments only
+    # (modules/spendgrain): a sub-vendor row is money the prime already received,
+    # reported on. Summed in, 607 registered contracts read paid > committed. The
+    # payee rollup below keeps the sub rows, each labelled as a sub-vendor.
+    # `raw_variants` still reads every row: it is about ids, not money.
+    city = spendgrain.CITY_PAYMENT
     spend = con.execute(
-        "SELECT nkey, COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)),0), COUNT(*), "
-        "MIN(issue_date), MAX(issue_date), "
+        f"SELECT nkey, COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)) FILTER (WHERE {city}),0), "
+        f"COUNT(*) FILTER (WHERE {city}), "
+        f"MIN(issue_date) FILTER (WHERE {city}), MAX(issue_date) FILTER (WHERE {city}), "
         "ARRAY_AGG(DISTINCT contract_id) FILTER (WHERE contract_id <> nkey) "
         "FROM rel GROUP BY nkey").fetchall()
     timeline = con.execute(
         "SELECT nkey, strftime(TRY_CAST(issue_date AS DATE), '%Y-%m') AS m, "
         "COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)),0) "
-        "FROM rel WHERE issue_date IS NOT NULL GROUP BY 1,2").fetchall()
+        f"FROM rel WHERE issue_date IS NOT NULL AND {city} GROUP BY 1,2").fetchall()
     payees = con.execute(
         "SELECT nkey, rn, payee_name, sub_vendor, associated_prime_vendor, spent, n FROM ("
         "  SELECT nkey, payee_name, sub_vendor, associated_prime_vendor, "
         "         COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)),0) AS spent, COUNT(*) AS n, "
         "         row_number() OVER (PARTITION BY nkey ORDER BY "
-        "           COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)),0) DESC) AS rn "
+        "           COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)),0) DESC, "
+        # The live query's tie-break (oce._query_contract_detail): without it, payees
+        # tied on spend got arbitrary ranks, and the 25th place an arbitrary payee.
+        "           payee_name, sub_vendor, associated_prime_vendor) AS rn "
         "  FROM rel GROUP BY 1,2,3,4) "
         f"WHERE rn <= {TOP_PAYEES}").fetchall()
     con.close()

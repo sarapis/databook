@@ -24,7 +24,7 @@ class Auctions extends Controller
 					'breadcrumbs' => Breadcrumbs::auctions(),
 					'details' => $details,
 				   ####### seo ########
-					'pagetitle' => "NYC Government Auctions - List of NYC Government Auctions by NYC Databook",
+					'pagetitle' => "NYC government auctions",
 				])
 			: abort(404);
     }

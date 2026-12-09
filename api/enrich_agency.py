@@ -62,8 +62,12 @@ WITH scored AS (
         w.name AS agency_name,
         regexp_replace(TRIM(CONCAT_WS(' ', gb."First Name", gb."Middle Initial", gb."Last Name", gb."Name Suffix")), '\s+', ' ', 'g') AS person,
         gb."Office Title" AS title,
+        -- An interim or acting head IS the head while the post is open (the Board of
+        -- Correction's Green Book lists only an "Interim Executive Director"): ranked
+        -- as the title it holds, 5 below a permanent holder of it (`rank` below). An
+        -- "Acting Assistant Commissioner" stays out with the assistants.
         CASE
-          WHEN gb."Office Title" ~* '(deputy|assistant|associate|\yvice[ -]president\y|bureau|division|acting|interim|to the )' THEN 0
+          WHEN gb."Office Title" ~* '(deputy|assistant|associate|\yvice[ -]president\y|bureau|division|to the )' THEN 0
           WHEN gb."Office Title" ~* '(designee|of deeds)' THEN 0
           WHEN gb."Office Title" ~* 'chancellor' THEN 100
           WHEN gb."Office Title" ~* '\ycommissioner\y' THEN 90
@@ -76,7 +80,7 @@ WITH scored AS (
                          WHEN gb."Office Title" ~* '\yadministrator\y' THEN 70
                          ELSE 60 END
           ELSE 0
-        END AS rank
+        END - CASE WHEN gb."Office Title" ~* '\y(acting|interim)\y' THEN 5 ELSE 0 END AS rank
     FROM wegov_orgs w
     JOIN nycgreenbook gb ON gb."wegov-org-id" = w.id::text
     WHERE w.type IN (__GOV_TYPES__)
@@ -106,6 +110,23 @@ ON CONFLICT (org_id) DO UPDATE SET
     source      = EXCLUDED.source,
     derived_at  = now()
 WHERE agency_head_enrichment.curated = false
+"""
+
+# A derived head the Green Book no longer supports is REMOVED, never kept: the upsert
+# above only writes orgs that still have a qualifying title, so a head who left stayed
+# on the page for months (the Board of Correction named Jasmine Georges Yilla, gone
+# from the Green Book, while it listed Melissa Cintron Hernandez; found 2026-12-02).
+# Curated rows stay. Guarded on the Green Book holding rows, so an empty or failed
+# load never wipes every head.
+_HEAD_PRUNE = r"""
+DELETE FROM agency_head_enrichment ahe
+WHERE ahe.curated = false
+  AND EXISTS (SELECT 1 FROM nycgreenbook LIMIT 1)
+  AND NOT EXISTS (
+      SELECT 1 FROM nycgreenbook gb
+      WHERE gb."wegov-org-id" = ahe.org_id::text
+        AND regexp_replace(TRIM(CONCAT_WS(' ', gb."First Name", gb."Middle Initial", gb."Last Name", gb."Name Suffix")), '\s+', ' ', 'g') = ahe.head_name
+        AND gb."Office Title" = ahe.head_title)
 """
 
 # --- Agency contact (modal address) ----------------------------------------
@@ -172,7 +193,7 @@ async def derive_agency_enrichment_hook(conn: asyncpg.Connection):
     (safe on a fresh box), then re-derives both — curated rows are preserved.
     """
     for label, ddl, derive in (
-        ("agency_head_enrichment", _HEAD_DDL, _HEAD_DERIVE),
+        ("agency_head_enrichment", _HEAD_DDL, _HEAD_DERIVE + ";\n" + _HEAD_PRUNE),
         ("agency_contact_enrichment", _CONTACT_DDL, _CONTACT_DERIVE),
     ):
         try:

@@ -1,0 +1,74 @@
+{
+ "why": "Help: one place for Databook's own documentation, read first by its chats (docs/HELP-PLAN.md; owner 2026-11-24).",
+ "new_documents": [
+  {
+   "slug": "help",
+   "title": "Help",
+   "status": "published",
+   "nav": 1,
+   "body_file": "ops-help/help.md"
+  },
+  {
+   "slug": "help-who-runs-databook",
+   "title": "Who runs Databook",
+   "status": "published",
+   "nav": 2,
+   "body_file": "ops-help/help-who-runs-databook.md"
+  },
+  {
+   "slug": "help-contact",
+   "title": "Contact us",
+   "status": "published",
+   "nav": 3,
+   "body_file": "ops-help/help-contact.md"
+  },
+  {
+   "slug": "help-report-a-problem",
+   "title": "Report a problem",
+   "status": "published",
+   "nav": 4,
+   "body_file": "ops-help/help-report-a-problem.md"
+  },
+  {
+   "slug": "help-request-a-feature",
+   "title": "Ask for a feature, a tool or data",
+   "status": "published",
+   "nav": 5,
+   "body_file": "ops-help/help-request-a-feature.md"
+  },
+  {
+   "slug": "help-accounts-and-access",
+   "title": "Accounts, sign-in and access",
+   "status": "published",
+   "nav": 6,
+   "body_file": "ops-help/help-accounts-and-access.md"
+  },
+  {
+   "slug": "help-using-ai",
+   "title": "Using Databook with AI",
+   "status": "published",
+   "nav": 7,
+   "body_file": "ops-help/help-using-ai.md"
+  },
+  {
+   "slug": "help-where-the-data-comes-from",
+   "title": "Where the data comes from",
+   "status": "published",
+   "nav": 8,
+   "body_file": "ops-help/help-where-the-data-comes-from.md"
+  }
+ ],
+ "new_questions": [
+  {
+   "slug": "what-to-add",
+   "status": "open",
+   "audience": "public",
+   "group": "help",
+   "asked": "r1",
+   "body_md": "What should Databook add? A tool, a dataset, a page, or a question it cannot answer today.",
+   "why_md": "Databook adds what its readers ask for. Say what you want to do, who it is for, and what it would let you find out.",
+   "doc_slug": "help-request-a-feature",
+   "section": "here"
+  }
+ ]
+}

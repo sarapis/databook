@@ -1663,14 +1663,6 @@ span.neutral {
   transform: translate(-50%, -50%);
 }
 
-.mapboxgl-popup {
-  min-width: 350px;
-}
-
-.mapboxgl-popup-content {
-  font-size: 13px;
-}
-
 #cd-agency,
 #cc-agency {
   font-size: 15px;

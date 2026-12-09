@@ -6,7 +6,7 @@ page you were working on is how a local fix becomes a site-wide regression.
 """
 from playwright.sync_api import sync_playwright
 import sys
-URLS = ["/projects","/organizations/agencies","/organizations","/titles","/styleguide",
+URLS = ["/projects","/organizations/agencies","/organizations","/titles","/sites/ops/styleguide",
         "/procurement","/districts/cc","/d/cc-38-x/projects"]
 ok=True
 with sync_playwright() as p:

@@ -12,7 +12,8 @@ Run inside the api container (has GEMINI_API_KEY + DB access):
     docker compose exec -T api python classify_digital_contracts.py            # expiring-before-2030 set
     docker compose exec -T api python classify_digital_contracts.py --all      # every digital contract
     docker compose exec -T api python classify_digital_contracts.py --force    # reclassify
-    docker compose exec -T api python classify_digital_contracts.py --limit 40 # smoke test
+    docker compose exec -T api python classify_digital_contracts.py --limit 40 # smoke test (WRITES)
+    docker compose exec -T api python classify_digital_contracts.py --dry-run  # calls Gemini, writes nothing
     # FULL POPULATION -- drops the vendor-name gate. See --all-vendors below.
     docker compose exec -T api python classify_digital_contracts.py --all --all-vendors --model gemini-3.1-flash-lite
 
@@ -68,6 +69,11 @@ from postgrex import PostgresModelAsync  # noqa: E402
 MODEL = "gemini-3.5-flash"
 BATCH_SIZE = 20
 CONCURRENCY = 5
+# --dry-run: call Gemini on a few contracts and print what it returned; write NOTHING.
+# Every write goes through _save, whose first statement checks this
+# (test_gemini_dry_runs.py). `--limit` alone still writes.
+DRY_RUN = False
+DRY_RUN_LIMIT = 6
 
 # Token accounting. `_classify_batch` runs in worker threads (asyncio.to_thread);
 # list.append is atomic under the GIL, so this needs no lock.
@@ -305,6 +311,8 @@ WHERE digital_contract_enrichment.curated = false
 
 
 async def _save(result: dict):
+    if DRY_RUN:
+        return
     await PostgresModelAsync.execute(UPSERT, [
         result["id"], result.get("tech_relevant"), result.get("is_license"),
         (result.get("license_product") or "")[:300], (result.get("license_purpose") or "")[:500],
@@ -318,7 +326,7 @@ async def main():
     # `--model` default below — Python rejects a `global` that follows a use of
     # the name, and it is a COMPILE-time SyntaxError, so `ast.parse` will not
     # show it to you. Only `compile()` (or actually importing) does.
-    global MODEL
+    global MODEL, DRY_RUN
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true", help="classify all digital contracts, not just expiring<2030")
@@ -338,12 +346,27 @@ async def main():
                     help="classify EVERY contract, not only digital-tagged vendors "
                          "(the tag is a name heuristic; see the note in the source)")
     ap.add_argument("--force", action="store_true", help="reclassify already-classified contracts")
+    # ⚠ Group H (2026-10-20): 639 rows (519 of them technology) still carried the June
+    # gemini-3.5-flash verdict while every other row is on the measured flash-lite. This
+    # re-runs exactly the non-curated rows a given model wrote, whatever window or vendor
+    # gate they came in through, and nothing else:
+    #   ... classify_digital_contracts.py --rerun-model gemini-3.5-flash --model gemini-3.1-flash-lite
+    # ⚠ It moves build_vs_buy on those rows too (see the docstring): the Renewal Queue's
+    # build-your-own count shifts, so re-measure it after.
+    ap.add_argument("--rerun-model", default="",
+                    help="re-classify only the non-curated rows whose `model` is this value")
     ap.add_argument("--limit", type=int, default=0, help="cap number of contracts (smoke test)")
     ap.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     ap.add_argument("--model", default=MODEL,
                     help=f"model to classify with (default {MODEL}; priced: "
                          f"{', '.join(sorted(PRICES))})")
+    ap.add_argument("--dry-run", action="store_true",
+                    help=f"call the model on {DRY_RUN_LIMIT} contracts (or --limit), print the "
+                         "results, write nothing; already-classified contracts are included")
     args = ap.parse_args()
+    DRY_RUN = args.dry_run
+    if DRY_RUN and not args.limit:
+        args.limit = DRY_RUN_LIMIT
 
     # _classify_batch reads MODEL for the call and _save stores it in the `model`
     # column, so a mixed-model table stays attributable to what produced each row.
@@ -361,11 +384,20 @@ async def main():
     vendor_gate = "" if args.all_vendors else (
         "c.vendor_name IN (SELECT vendor_name FROM vendor_tags WHERE tag='digital_services')\n"
         "      AND ")
-    rows = await PostgresModelAsync.select_safe(CONTRACT_SELECT.format(
-        where=f"{vendor_gate}c.contract_id IS NOT NULL{window}"))
+    if args.rerun_model:
+        rows = await PostgresModelAsync.select_safe(CONTRACT_SELECT.format(
+            where="c.contract_id IN (SELECT contract_id FROM digital_contract_enrichment "
+                  "WHERE model = $1 AND curated = false)"), [args.rerun_model])
+    else:
+        rows = await PostgresModelAsync.select_safe(CONTRACT_SELECT.format(
+            where=f"{vendor_gate}c.contract_id IS NOT NULL{window}"))
     contracts = _dedup(rows)
+    if args.rerun_model:
+        print(f"--rerun-model {args.rerun_model}: {len(contracts)} non-curated rows to re-classify")
 
-    if not args.force:
+    # A dry run includes classified contracts: on a caught-up table it would
+    # otherwise call nothing and prove nothing. A --rerun-model run IS the classified set.
+    if not args.force and not DRY_RUN and not args.rerun_model:
         done = await PostgresModelAsync.select_safe("SELECT contract_id FROM digital_contract_enrichment")
         done_ids = {r["contract_id"] for r in (done or [])}
         contracts = [c for c in contracts if c["contract_id"] not in done_ids]
@@ -387,6 +419,7 @@ async def main():
     sem = asyncio.Semaphore(CONCURRENCY)
     done_count = [0]
     failed = [0]
+    returned = []
 
     async def run_batch(idx, batch):
         async with sem:
@@ -396,6 +429,7 @@ async def main():
                 failed[0] += 1
                 print(f"  batch {idx}: ERROR {exc!r}", flush=True)
                 return
+            returned.extend(results)
             for res in results:
                 try:
                     await _save(res)
@@ -419,8 +453,29 @@ async def main():
               f"classified. Check API credit and quota first.")
         _report_spend(len(contracts))
         return 1
+    if DRY_RUN:
+        for res in returned[:DRY_RUN_LIMIT]:
+            print(f"  [dry run] {res.get('id')}: tech={res.get('tech_relevant')} "
+                  f"licence={res.get('is_license')} product={res.get('license_product')!r} "
+                  f"category={res.get('function_category')!r}")
+        _report_spend(len(contracts))
+        if not returned:
+            print("FAIL (dry run): the model returned no classifications")
+            return 1
+        print(f"Dry run: {len(returned)} classifications returned, NOTHING written.")
+        return 1 if failed[0] else 0
     print("Done.")
     _report_spend(len(contracts))
+    # ⚠ THE OWNER'S RULINGS APPLY TO NEW VERDICTS TOO (Group H, 2026-10-20): every row this
+    # run marked technology is checked against modules/techrules; a ruling excludes it
+    # (curated, with the rule's name) or sends it to classification_review_candidate.
+    # Imported here, not at the top: apply_tech_rules is a script with its own bootstrap.
+    import apply_tech_rules
+    await apply_tech_rules.rule_pass([r["id"] for r in returned if r.get("tech_relevant")])
+    # ⚠ A new licence product has no family page until build_license_families
+    # runs; on 2026-10-04 a hand run left one in the Overview's top 8 for hours.
+    print("Next: scripts/license-analysis-refresh.sh (runs 03:10 Mon-Sat), then "
+          "restart the api, or the new products stay ungrouped until then.")
     return 1 if failed[0] else 0
 
 

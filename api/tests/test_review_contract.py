@@ -134,9 +134,37 @@ def test_health_reports_queues_whose_decisions_would_not_survive_a_rebuild():
         'the NYCHA seed left git again — 214 reviewed decisions would stop '
         'surviving a rebuild')
     assert h['program-names']['in_git'] is True
-    assert all(r['in_git'] for r in rq.health()), (
-        'a queue writes decisions outside git: ' +
-        repr([r['queue'] for r in rq.health() if not r['in_git']]))
+    # ⚠ The one sanctioned exception: a queue that DECLARES the database is its
+    # record (plan §5.5). Every other queue must still be in git, and exactly the
+    # declared queues may not be, so a new queue cannot slip out of git silently.
+    assert all(r['durable'] for r in rq.health()), (
+        'a queue keeps decisions nowhere durable: ' +
+        repr([r['queue'] for r in rq.health() if not r['durable']]))
+    outside_git = sorted(r['queue'] for r in rq.health() if not r['in_git'])
+    # The three moderation queues, by name: contract notes, volunteers' answers to
+    # data tasks (docs/VOLUNTEER-TRUST-TIERS-PLAN.md; an accepted answer becomes a
+    # decision on its DATA queue, which is still exported to git), and contract
+    # reviews (docs/RENEWAL-REVIEW-RESEARCH-PLAN.md PR 3: a review is a person's own
+    # record, kept in contract_review, in the nightly Postgres backup to R2).
+    # And org-names (owner, 2026-10-09): its answers ARE the org register (an
+    # alias in org_core_aliases, beside wegov_orgs, the system of record since
+    # Phase 2, in the same nightly backup) plus the normalizer's matches. A git
+    # seed would be a second copy of the register to drift from it.
+    # And Civil Service Reform's two research queues (owner, 2026-10-20): an answer
+    # there (why an exam never reached a list; whether a title's specification
+    # exists) is a person's finding, the record itself. It corrects no built table,
+    # so there is no rebuild for a seed to survive; review_decision is in the
+    # nightly backup. And exam-notices (owner, 2026-10-29): a confirmation is a tier
+    # on the notice row it read (exam_notice.tier), which a re-read of CHANGED bytes
+    # resets on purpose; a seed would carry a confirmation onto a notice nobody read.
+    # And page-reports (owner, 2026-10-30): a reader's private report and its verdict, which
+    # publish nothing and correct no table (modules/pagereports).
+    # And Ask Databook feedback (owner, 2026-11-23): people's private ratings and the themes drawn
+    # from them, which publish nothing and correct no table (modules/askfeedback).
+    assert outside_git == ['ask-feedback', 'ask-feedback-themes', 'contract-annotations', 'contract-reviews', 'data-answers', 'exam-no-list',
+                           'exam-notices', 'org-names', 'page-reports', 'site-comments', 'title-no-spec'], (
+        'only the moderation queues and the register-backed org-names may keep '
+        'their record in the database instead of a git seed; found ' + repr(outside_git))
     # ⚠⚠ AND THE LIVENESS CHECK HAD TO CHANGE SHAPE. It used to assert that SOME
     # queue was at risk, which proved health() could report a False — but only
     # because a real defect existed to be reported. #320 fixed the last one, so
@@ -175,9 +203,11 @@ def test_health_also_reports_which_queues_are_unsafe_by_construction():
     decision shape, and the contract has to be able to say so.
     """
     h = {r['queue']: r for r in rq.health()}
-    assert h['nycha-vendors']['safe_by_construction'] is False, (
-        'if this is now True, nycha_vendor_crosswalk gained a candidate column — '
-        'good, but update the docstrings citing it as the unsafe example')
+    # ✅ UPDATE (2026-10-08): it did gain one. The builder holds a fuzzy-review match
+    # in `candidate_supplier_id` since 2026-08-28; the queue read the link column
+    # until 2026-10-08 (so a YES exported as `-`), and is now a MatchQueue.
+    assert h['nycha-vendors']['safe_by_construction'] is True
+    assert h['license-replacements']['safe_by_construction'] is False, 'the unsafe example now' 
     assert h['program-names']['safe_by_construction'] is True
     assert any(not r['safe_by_construction'] for r in rq.health()), \
         'health() must be able to report an unsafe queue, or it is decorative'

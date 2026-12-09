@@ -157,9 +157,13 @@ def test_the_jobs_and_payroll_tools_do_not_use_the_passport_map():
         assert '_passport_agency_condition' not in body, (
             f"{name} filters a non-PASSPort agency column through the PASSPort alias map")
     # and the two that SHOULD use it, do
-    for name in ('search_contracts', 'get_contract_stats', 'search_solicitations'):
+    for name in ('search_contracts', 'search_solicitations'):
         body = _fn_src(os.path.join(API, 'mcp_server.py'), name)
         assert '_passport_agency_condition' in body, f"{name} lost its alias expansion"
+    # get_contract_stats sums money, so it resolves ONE agency through the resolver (which
+    # applies the same alias map) on both paths, never a substring sum (review 2026-11-14 M12).
+    body = _fn_src(os.path.join(API, 'mcp_server.py'), 'get_contract_stats')
+    assert '_resolve_procurement_agency' in body and '_passport_agency_condition' not in body
 
 
 def test_the_normalizer_mapped_tools_resolve_through_wegov_org_id():
@@ -202,7 +206,10 @@ def test_the_org_expansion_is_capped_so_a_generic_word_cannot_broaden_a_search()
     a = _load()
 
     async def fake(sql, params, n):
-        return [{'id': str(i)} for i in range(n)]
+        # The register's "education" matches include the Department of Education
+        # itself, as on prod — and the seed's DOE row (#search names) names the same
+        # id, so the union stays at the register's count.
+        return [{'id': '170010040'}] + [{'id': str(i)} for i in range(n - 1)]
 
     ids = _run(a.org_ids_for_term(lambda s, p: fake(s, p, a._ORG_TERM_MAX), 'education'))
     assert len(ids) == a._ORG_TERM_MAX, "a term at the cap should still expand"

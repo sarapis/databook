@@ -2,7 +2,6 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! $canonicalUrl !!}" />
 @endsection
 
 @section('menubar')
@@ -45,15 +44,7 @@
 
 	$name = $hdr['description'] ?: $canonId;
 
-	$fmtM = function ($v) {
-		// ⚠ `null` is "the City publishes no such figure" and `0` is a published
-		// zero. Rendering both as "$0" would turn an absence into a claim.
-		if ($v === null || $v === '' || !is_numeric($v)) return 'Not published';
-		$v = (float) $v;
-		if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-		if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-		return '$' . number_format($v);
-	};
+	$fmtM = fn ($v) => \App\Custom\Money::short($v, 'Not published');
 	$txt = function ($v) { return ($v === null || $v === '') ? '—' : $v; };
 
 	// ⚠⚠ THE ORG SHELL IS GONE, AND WHAT REPLACES IT IS TWO VALUES, NOT A
@@ -67,7 +58,7 @@
 	// ⚠ For the 4,568 projects carrying no `wegov_org_id` the controller passes
 	// `$org = null`, and this degrades to the agency's name with no link —
 	// never to a broken link or an empty line.
-	$orgDisp = $org ? (($org['display_name'] ?? null) ?: ($org['name'] ?? '')) : null;
+	$orgDisp = $org ? \App\Custom\OrgName::shown($org) : null;
 	$orgUrl  = ($org && !empty($org['id']))
 		? route('orgProfile', ['id' => $org['id'], 'orgslug' => \Illuminate\Support\Str::slug($orgDisp)])
 		: null;
@@ -79,6 +70,21 @@
 		&& !preg_match('~Classification|Official~si', $org['parent_type'] ?? ''))
 		? route('orgProfile', ['id' => $org['parent_id'], 'orgslug' => $org['parent_id']])
 		: null;
+	// Jointly overseen (owner decision 2026-10-13): an org NYC's registry lists
+	// under SEVERAL parents names them all, as the org header does
+	// (api/modules/jointparents.py). Link and separator decided here.
+	$jointRaw = $org ? array_values(array_filter((array) ($org['joint_parents'] ?? []),
+		fn ($p) => is_array($p) && !empty($p['id']) && trim($p['name'] ?? '') !== '')) : [];
+	$jointParents = [];
+	foreach ($jointRaw as $i => $p) {
+		$jointParents[] = [
+			'name' => trim($p['name']),
+			'href' => preg_match('~Classification|Official~si', $p['type'] ?? '') ? null
+				: route('orgProfile', ['id' => $p['id'], 'orgslug' => \Illuminate\Support\Str::slug($p['name'])]),
+			'sep' => $i === count($jointRaw) - 1 ? '' : ($i === count($jointRaw) - 2 ? ' and ' : ', '),
+		];
+	}
+	$hasJoint = count($jointParents) > 1;
 
 	// ⚠ PRECOMPUTED — a Blade directive glued to a word character is not
 	// compiled and 500s the page.
@@ -275,6 +281,43 @@
 	$scopeCite = 'As published in the 2023 project detail series, which NYC retired on 26 October 2023.';
 	$phaseText    = $kf['current_phase'] ?? 'No schedule published';
 	$forecastText = $kf['forecast_completion_label'] ?? 'Not published';
+	// ⚠⚠ THE PERIOD TRAVELS WITH THE FORECAST. Without it 850BBJ-Q read
+	// "Forecast completion 18 Feb 2024" in October 2026 as if current; the
+	// endpoint (`_schedule_period`) says which Dashboard period it is from,
+	// whether that is the newest, and whether the date had already passed.
+	// Precomputed: a Blade directive glued to a word character is not compiled.
+	$schedPeriod = $sched['schedule_period'] ?? ($kf['schedule_period'] ?? []);
+	$periodLine = null;
+	if (!empty($schedPeriod['available'])) {
+		$periodLine = (($kf['forecast_completion_label'] ?? null) ? 'as published ' : 'Dashboard, ')
+			. $schedPeriod['period_label'];
+		if (($schedPeriod['republished_in_latest'] ?? null) === false) {
+			$periodLine .= ', not republished since';
+		}
+		if (!empty($schedPeriod['forecast_before_period'])) {
+			$periodLine .= '; already past when published';
+		} elseif (!empty($schedPeriod['forecast_passed'])) {
+			$periodLine .= '; date has passed';
+		}
+	}
+	// ⚠⚠ SEVERAL AGENCY PROJECTS UNDER ONE ID (defect 29, #789). The Dashboard can
+	// list several agency projects under one capital project id in one period, each
+	// with its own phase and forecast; the single phase above is ONE of them, picked
+	// by the spine build with no tie-break (850BBJ-Q read "Construction, 18 Feb 2024":
+	// the old jail's dismantling, not the new jail). Then the header names the count,
+	// the Schedule lists every one, and the forecast history says whose it is.
+	// Precomputed: a Blade directive glued to a word character is not compiled.
+	$agencyProjects = $sched['agency_projects'] ?? [];
+	$severalAgencyProjects = !empty($agencyProjects['several']) && !empty($agencyProjects['rows']);
+	$spinePid = $agencyProjects['spine_pid'] ?? null;
+	$onlyPid = $spinePid !== null && $spinePid !== '' ? ' (agency project ' . $spinePid . ' only)' : ' (one agency project only)';
+	$slipSubject = $severalAgencyProjects ? $onlyPid : '';
+	if ($severalAgencyProjects) {
+		$phaseText = count($agencyProjects['rows']) . ' agency projects, each with its own phase';
+		$forecastText = 'differs by agency project (see Schedule)';
+		$periodLine = !empty($schedPeriod['available']) ? 'Dashboard, ' . $schedPeriod['period_label'] : null;
+		$slipLine = null;
+	}
 
 	// ⚠⚠ ALL SIX MEASURES, AND THERE IS NOWHERE ELSE THEY LIVE. The strip used to
 	// show four with a Money section further down carrying all six; the owner
@@ -321,7 +364,16 @@
 				@else
 					A {{ $hdr['agency_name'] ?: $hdr['agency_acro'] }} project
 				@endif
-				@if($parentUrl)
+				@if($hasJoint)
+					· jointly overseen by
+					@foreach($jointParents as $jp)
+						@if($jp['href'])
+							<a href="{{ $jp['href'] }}">{{ $jp['name'] }}</a>{{ $jp['sep'] }}
+						@else
+							{{ $jp['name'] }}{{ $jp['sep'] }}
+						@endif
+					@endforeach
+				@elseif($parentUrl)
 					· reports to <a href="{{ $parentUrl }}">{{ $parentName }}</a>
 				@elseif($parentName !== '')
 					· reports to {{ $parentName }}
@@ -347,11 +399,31 @@
 				<span class="db-meta-item"><i class="bi bi-signpost-split"></i>Phase <strong>{{ $phaseText }}</strong></span>
 				<span class="db-meta-item">
 					<i class="bi bi-calendar-event"></i>Forecast completion <strong>{{ $forecastText }}</strong>
+					@if($periodLine)
+						<span>({{ $periodLine }})</span>
+					@endif
 					@if($slipLine)
 						<span>&middot; {{ $slipLine }}</span>
 					@endif
 				</span>
 			</div>
+
+			{{-- Follow this project (docs/FOLLOWING-EXPANSION-PLAN.md §4): by the spine's own key. A project only in
+			     the series retired in 2023 will never change, so it says why and offers no Follow (§12 decision 9). --}}
+			@php
+				$capPresence = $cap['presence'] ?? [];
+				$capFollowable = !empty($capPresence['in_current_plan']) || !empty($capPresence['in_dashboard']);
+			@endphp
+			@if($capFollowable)
+				@php
+					$capFeed = preg_match('~^[0-9A-Za-z][0-9A-Za-z &.-]{0,19}$~', (string) ($cap['id']['fms_id'] ?? ''))
+						? route('feed.capital', ['agency' => $cap['id']['agency_key'] ?? '', 'fms' => $cap['id']['fms_id']]) : null;
+				@endphp
+				<x-db.follow kind="capital_project" :target="($cap['id']['agency_key'] ?? '') . '|' . ($cap['id']['fms_id'] ?? '')"
+					:feed="$capFeed" class="d-flex flex-wrap gap-2 mb-3" />
+			@elseif(!empty($capPresence['in_2023_series']))
+				<p class="small text-muted mb-3"><i class="bi bi-bell-slash" aria-hidden="true"></i> This project appears only in the City's capital series retired in October 2023, so its figures will not change again and it cannot be followed.</p>
+			@endif
 
 			{{-- ===================== KEY FACTS ===================== --}}
 			{{-- ⚠ FULL WIDTH, NOT `col-md-7`. In a 7/12 column the six tiles wrapped to
@@ -512,7 +584,7 @@
 						<tr><th scope="row">Budget line</th><td>
 							{{-- ⚠ MULTI-VALUED BECAUSE IT IS — 1 to 34 lines per project. --}}
 							@if(count($hdr['budget_lines'] ?? []))
-								@foreach($hdr['budget_lines'] as $bl)<a class="db-tap" href="{!! route('budgetLine', ['blcode' => $bl]) !!}">{{ $bl }}</a>@if(!$loop->last), @endif @endforeach
+								@foreach($hdr['budget_lines'] as $bl)<a class="db-tap" href="{{ route('budgetLine', ['blcode' => $bl]) }}">{{ $bl }}</a>@if(!$loop->last), @endif @endforeach
 							@else — @endif
 						</td></tr>
 						{{-- ⚠⚠ SCOPE IS A FIELD, NOT A SECTION (owner, 2026-09-10). It was
@@ -560,7 +632,7 @@
 
 				@if($hasMap)
 				</div>
-				<div class="col-md-5">
+				<div class="col-md-5" data-embed-hide>
 					{{-- ⚠⚠ THE MAP SITS HERE, TOP-RIGHT, matching the layout the previous
 					     project page used (`orgproject.blade.php`: col-md-8 content +
 					     col-md-4 map, line 269). `col-md-5` rather than 4 because these
@@ -569,14 +641,28 @@
 					     ⚠⚠ THE `col-*` CLASS IS LOAD-BEARING, not a layout preference.
 					     `style.css:1509` sets `#map_container { float: right }`, and a
 					     floated block with no declared width shrinks to fit its in-flow
-					     children; mapbox positions everything inside absolutely, so
+					     children; MapLibre positions everything inside absolutely, so
 					     without a width the container computes to 0px and the map is
 					     invisible while every other check passes. That shipped once. --}}
 				@endif
+					@if($floodRating ?? null)
+						{{-- OMB's Climate Budgeting rates this project for flood resilience (Organizations::floodRating); the map
+						     link only for someone the maps open for (MapPage::canOpen), as every "Open in Maps" --}}
+						<p class="small mb-2" data-flood-rating>
+							<i class="bi bi-water" aria-hidden="true"></i>
+							OMB’s Climate Budgeting rates this project for flood resilience: {{ implode(', ', $floodRating['ratings']) }}
+							({{ $floodRating['financial_plan'] ?? 'newest edition' }}).
+							@if (\App\Http\Controllers\MapPage::canOpen($me ?? null))
+								<a href="{{ \App\Http\Controllers\MapPage::themeHref('map.flood', 'project:' . $canonId, $name) }}">See it on the Flood &amp; Resilience map →</a>
+							@endif
+						</p>
+					@endif
 					@if($hasMap)
 						<div class="row">
 							<div id="map_container" class="col-12 mb-2 position-relative" style="min-height:300px;">
 								<div id="map" class="map flex-fill d-flex" style="width:100%;height:100%;"></div>
+								{{-- Open in Maps: Capital Planning, this project selected (owner, 2026-11-20); #map_container is position-relative --}}
+								<x-db.map-open :href="\App\Http\Controllers\MapPage::themeHref('map.capital', 'project:' . $canonId, $name)" />
 
 								{{-- Boundary overlays, top-right — the same control /districts,
 								     /projects and /schools carry.
@@ -723,18 +809,17 @@
 			     so About, Money and the map are reachable without it and the TOC's own
 			     first entries scroll UP to them. --}}
 			<div class="row">
-				<div class="col-md-3 d-none d-md-block">
+				<div class="col-md-3">
 					{{-- ⚠ ONE TOC PER PAGE, AND THIS IS NOW ITS ONLY SLOT. It used to be
 					     included here OR beside the About row depending on `$hasMap`,
 					     with whichever column lost out left behind as a grid spacer. One
 					     unconditional include cannot render twice, and cannot leave an
 					     empty column behind either. --}}
-					@include('partials.capital_toc')
+					<x-db.toc :items="$toc" />
 				</div>
-				{{-- ⚠ `px-0 px-md-3`: the TOC is `d-none` below `md`, but the column
-				     GUTTER is not — so adding the sidebar cost 312px of page height at
-				     390px for a component that does not render there, by narrowing
-				     every table and paragraph by 24px. Measured, not guessed: 9,184px
+				{{-- ⚠ `px-0 px-md-3`: below `md` the TOC is one closed line (components/db/toc),
+				     but a column GUTTER narrows every table and paragraph by 24px —
+				     that cost 312px of page height at 390. Measured, not guessed: 9,184px
 				     before the TOC, 9,496px after, 9,190px with the gutter dropped. --}}
 				<div class="col-md-9 px-0 px-md-3">
 
@@ -750,20 +835,70 @@
 						     formatter now and it lives at the endpoint (`_mdy_label`); a
 						     second formatter in the view is how the two formats arrived. --}}
 						<table class="db-table table table-sm"><tbody>
-							<tr><th scope="row" style="width:45%;">Current phase</th><td>{{ $txt($sched['current_phase']) }}</td></tr>
-							<tr><th scope="row">Phase started</th><td>{{ $txt($sched['phase_start_label']) }}</td></tr>
-							<tr><th scope="row">Forecast phase end</th><td>{{ $txt($sched['forecast_phase_end_label']) }}</td></tr>
-							<tr><th scope="row">Forecast completion</th><td>{{ $txt($sched['forecast_completion_label']) }}</td></tr>
+							@if(!empty($schedPeriod['available']))
+								<tr><th scope="row" style="width:45%;">Published in</th><td>Capital Projects Dashboard, {{ $schedPeriod['period_label'] }}</td></tr>
+							@endif
+							@if(!$severalAgencyProjects)
+								<tr><th scope="row" style="width:45%;">Current phase</th><td>{{ $txt($sched['current_phase']) }}</td></tr>
+								<tr><th scope="row">Phase started</th><td>{{ $txt($sched['phase_start_label']) }}</td></tr>
+								<tr><th scope="row">Forecast phase end</th><td>{{ $txt($sched['forecast_phase_end_label']) }}</td></tr>
+								<tr><th scope="row">Forecast completion</th><td>{{ $txt($sched['forecast_completion_label']) }}</td></tr>
+							@endif
 							@if($varianceLine)
-								<tr><th scope="row">Change against first forecast</th><td>{{ $varianceLine }}</td></tr>
+								<tr><th scope="row">Change against first forecast</th><td>{{ $varianceLine }}@if($severalAgencyProjects){{ $onlyPid }}@endif</td></tr>
 							@endif
 							<tr><th scope="row">Reason given</th><td>
 								{{-- ⚠ 296 of 372 delayed rows carry a reason. A blank one means
 								     NYC published none, and must never read as "no delay". --}}
-								{{ $sched['delay_reason'] ?: 'The City published no reason.' }}
+								{{ $sched['delay_reason'] ?: 'The City published no reason.' }}@if($severalAgencyProjects){{ $onlyPid }}@endif
+								@if(!empty($schedPeriod['reason_period_label']))
+									<span class="db-note-small">(schedule history, {{ $schedPeriod['reason_period_label'] }})</span>
+								@endif
 							</td></tr>
 						</tbody></table>
+						@if(!empty($schedPeriod['note']) && !$severalAgencyProjects)
+							<p class="db-note-small">{{ $schedPeriod['note'] }}</p>
+						@endif
 					</div>
+					@if($severalAgencyProjects)
+						{{-- Every agency project the Dashboard lists under this id in this
+						     period (api: schedule.agency_projects, #789). None is "the"
+						     project's phase; the forecast history below follows one. --}}
+						<div class="col-12 order-first mb-2" id="agency-projects">
+							<p class="mb-1">The Capital Projects Dashboard lists <strong>{{ count($agencyProjects['rows']) }} agency projects</strong>
+								under this capital project id in {{ $agencyProjects['period_label'] ?? 'its latest period' }}, each with its own phase and forecast completion.
+								All are listed; no one of them is the project's phase.</p>
+							<div class="table-responsive">
+								<table class="db-table table table-sm">
+									<thead><tr>
+										<th scope="col">Agency project</th>
+										<th scope="col">Phase</th>
+										<th scope="col">Phase started</th>
+										<th scope="col">Forecast phase end</th>
+										<th scope="col">Forecast completion</th>
+									</tr></thead>
+									<tbody>
+										@foreach($agencyProjects['rows'] as $ap)
+											@php
+												$apFlag = !empty($ap['forecast_before_period']) ? 'already past when published'
+													: (!empty($ap['forecast_passed']) ? 'date has passed' : null);
+												$apPhase = $ap['phase'] ?? null;
+												$apPhaseNote = ($apPhase && empty($ap['phase_is_standard'])) ? 'a status the Dashboard publishes, not a schedule phase' : null;
+											@endphp
+											<tr>
+												<td><span class="db-mono">{{ $ap['pid'] ?? '—' }}</span> {{ $ap['name'] ?? '' }}
+													@if((string) ($ap['pid'] ?? '') === (string) $spinePid)<div class="db-note-small">the forecast history below follows this one</div>@endif</td>
+												<td>{{ $txt($apPhase) }}@if($apPhaseNote)<div class="db-note-small">{{ $apPhaseNote }}</div>@endif</td>
+												<td>{{ $txt($ap['phase_start_label'] ?? null) }}</td>
+												<td>{{ $txt($ap['forecast_phase_end_label'] ?? null) }}</td>
+												<td>{{ $txt($ap['forecast_completion_label'] ?? null) }}@if($apFlag)<div class="db-note-small">{{ $apFlag }}</div>@endif</td>
+											</tr>
+										@endforeach
+									</tbody>
+								</table>
+							</div>
+						</div>
+					@endif
 					<div class="col-md-6">
 						<h3 class="db-text-base">Dates the City reports as actual</h3>
 						@if(count($anyPhaseDate))
@@ -794,7 +929,7 @@
 			@if($sections['How the completion forecast has moved'])
 				<h2 id="slippage" class="db-anchor mt-4">How the completion forecast has moved</h2>
 				<p class="mb-1">
-					The City's forecast completion date for this project has moved
+					The City's forecast completion date for this project{{ $slipSubject }} has moved
 					<strong>{{ abs($slip['total_months']) }} months {{ $slip['direction'] }}</strong>
 					across {{ $slip['publications'] }} reporting periods —
 					{{-- ⚠ NO `?? $slip[...]['forecast_completion']` FALLBACK. It looked
@@ -1125,7 +1260,7 @@
 	<script>
 		// ⚠ Points come from the payload verbatim. The page renders; it does not
 		// recompute a figure the endpoint already published.
-		var SLIP = {!! json_encode($slip['points']) !!};
+		var SLIP = {{ Js::from($slip['points']) }};
 		$(document).ready(function () {
 			if (typeof Chart === 'undefined') return;
 			DBChart.apply(Chart);
@@ -1182,10 +1317,14 @@
 		// footprints are a 20 MB payload (1,784 polygons, largest 618 kB), which is
 		// why the index map serves centroids. Here the real geometry is affordable
 		// and is what a reader wants.
-		var PRJ_GEOJSON_URL = '{!! $geojsonUrl !!}';
+		var PRJ_GEOJSON_URL = {{ Js::from($geojsonUrl) }};
 		var PRJ_MAP_READY = false, PRJ_PENDING = null;
+		// The pin takes its phase's colour from script.js's CAP_PHASES, the one
+		// owner, so it means here what it means on /projects and /districts. With
+		// several agency projects under the id there is no one phase: neutral.
+		var PRJ_PIN_PHASE = @json($severalAgencyProjects ? null : ($kf['current_phase'] ?? null));
 
-		// ⚠ The fetch and mapbox's style load are a RACE, and the source only
+		// ⚠ The fetch and MapLibre's style load are a RACE, and the source only
 		// exists inside `load`. On /projects a small payload beat the style and
 		// `getSource('route')` was undefined, so `setData` threw inside the AJAX
 		// handler and the map stayed empty for ever. Same shape, same fix.
@@ -1199,7 +1338,7 @@
 
 		// ⚠ The four types the shared `filtFields` can filter on; anything else
 		// still renders as a toggleable overlay, just not highlighted.
-		var PRJ_HIGHLIGHT = {!! json_encode($mapHighlight) !!};
+		var PRJ_HIGHLIGHT = {{ Js::from($mapHighlight) }};
 
 		function prjAddBoundaries() {
 			// The same 14 overlays /districts, /projects and /schools offer, from
@@ -1217,6 +1356,7 @@
 				try {
 					if (typeof setFilter === 'function') setFilter(t, filtFields[t]);
 					map.setFilter(t + 'FH', ['in', filtFields[t]].concat(PRJ_HIGHLIGHT[t]));
+					if (typeof boundaryLoad === 'function') boundaryLoad(t);
 					map.setLayoutProperty(t + 'L', 'visibility', 'visible');
 					map.setLayoutProperty(t + 'S', 'visibility', 'visible');
 					$('#' + t + '-switch').prop('checked', true);
@@ -1258,7 +1398,7 @@
 					var features = (fc && fc.features) ? fc.features : [];
 					features.forEach(function (ft) {
 						if (!ft.properties) ft.properties = {};
-						ft.properties.custom_color = '#36c726';
+						ft.properties.custom_color = capPhaseColor(PRJ_PIN_PHASE);
 						var b = ft.bbox;
 						if (b && b.length === 4) {
 							ft.properties.W = b[0]; ft.properties.S = b[1];

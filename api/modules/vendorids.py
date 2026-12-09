@@ -46,10 +46,37 @@ SQL = """
 """
 
 
+# ⚠ CHECKBOOK'S VENDOR CODE, under the SAME rule as SQL: a name counts only where it
+# resolves to exactly one FMS vendor code. Checkbook's Contracts search takes
+# `vendor_code` (the FMS code), never a name, and refresh_master_orders.py narrows a
+# PIN that several masters share by it (OGS00 holds 613,013 records, 4 of 2,000
+# sampled were a page master's orders). A guessed code would fetch another
+# company's orders, so an ambiguous name gets no code and the job falls back.
+FMS_SQL = """
+    SELECT lower(trim("Vendor Name")) AS nm,
+           min("FMS Vendor Code") AS vendor_id
+    FROM vendors
+    WHERE coalesce(trim("Vendor Name"), '') <> '' AND coalesce(trim("FMS Vendor Code"), '') <> ''
+    GROUP BY lower(trim("Vendor Name"))
+    HAVING count(DISTINCT "FMS Vendor Code") = 1
+"""
+
 def key(vendor_name) -> str:
     """The map's key for a contracts.vendor_name. Folded identically on both
     sides — a different folding here would silently resolve nothing."""
     return (vendor_name or "").strip().lower()
+
+
+def group_key(vendor_name, vendor_id=None, vendor_ids=None) -> str:
+    """The key a vendor is GROUPED and COUNTED on (2026-10-20, audit C11): its
+    supplier id where the name resolves to exactly one (pass the id, or the map),
+    else the name itself — never a fuzzy fold, so "MYTHICS LLC" (supplier 1633468)
+    and "MYTHICS INC" (no unique id) stay two vendors until PASSPort says otherwise.
+    A name is not an identifier; two names of one supplier id are one vendor."""
+    vid = vendor_id
+    if vid is None and vendor_ids:
+        vid = vendor_ids.get(key(vendor_name))
+    return f"id:{vid}" if vid else "name:" + (vendor_name or "").strip()
 
 
 def from_rows(rows) -> dict:

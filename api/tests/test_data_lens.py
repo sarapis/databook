@@ -26,6 +26,11 @@ import re
 import os
 
 import pytest
+import importlib.util as _ilu  # noqa: E402
+_ab_spec = _ilu.spec_from_file_location(  # tests/ is a package: load the helper by path
+    'agencybands', __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)), 'agencybands.py'))
+_ab = _ilu.module_from_spec(_ab_spec); _ab_spec.loader.exec_module(_ab)
+outside_agency_bands = _ab.outside_agency_bands
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..'))
 API = os.path.join(ROOT, 'api')
@@ -482,8 +487,8 @@ def test_the_page_states_the_reviewed_share_in_both_populations():
 
 def test_the_page_is_wired_end_to_end():
     routes = _read('app/routes/web.php')
-    assert "'/research/digital-reform/data'" in routes, 'the data page has no route'
-    i = routes.index("'/research/digital-reform/data'")
+    assert "'/sites/digital-services/data'" in routes, 'the data page has no route'
+    i = routes.index("'/sites/digital-services/data'")
     window = routes[i:i + 220]
     # ⚠ Invariant 6: the array form. The string form resolves against
     # RouteServiceProvider::$namespace, which Laravel 8 removed.
@@ -495,7 +500,7 @@ def test_the_page_is_wired_end_to_end():
     assert "'/oce/licenses/data'" in ctrl, \
         'the controller no longer reads the data endpoint'
 
-    nav = _read('app/resources/views/sub/menubar.blade.php')
+    nav = _read('app/app/Custom/SiteNav.php')  # the header's nav config lives in App\Custom\SiteNav since C1 (sub/menubar reads it)
     assert "route('research.digital-reform.data')" in nav, \
         'the Data page is not in the section nav, so it is reachable only by URL — ' \
         'the unlisted-but-publicly-linked state this section already regretted once'
@@ -545,11 +550,13 @@ def test_the_overview_card_reads_the_lens_and_degrades_to_a_clause():
     # `$dataLens` / `digital_reform_data_lens_v1` were superseded by the richer
     # `$dataBlocks` and REMOVED rather than left as a dead key. The property is
     # the same one and is now checked more generally, below.
-    assert "'digital_reform_ov_data_v1'" in body
+    assert "'digital_reform_ov_data_v3'" in body
     # ⚠ GENERALISED from a count of one named key: every cache key in this action
     # must be used exactly once, which is the actual rule those comments state
     # and which a per-key assertion could only ever check for keys it names.
-    keys = re.findall(r"Cache::remember\('([a-z0-9_]+)'", body)
+    # (`_rememberValid` is the section's Cache::remember that refuses a failed
+    # payload: tests/test_ds_cache_failures.py.)
+    keys = re.findall(r"(?:Cache::remember|_rememberValid)\('([a-z0-9_]+)'", body)
     assert keys and len(keys) == len(set(keys)), \
         f'a cache key is reused across shapes in digitalReform(): {keys}'
 
@@ -586,7 +593,7 @@ def test_the_nav_order_of_the_existing_pages_is_unchanged():
     """Adding a page must not reorder the five that were there — Vendors last is
     an owner decision, and Products/Data sit together because Data reads the same
     curated layers."""
-    nav = _read('app/resources/views/sub/menubar.blade.php')
+    nav = _read('app/app/Custom/SiteNav.php')  # the header's nav config lives in App\Custom\SiteNav since C1 (sub/menubar reads it)
     order = ['research.digital-reform.contracts', 'research.digital-reform.products',
              'research.digital-reform.data', 'research.digital-reform.agreements',
              'research.digital-reform.vendors']
@@ -652,7 +659,7 @@ def test_the_data_page_leads_with_the_overviews_data_band():
         'the band no longer leads the Data page'
     ctrl = _read('app/app/Http/Controllers/ProcurementController.php')
     # One builder for both pages' blocks.
-    assert ctrl.count('self::_dataBookBlocks(') == 2, 'the Data book blocks are built two ways'
+    assert outside_agency_bands(ctrl, 'self::_dataBookBlocks(') == 2, 'the Data book blocks are built two ways'
     i = ctrl.index('public function digitalReformData(')
     body = ctrl[i:ctrl.index('public function', i + 10)]
     assert "'dataBlocks' => self::_dataBookBlocks($d)" in body

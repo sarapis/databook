@@ -26,6 +26,14 @@
 # find the contracts filed under the legacy department name. Exact match only --
 # a substring match on a 3-letter acronym is not a measurement.
 #
+# ⚠ THE WEB-ESTATE ROWS at the end are nyc-web-inventory export spellings, not
+# contracts strings: load_web_estate.py's last tier calls org_id_for on the
+# CLEANED export name (trailing "(ACRONYM)" dropped). They reach no contracts row,
+# so they add no contract to any search. Measured 2026-09-25: 6 hosts / 5 names
+# unresolved on prod. CECM was held back while the register had TWO live CECM
+# orgs; on 2026-09-25 the owner made 170100324 primary and 170011027 was retired
+# into it, so the name is no longer ambiguous.
+#
 # ⚠ DO NOT rewrite the source strings in `contracts`. They are the upstream
 # PASSPort values and parity may depend on them; this file is the mapping layer.
 agency,wegov_org_id,org_name,aka,why
@@ -40,3 +48,68 @@ agency,wegov_org_id,org_name,aka,why
 "DEPT. OF CONSUMER & WORKER PROTECTION",170010866,"Department of Consumer and Worker Protection","DCWP;DCA;Consumer and Worker Protection","Mode 2, and the one that proves normalisation alone is not enough: NOT renamed-and-stale, just 'DEPT.' for DEPARTMENT and '&' for AND. A substring query on the correct current canonical name returns zero."
 "OFFICE OF CONTRACT SERVICES",170011020,"Mayor's Office of Contract Services","MOCS","Mode 2: the register carries the 'Mayor's' prefix."
 "OFFICE OF THE CHIEF MEDICAL EXAMINER",170011026,"Office of Chief Medical Examiner","OCME","Mode 2: a definite article the register omits."
+"NYC Emergency Management",170010017,"Department of Emergency Management","","Web estate, mode 2: 'NYC' for 'New York City' in the register's display_name. 2 hosts (nychazardmitigation.com, nychazardhistory.com)."
+"Taxi and Limousine Commission",170010156,"Taxi & Limousine Commission","","Web estate, mode 2: 'and' where the register has '&'. 1 host (nyc-tlc.s3.amazonaws.com)."
+"Staten Island Borough President's Office",170010014,"Staten Island Borough President","","Web estate, mode 2: the register omits the trailing 's Office'; the export cut the name at 44 characters, so the trailing '(SI' is dropped before lookup. 1 host (www.statenislandusa.com), which is also the register's url."
+"Mayor's Office of ThriveNYC",170100002,"Office of Community Mental Health","","Web estate, mode 1: ThriveNYC became the Mayor's Office of Community Mental Health in 2022. The host thrivenyc.cityofnewyork.us titles itself 'Mayor's Office of Community Mental Health (OCMH)'."
+"Mayor's Office of Citywide Event Coordinatio",170100324,"Mayor's Office of Citywide Events Coordination and Management","CECM","Web estate: the export cut the name at 44 characters, and the register spells it 'Events', so neither the exact nor the prefix tier can match. 1 host (nyceventpermits.nyc.gov). Added once the duplicate 170011027 was retired into 170100324 (owner decision 2026-09-25)."
+# ⚠ THE CHECKBOOK ROWS below are spending-lake spellings (Checkbook's `agency`), not
+# contracts strings: get_spending resolves Checkbook's strings through this map to merge
+# one agency's spellings and link its org (plan P2.1). Measured 2026-10-08 over the 153
+# strings of FY2022-FY2026: 30 resolved to no org. These 21 name exactly one live org,
+# verified by id on prod; the rest stay unlinked (an ambiguous name stays unlinked):
+# "Public Administrator-New York County" (two live orgs carry that name), Transit
+# Authority, WATER SUPPLY, New York Research Libraries, OFFICE OF RACIAL EQUITY,
+# CRIMINAL JUSTICE COORDINATOR, <Unknown Agency> and the two SUPREME COURT strings.
+"Department of Consumer & Worker Protection",170010866,"Department of Consumer and Worker Protection","","Checkbook, mode 2: '&' for AND. $269.3M paid FY2022-FY2026; the same agency as the next row."
+"DEPT OF CONSUMER & WORKER PROTECTION",170010866,"Department of Consumer and Worker Protection","","Checkbook, mode 2: 'DEPT' and '&'. $69.5M paid FY2022-FY2026; Checkbook files DCWP under both strings, so merged they are one agency."
+"Housing Preservation and Development",170010806,"Department of Housing Preservation and Development","","Checkbook, mode 2: the 'Department of' prefix dropped. $19,889.2M paid FY2022-FY2026, the largest unresolved Checkbook string."
+"Pension Contributions",170010095,"Citywide Pension Contributions","","Checkbook, mode 2: the register's 'Citywide' prefix dropped. $48,163.7M FY2022-FY2026."
+"District Attorney - New York County",170010901,"District Attorney - New York","","Checkbook, mode 2: ' County' appended."
+"District Attorney -Kings County",170010903,"District Attorney - Kings","","Checkbook, mode 2: a missing space and ' County'."
+"District Attorney - Bronx County",170010902,"District Attorney - Bronx","","Checkbook, mode 2: ' County' appended."
+"District Attorney - Queens County",170010904,"District Attorney - Queens","","Checkbook, mode 2: ' County' appended."
+"District Attorney -Richmond County",170010905,"District Attorney - Richmond","","Checkbook, mode 2: a missing space and ' County'."
+"Office of Prosecution - Special Narcotics",170010906,"Office of Prosecutor & Special Narcotics","","Checkbook, mode 2: the register's display name is 'Office of the Special Narcotics Prosecutor'."
+"Borough President - Queens",170010013,"Queens Borough President","","Checkbook, mode 2: word order."
+"Borough President - Brooklyn",170010012,"Brooklyn Borough President","","Checkbook, mode 2: word order."
+"Borough President - Bronx",170010011,"Bronx Borough President","","Checkbook, mode 2: word order."
+"Borough President - Manhattan",170010010,"Manhattan Borough President","","Checkbook, mode 2: word order."
+"Borough President - Staten Island",170010014,"Staten Island Borough President","","Checkbook, mode 2: word order."
+"Queens Borough Public Library",170010039,"Queens Public Library","","Checkbook, mode 2: 'Borough' added."
+"Districting Commission",170100330,"New York City Districting Commission","","Checkbook, mode 2: the 'New York City' prefix dropped."
+"Public Administrator-Kings County",170010943,"Public Administrator- Brooklyn","","Checkbook, mode 2: Kings County is Brooklyn (the register's display name is 'Kings County Public Administrator')."
+"Public Administrator-Bronx County",170010942,"Public Administrator - Bronx","","Checkbook, mode 2: ' County' appended."
+"Public Administrator-Queens County",170010944,"Public Administrator - Queens","","Checkbook, mode 2: ' County' appended."
+"Public Administrator-Richmond County",170010945,"Public Administrator - Richmond","","Checkbook, mode 2: ' County' appended."
+# ⚠ THE SEARCH-NAME ROWS below carry no new spelling: each `agency` IS the register's own
+# name, which the exact tier already resolves, so they move nothing. They exist for their
+# `aka`: the acronyms and current names a reader types that the register's alternate_name
+# does not hold (it holds one, often the legacy or a prefixed form). Measured 2026-10-12
+# against prod's 1,238 live records: DOE, SBS, NYCEDC, MOPD, MOIA, H+H and "NYC Aging" matched no
+# record by acronym; the MCP search_organizations tool reads these (agencyalias.search_orgs).
+# BOE is left out: it names the Board of Elections and, historically, the Board of Education.
+"Department of Education",170010040,"Department of Education","DOE;NYC Public Schools","Search name: the register's acronym is NYCDOE; readers type DOE. The display name is New York City Public Schools."
+"Department of Small Business Services",170010801,"Department of Small Business Services","SBS;NYC Small Business Services","Search name: the register's acronym is DSBS; the agency calls itself SBS."
+"Economic Development Corporation",170010998,"Economic Development Corporation","NYCEDC;New York City Economic Development Corporation","Search name: the register's acronym is EDC; the corporation calls itself NYCEDC."
+"Office for People with Disabilities",170011016,"Office for People with Disabilities","MOPD","Search name: the register has no acronym; the display name is Mayor's Office for People with Disabilities (MOPD)."
+"Office of Immigrant Affairs",170011038,"Office of Immigrant Affairs","MOIA","Search name: the register has no acronym; the display name is Mayor's Office of Immigrant Affairs (MOIA)."
+"Department for the Aging",170010125,"Department for the Aging","NYC Aging","Search name: the department has called itself NYC Aging since 2022; the register keeps Department for the Aging (DFTA)."
+"Health and Hospitals Corporation",170010819,"Health and Hospitals Corporation","H+H;NYC Health + Hospitals","Search name: the register's acronym is the legacy HHC; the corporation calls itself NYC Health + Hospitals (H+H)."
+"ADMIN FOR CHILDREN'S SERVICES",170010068,"Administration for Children's Services","ACS","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DEPARTMENT OF ENVIRONMENTAL PROTECT.",170010826,"Department of Environmental Protection","DEP","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DEPARTMENT OF CITYWIDE ADMIN SERVICE",170010856,"Department of Citywide Administrative Services","DCAS","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DISTRICT ATTORNEY NEW YORK COUNTY",170010901,"District Attorney - New York","DANY","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DEPARTMENT OF INFO TECH & TELECOMM",170010858,"Office of Technology and Innovation","OTI;DOITT","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DISTRICT ATTORNEY KINGS COUNTY",170010903,"District Attorney - Kings","DAKC","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DISTRICT ATTORNEY BRONX COUNTY",170010902,"District Attorney - Bronx","DABX","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DEPARTMENT OF DESIGN & CONSTRUCTION",170010850,"Department of Design and Construction","DDC","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DISTRICT ATTORNEY QUEENS COUNTY",170010904,"District Attorney - Queens","DAQ","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DEPARTMENT OF YOUTH & COMMUNITY DEV",170010260,"Department of Youth and Community Development","DYCD","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"NYC TAXI AND LIMOUSINE COMM",170010156,"Taxi & Limousine Commission","TLC","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"OFFICE OF ADMIN TRIALS & HEARINGS",170011025,"Office of Administrative Trials and Hearings","OATH","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DEPT OF CONSUMER & WORKER PROTECTION",170010866,"Department of Consumer and Worker Protection","DCWP","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"FINANCIAL INFORMATION SERVICE AGENCY",170010127,"Financial Information Services Agency","FISA","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"DISTRICT ATTORNEY RICHMOND COUNTY",170010905,"District Attorney - Richmond","DAR","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"OFFICE OF PROSECUTION SPEC NARCO",170010906,"Office of Prosecutor & Special Narcotics","OSNP","Mode 2: the Position Schedule's abbreviated agency name (positionschedule.""AGENCY NAME"", publication 20260512). Read by the title page's Positions tab (2026-10-21)."
+"Office of Administrative Trials & Hearings",170011025,"Office of Administrative Trials and Hearings","OATH","Mode 2: Checkbook NYC's budget and revenue feeds write ""&"" where the register writes ""and"". Unresolved, OATH's $80.9M FY2026 adopted budget was listed twice on /finances/budget (2026-10-28)."

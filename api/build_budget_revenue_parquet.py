@@ -104,6 +104,42 @@ def _select_expr(spec: dict, available: set) -> str:
     return ", ".join(parts)
 
 
+PROVENANCE_KEY = "provenance"
+
+
+def read_provenance(parquet_path: str) -> dict:
+    """{fiscal_year(str): {'summary', 'pages'}} stored in a merged Parquet's metadata."""
+    import json
+    if not parquet_path or not os.path.exists(parquet_path):
+        return {}
+    con = duckdb.connect()
+    rows = con.execute("SELECT key, value FROM parquet_kv_metadata(?)", [parquet_path]).fetchall()
+    for k, v in rows:
+        if (k.decode() if isinstance(k, (bytes, bytearray)) else k) == PROVENANCE_KEY:
+            return json.loads(v.decode() if isinstance(v, (bytes, bytearray)) else v)
+    return {}
+
+
+def collect_provenance(domain: str, files: list, fresh_years: list, merge_existing: str | None) -> dict:
+    """Per-FY evidence for the file about to be written (Databook plan step 5).
+
+    Fresh years: the manifest beside each input CSV, else the year-keyed copy the
+    download left under extractors.PROVENANCE_DIR. Retained years (--merge): the
+    entries already inside the live Parquet, so a year's evidence lives exactly as
+    long as its rows. Inside the file, so the swap and every rollback carry it."""
+    from extractors import PROVENANCE_DIR, manifest_path, read_manifest
+    fresh = {str(y) for y in fresh_years}
+    prov = {fy: e for fy, e in read_provenance(merge_existing).items() if fy not in fresh} if merge_existing else {}
+    cands = [manifest_path(f) for f in files] + sorted(glob.glob(os.path.join(PROVENANCE_DIR, domain, "FY*.jsonl")))
+    for c in cands:
+        if os.path.exists(c):
+            m = read_manifest(c)
+            fy = str((m.get("summary") or {}).get("fiscal_year", ""))
+            if fy in fresh and (m.get("summary") or {}).get("domain") == domain and fy not in prov:
+                prov[fy] = m
+    return prov
+
+
 def build(domain: str, csvs: list[str], out_dir: str, merge_existing: str | None = None) -> str:
     spec = DOMAINS[domain]
     year_col = spec["year_col"]
@@ -121,6 +157,11 @@ def build(domain: str, csvs: list[str], out_dir: str, merge_existing: str | None
     os.makedirs(out_dir, exist_ok=True)
 
     fresh_select = f"SELECT {_select_expr(spec, available)} FROM {src}"
+    csv_years = sorted(
+        r[0] for r in con.execute(
+            f"SELECT DISTINCT TRY_CAST({year_col} AS INTEGER) FROM {src} WHERE {year_col} IS NOT NULL"
+        ).fetchall() if r[0] is not None
+    )
 
     # --merge: refresh only the fiscal years present in the new CSVs, and retain
     # every other year from an existing Parquet. Lets the scheduled refresh
@@ -150,7 +191,15 @@ def build(domain: str, csvs: list[str], out_dir: str, merge_existing: str | None
             print(f"[build] {domain}: --merge target {merge_existing} absent — full build from CSVs")
         select_sql = fresh_select
 
-    con.execute(f"COPY ({select_sql}) TO '{out_path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+    import json
+    prov = collect_provenance(domain, files, csv_years,
+                              merge_existing if merge_existing and os.path.exists(merge_existing) else None)
+    kv = ""
+    if prov:
+        blob = json.dumps(prov, sort_keys=True).replace("'", "''")
+        kv = f", KV_METADATA {{{PROVENANCE_KEY}: '{blob}'}}"
+        print(f"[build] {domain}: provenance for FYs {sorted(prov)}")
+    con.execute(f"COPY ({select_sql}) TO '{out_path}' (FORMAT PARQUET, COMPRESSION ZSTD{kv})")
     n = con.execute(f"SELECT COUNT(*) FROM read_parquet('{out_path}')").fetchone()[0]
     print(f"[build] {domain}: {n:,} rows from {len(files)} CSV(s) -> {out_path}")
     return out_path

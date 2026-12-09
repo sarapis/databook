@@ -1,0 +1,53 @@
+{
+ "why": "Outcome lines for Civil Service Reform's closed tasks (owner, 2026-11-03: 'You can rewrite them'). Apply after PR #1175 is deployed: the columns arrive with it.",
+ "tasks": {
+  "6": {
+   "outcome": "The pay class codes you gave are in the glossary, and every Civil List person page now says what its code means.",
+   "outcome_url": "/glossary#pay-class"
+  },
+  "15": {
+   "outcome": "We compared every source for a vacancy count more often than yearly: the Comptroller's monthly staffing dashboard is the only one."
+  },
+  "13": {
+   "outcome": "Every agency's budget explorer has a Funding source tab: City, State, Federal and other funds at each stage.",
+   "outcome_url": "/finances/budget/agency/170010056?tab=funding"
+  },
+  "12": {
+   "outcome": "Suggested peers are now agencies within twice the budget, and you can compare with five mission groups.",
+   "outcome_url": "/finances/budget/agency/170010312?group=Oversight%20bodies"
+  },
+  "11": {
+   "outcome": "“Per budgeted position” now says it divides by budgeted positions, not people on payroll."
+  },
+  "10": {
+   "outcome": "A Dollars picker shows a budget as published or in constant dollars, by any of three inflation measures."
+  },
+  "9": {
+   "outcome": "Fringe benefits are a checkbox, and salaries alone are the default.",
+   "outcome_url": "/finances/budget/agency/170010056?fringe=1"
+  },
+  "8": {
+   "outcome": "Every agency's budget explorer has a Plans and what changed tab, with all eight financial plans for a year.",
+   "outcome_url": "/finances/budget/agency/170010312?tab=plans"
+  },
+  "17": {
+   "outcome": "Every agency's budget explorer links the Council's discretionary funding as Schedule C.",
+   "outcome_url": "/finances/budget/agency/170010040"
+  },
+  "3": {
+   "outcome": "The exams page lists the promotion exams given with no open-competitive exam beside them.",
+   "outcome_url": "/sites/civil-service-reform/exams#promotion-alone"
+  },
+  "2": {
+   "outcome": "Citywide totals now count only the City's own title codes, leaving out the Transit Authority's and CUNY's."
+  },
+  "7": {
+   "outcome": "Title pages show the published pay band beside the range actually paid, and an average without the outliers.",
+   "outcome_url": "/t/56058/overview"
+  },
+  "4": {
+   "outcome": "The Room to grow panel stays descriptive, as you said: it shows the data and leaves the judgement to HR.",
+   "outcome_url": "/t/10251/overview"
+  }
+ }
+}

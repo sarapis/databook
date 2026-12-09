@@ -149,9 +149,10 @@ def test_the_offloading_cache_wrapper_actually_offloads():
                 f"{name}::{n.name} is an async cache wrapper over a callable that "
                 f"does NOT offload to the DuckDB pool, so a miss blocks the loop")
             checked.append(f"{name}::{n.name}")
-    assert len(checked) >= 3, \
-        (f"expected at least 3 async DuckDB cache wrappers (nycha, budget_revenue, "
-         f"payroll), found {checked} — the detector is not finding them")
+    # payroll.py left the lake on 2026-10-27 (it reads Postgres now), so two remain.
+    assert len(checked) >= 2, \
+        (f"expected at least 2 async DuckDB cache wrappers (nycha, budget_revenue), "
+         f"found {checked} — the detector is not finding them")
 
 
 def test_nycha_keeps_both_wrappers_and_they_are_used_correctly():

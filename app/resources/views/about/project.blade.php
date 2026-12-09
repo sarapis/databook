@@ -1,4 +1,5 @@
 @extends('layout')
+@php $pagetitle = 'About'; @endphp
 
 @section('head')
 	<meta name="description" content="About the Databook.NYC project - normalizing, joining and serving NYC government data since 2017." />
@@ -10,25 +11,27 @@
 
 @section('content')
 <div class="inner_container">
-	<div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+	<div class="container" style="padding-bottom: var(--db-space-5);">
 
-		{{-- Migrated onto <x-db.*> components (Phase B proof-of-adoption).
-		     Also fixes 6 invisible Font Awesome icons -> Bootstrap Icons. --}}
-		<x-db.eyebrow>About</x-db.eyebrow>
-		<h1>The Project</h1>
-		<p class="db-page-lead" style="max-width: none;">
+		{{-- The menu's top-level pages lead the same way (owner, 2026-11-13): <x-db.page-head>,
+		     then each band under an <x-db.section-head>. --}}
+		<x-db.page-head title="About" description="What Databook is, where its data comes from, and who makes it." :trail="[]" />
+		<p class="db-prose" style="max-width: 90ch;">
 			New York City's government has released over 3,000 datasets in the NYC Open Data portal thanks to the work of the Mayor's Office of Data Analytics (MODA). Many of these datasets are updated at regular intervals ranging from once a day to once a year. The purpose of this project is to integrate these automatically updated datasets to create an understandable view inside city government.
 		</p>
 
-		<h4 class="mt-5 mb-3">Explore</h4>
+		{{-- The Blog first, its three newest posts as the home page shows them; then Explore's
+		     three (owner, 2026-11-09: the Styleguide moved to the Ops site). Without the CMS the
+		     heading still links the Blog. --}}
+		<x-db.section-head title="Blog" icon="newspaper" :more="route('blog')" more-label="More posts" />
+		@include('sub.article-cards', ['articles' => $articles ?? []])
+
+		<x-db.section-head title="Explore" icon="compass" />
 		@php
 			$links = [
-				['url' => route('about.data'),   'icon' => 'heart-pulse',   'title' => 'Data Health',     'desc' => 'Monitor dataset freshness, detect stale data, and track unmapped entities across all sources.'],
 				['url' => route('about.tables'), 'icon' => 'database',      'title' => 'Database Tables', 'desc' => 'Browse all database tables with row counts, column details, and schema information.'],
 				['url' => route('about.log'),    'icon' => 'clock-history', 'title' => 'Ingestion Log',   'desc' => 'View the history of data imports, updates, and pipeline activity.'],
 				['url' => route('mcp'),          'icon' => 'plug',          'title' => 'MCP',             'desc' => 'Connect to Databook via the Model Context Protocol for AI-powered data access.'],
-				['url' => '/styleguide',         'icon' => 'palette',       'title' => 'Styleguide',      'desc' => 'Design system, component library, and visual standards for Databook.'],
-				['url' => route('blog'),         'icon' => 'newspaper',     'title' => 'Blog',            'desc' => 'Updates, analyses, and news from the Databook team.'],
 			];
 		@endphp
 		<div class="row">
@@ -44,9 +47,7 @@
 
 		<p class="db-prose mt-5" style="color: var(--db-text-muted); max-width: none;">
 			Databook is a nonprofit project of
-			<a href="https://wegov.nyc" target="_blank" rel="noopener">WeGov.NYC</a>, built and maintained by
-			<a href="https://sarapis.org" target="_blank" rel="noopener">Sarapis</a>, a 501(c)(3) nonprofit
-			organization, and is not affiliated with the City of New York.
+			<a href="https://sarapis.org" target="_blank" rel="noopener">Sarapis</a> and is not affiliated with NYC government.
 		</p>
 
 	</div>

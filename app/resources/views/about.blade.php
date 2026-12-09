@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="Databook combines dozens of open datasets to help people better understand New York City’s government." />
-	<meta rel="canonical" href="{!! route('about') !!}" />
 @endsection
 
 
@@ -57,7 +56,7 @@
 	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/rowgroup/1.1.4/js/dataTables.rowGroup.min.js"></script>
 
 	<script>
-		var datasets = {!! json_encode($datasets) !!};
+		var datasets = {{ Js::from($datasets) }};
 		
 		$(document).ready(function() {
 			$('#datasetsTable').DataTable({

@@ -181,7 +181,7 @@
     //     0          this dataset holds nothing for this scope — a finding
     //     —          the request failed; we do not know, and must not imply 0
     var KEYS = @json($statKeys);
-    var TPL  = {!! json_encode($statUrl) !!};
+    var TPL  = {{ Js::from($statUrl) }};
     var total = 0, counted = 0;
     KEYS.forEach(function (k) {
         var cell = document.getElementById('stats_' + k);

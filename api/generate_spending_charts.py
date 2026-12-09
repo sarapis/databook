@@ -11,6 +11,15 @@ Output: /app/shared/spending_charts.json
 import asyncio
 import json
 import os
+import sys
+
+# ⚠ Run alone (`docker compose run --rm --no-deps -T api python generate_spending_charts.py`),
+# `routers.oce` imports `postgrex` from api/modules/, which only the api process put on the
+# path: the hand run in #707's deploy order failed with ModuleNotFoundError (2026-10-08).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (_HERE, os.path.join(_HERE, "modules")):
+    if _p not in sys.path:
+        sys.path.append(_p)
 
 OUTPUT_PATH = os.environ.get(
     "SPENDING_CHARTS_OUTPUT",

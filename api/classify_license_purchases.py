@@ -46,6 +46,17 @@ import asyncpg  # noqa: E402
 MODEL = "gemini-3.1-flash-lite"
 BATCH_SIZE = 25
 CONCURRENCY = 4
+# --dry-run: call Gemini on a few families and print what it returned; write NOTHING
+# (no DDL, no tier update, no insert). Every write goes through _write, whose first
+# statement checks this (test_gemini_dry_runs.py).
+DRY_RUN = False
+DRY_RUN_LIMIT = 6
+
+
+async def _write(conn, sql, *args):
+    if DRY_RUN:
+        return
+    await conn.execute(sql, *args)
 USAGE = []
 SEED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed")
 
@@ -180,14 +191,20 @@ def report_spend(n):
 
 
 async def main():
-    global MODEL
+    global MODEL, DRY_RUN
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true",
                     help="redo families that already have an auto classification")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--dry-run", action="store_true",
+                    help=f"call the model on {DRY_RUN_LIMIT} families (or --limit), print the "
+                         "results, write nothing; already-classified families are included")
     args = ap.parse_args()
     MODEL = args.model
+    DRY_RUN = args.dry_run
+    if DRY_RUN and not args.limit:
+        args.limit = DRY_RUN_LIMIT
 
     vocab = read_seed("license_capability_vocab.csv")
     caps = [r["capability"].strip() for r in vocab if r.get("capability")]
@@ -199,27 +216,43 @@ async def main():
     try:
         for stmt in DDL.strip().split(";"):
             if stmt.strip():
-                await conn.execute(stmt)
+                await _write(conn, stmt)
 
         # ⚠ Curated families are excluded outright, not merely overwritten later:
         # the hand-written class and its reasoning must survive every re-run.
         curated = {r["family"].strip() for r in read_seed("license_family_class.csv")}
-        await conn.execute(
-            "UPDATE license_family_class SET tier='curated' WHERE family = ANY($1)",
+        await _write(
+            conn, "UPDATE license_family_class SET tier='curated' WHERE family = ANY($1)",
             list(curated))
 
-        rows = await conn.fetch("""
+        # ⚠ PLUS the Checkbook-only master agreements, as build_license_families
+        # and describe_license_families read them. Without them, every family
+        # that only a Checkbook master holds (DOE procures outside PASSPort:
+        # IXL, Tech4learning, ...) was grouped and described but never classified:
+        # 180 families on 2026-10-05.
+        cb = await conn.fetchval("SELECT to_regclass('public.checkbook_master_enrichment') IS NOT NULL "
+                                 "AND to_regclass('public.checkbook_masters') IS NOT NULL")
+        cb_union = ("""
+                UNION ALL
+                SELECT ce.license_product, ce.license_purpose
+                FROM checkbook_master_enrichment ce
+                JOIN checkbook_masters m ON m.contract_id = ce.contract_id
+                WHERE NOT m.in_passport AND ce.tech_relevant AND ce.is_license""" if cb else "")
+        rows = await conn.fetch(f"""
             SELECT lf.family, count(*) AS n,
-                   array_agg(DISTINCT e.license_purpose) AS purposes
-            FROM digital_contract_enrichment e
-            JOIN license_family lf ON lf.product_raw = e.license_product
-            WHERE e.is_license
+                   array_agg(DISTINCT q.purpose) AS purposes
+            FROM (
+                SELECT license_product AS product, license_purpose AS purpose
+                FROM digital_contract_enrichment WHERE is_license
+                {cb_union}
+            ) q
+            JOIN license_family lf ON lf.product_raw = q.product
             GROUP BY lf.family
         """)
         fams = [{"family": r["family"], "n": r["n"],
                  "purposes": [p for p in (r["purposes"] or []) if p]}
                 for r in rows if r["family"] not in curated]
-        if not args.force:
+        if not args.force and not DRY_RUN:
             done = {r["family"] for r in await conn.fetch(
                 "SELECT family FROM license_family_class WHERE tier='auto'")}
             fams = [f for f in fams if f["family"] not in done]
@@ -265,8 +298,10 @@ async def main():
                         continue
                     seen_class[cls] += 1
                     seen_cap[cap] += 1
+                    if DRY_RUN:
+                        print(f"  [dry run] {fam}: {cls} / {cap!r}", flush=True)
                     async with db_lock:
-                        await conn.execute("""
+                        await _write(conn, """
                             INSERT INTO license_family_class
                                 (family, class, lever, why, capability, tier)
                             VALUES ($1,$2,$3,$4,$5,'auto')
@@ -294,6 +329,13 @@ async def main():
             print(f"FAIL: every one of {len(batches)} batches errored — "
                   f"nothing was classified. Check API credit and quota first.")
             return 1
+        if DRY_RUN:
+            report_spend(len(fams))
+            if not wrote[0] and not abstained[0]:
+                print("FAIL (dry run): the model returned no usable classification")
+                return 1
+            print(f"Dry run: {wrote[0]} classified, {abstained[0]} abstained, NOTHING written.")
+            return 1 if failed[0] else 0
         print(f"Done. {wrote[0]} classified, {abstained[0]} abstained "
               f"(descriptions too vague — left unclassified on purpose).")
         print(f"  classes: {dict(seen_class)}")

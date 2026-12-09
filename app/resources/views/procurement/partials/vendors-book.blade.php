@@ -1,24 +1,20 @@
 {{-- ============================================================
      THE VENDORS BOOK — vendors by how they mostly get in, and the largest by
-     awarded value. ONE partial for the Overview's Vendors band AND the Vendors
+     committed value. ONE partial for the Overview's Vendors band AND the Vendors
      page, which leads with it (2026-09-23). Needs $vm, $vmSlices, $vendTop and
      $vendTotal (ProcurementController::_vendorsBookBlocks). The JS half is
      `vendors-book-js`, which needs `slice-pies-js`.
      ============================================================ --}}
 @php
     if (!isset($fmtM)) {
-        $fmtM = function ($v) {
-            $v = (float) $v;
-            if ($v >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-            if ($v >= 1000000)    return '$' . number_format($v / 1000000, 1) . 'M';
-            if ($v >= 1000)       return '$' . number_format($v / 1000, 0) . 'K';
-            return '$' . number_format($v, 0);
-        };
+        $fmtM = \App\Custom\Money::short(...);
     }
 @endphp
             @if($vmSlices && count($vmSlices['items'] ?? []))
-            <div class="row g-4 mb-4">
-                <div class="col-lg-6">
+            {{-- `bookBare` (the agency tab) leaves the row to the caller, which puts
+                 the vendor table beside the pie; `bookCol` sizes the pie's card. --}}
+            @if(empty($bookBare))<div class="row g-4 mb-4">@endif
+                <div class="{{ $bookCol ?? 'col-lg-6' }}">
                     <div class="db-chart-card h-100">
                         <div class="db-chart-head">
                             <span class="db-chart-title">Vendors by how they mostly get in</span>
@@ -47,14 +43,16 @@
                         </p>
                     </div>
                 </div>
+                {{-- ⚠ Not on the agency tab: its vendor table opens sorted by committed. --}}
+                @if(empty($agencySlice))
                 <div class="col-lg-6">
                     <div class="db-chart-card h-100">
-                        <div class="db-chart-head"><span class="db-chart-title">Largest by awarded value</span></div>
+                        <div class="db-chart-head"><span class="db-chart-title">Largest by committed value</span></div>
                         <div class="db-table-wrap">
-                        <table class="db-table">
+                        <div class="ds-scroll-x"><table class="db-table">
                             <thead><tr>
                                 <th>Vendor</th><th class="text-end">Contracts</th>
-                                <th class="text-end">Agencies</th><th class="text-end">Awarded</th>
+                                <th class="text-end">Agencies</th><th class="text-end">Committed</th>
                             </tr></thead>
                     <tbody>
                     @foreach($vendTop ?? [] as $v)
@@ -68,21 +66,22 @@
                             </td>
                             <td class="text-end">{{ number_format($v['contract_count'] ?? 0) }}</td>
                             <td class="text-end">{{ number_format($v['agencies'] ?? 0) }}</td>
-                            <td class="text-end">{{ $fmtM($v['total_awarded'] ?? 0) }}</td>
+                            <td class="text-end">{{ $fmtM($v['total_awarded'] ?? 0) }}@if ((float) ($v['total_ceiling'] ?? 0) > 0)<div class="small text-muted" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">+ {{ $fmtM($v['total_ceiling']) }} registered amount</div>@endif</td>
                         </tr>
                     @endforeach
                         </tbody>
-                        </table>
+                        </table></div>
                         </div>
                         {{-- ⚠ RANKED BY AWARDED, not by payments: a master-heavy vendor files
                              its drawdowns under other contract ids, so ranking by payments
                              would zero the largest relationships on the page. --}}
                         <p class="ds-chart-note">
-                            Top {{ count($vendTop ?? []) }} of {{ number_format($vendTotal ?? 0) }} vendors, by awarded value.
+                            Top {{ count($vendTop ?? []) }} of {{ number_format($vendTotal ?? 0) }} vendors, by committed value.
                         </p>
                     </div>
                 </div>
-            </div>
+                @endif
+            @if(empty($bookBare))</div>@endif
             @else
             <p class="text-muted">Vendor data is not available right now.</p>
             @endif

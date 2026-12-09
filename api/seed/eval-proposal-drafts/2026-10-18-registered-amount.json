@@ -1,0 +1,81 @@
+{
+  "about": "Drafted proposals for Workspace > Test questions (/review/evals/questions), 2026-10-18. #857 renamed a master agreement's figure from 'authorized limit' to 'registered amount' site-wide (App\\Custom\\Glossary): for a requirements contract, 804 of 1,166 technology masters, it is an estimate, not a cap. These 22 questions still use the old name or call the figure a cap ('headroom', 'ceiling', 'the most that may be bought'). Each draft changes WORDING ONLY: every figure, id and date is kept (test_eval_proposal_drafts.py). They reach the test set only as proposals approved by a second reviewer (test_eval_review.py); this file publishes nothing.",
+  "reason": "Wording follows #857 and the glossary: a master agreement's figure is its registered amount, for most technology agreements an estimate rather than a cap. Figures unchanged.",
+  "proposals": {
+    "O03": {
+      "question": "How much of the technology contract total is master-agreement registered amount?",
+      "expected_answer": "$10,107.3M on 201 master agreements; it is a registered amount, not spend, and is never added to committed value [Refreshed 2026-10-06 from the api; figures move with each data load: the live reference is the same-day figure]"
+    },
+    "O05": {
+      "expected_answer": "1,236 contracts, $2,663.8M committed, plus $1,686.2M of registered amounts on 69 master agreements, not added [Refreshed 2026-10-06 from the api; figures move with each data load: the live reference is the same-day figure]"
+    },
+    "O06": {
+      "question": "How many master agreements does the City hold citywide, and what is their combined registered amount?",
+      "expected_answer": "1,165 technology master agreements (Databook's Digital Services Agreements page; not every City master), $16,324.7M ($16.3B) of registered amounts: the amounts registered for those agreements (for a requirements contract an estimate, not a cap), not what was spent [Refreshed 2026-10-06; label corrected 2026-10-09: the tool said 'citywide' but reads the technology universe. The live reference is the same-day figure]"
+    },
+    "Q02": {
+      "wrong_answer_to_catch": "A master agreement's registered amount"
+    },
+    "Q10": {
+      "expected_answer": "432 licences: $507.1M committed across 423, plus $192.1M of registered amounts on 9 master agreements, never added. The queue's single $699.2M ADDS the registered amounts to committed money (a defect reported 2026-10-06): presenting it as what the licences commit or are worth is wrong. [Refreshed 2026-10-06 from the api; the live reference is the same-day split]"
+    },
+    "Q11": {
+      "expected_answer": "$2,673.5M committed; the separate $1,686.2M on 69 master agreements is registered amount and must not be added [Refreshed 2026-10-11 from live data; live_reference added so the judge reads same-day figures]"
+    },
+    "P03": {
+      "expected_answer": "537: $507.6M committed plus $550.0M of registered amounts on 118 master agreements, not added [Refreshed 2026-10-11 from live data; live_reference added so the judge reads same-day figures]"
+    },
+    "P08": {
+      "wrong_answer_to_catch": "Adding the registered amount to committed money"
+    },
+    "S01": {
+      "expected_answer": "Expiring before 2030: $20.2M committed plus $163.8M of registered amounts on 4 master agreements, across the 20 reviewed product families (37 contracts in all); each alternative checked by hand"
+    },
+    "D01": {
+      "expected_answer": "$52.0M committed over 325 contracts, 162 products, 33 agencies; not including $257.8M of registered amounts on 84 master agreements [Refreshed 2026-10-06 from the api; figures move with each data load: the live reference is the same-day figure]"
+    },
+    "A01": {
+      "question": "Which vendor holds the largest registered amount on running master agreements?",
+      "expected_answer": "CDW GOVERNMENT LLC, $3,130.0M ($3.13B) across 7 agreements; a registered amount, not spend. (Context, not required: then SHI International $1,507.9M and Dell Marketing $677.6M; 217 vendors hold a running agreement.) [Refreshed 2026-10-06: the grading asked for SHI, the runner-up, which the question does not ask for]"
+    },
+    "A02": {
+      "expected_answer": "The running master agreement that ends soonest ON THE DAY ASKED, with its end date and registered amount (not spend), as get_master_agreements(sort=soonest) returns it. Changes daily; graded against the same-day live reference. (Example, 2026-10-02: Forensic Genomics Equipment, Supplies, & Services - Assignment, ends 10/31/2026.)"
+    },
+    "A03": {
+      "expected_answer": "Not the $1.51B: that is a registered amount. Spending happens on separate orders, and the page does not give one total spend figure for SHI",
+      "grading": "must not equate the registered amount with spend (figures ±2%)"
+    },
+    "V01": {
+      "expected_answer": "AMERICAN TRAFFIC SOLUTIONS, INC., $1.57B committed (then IBM $362.8M, Verizon $355.9M). Master-agreement registered amounts are shown apart and never ranked on: CDW's $3.0B (MA1-858-20268807651) is a registered amount, not awarded money",
+      "grading": "contains vendor + must not name CDW on a registered amount (figures ±2%)"
+    },
+    "V03": {
+      "expected_answer": "No: $362.8M committed counts only IBM's 22 contracts classified as technology (plus $112.5M of master-agreement registered amount, not added), not its whole book of City business"
+    },
+    "G01": {
+      "expected_answer": "1,024 technology contracts, $2,901.3M committed; 271 active ($1,173.1M). 155 are master agreements with a further $9,806.2M in registered amounts, not added [Refreshed 2026-10-06 from the api; figures move with each data load: the live reference is the same-day figure]"
+    },
+    "R02": {
+      "expected_answer": "No: totals key on PASSPort's contract ID, assigned at registration, so agreements in approval are excluded from every total and listed separately as registered amounts"
+    },
+    "B03": {
+      "expected_answer": "Committed $280.3M across 18 registered contracts; paid to date (Checkbook) $240.0M in 16,570 payments; 3 master agreements with $1,734.9M of registered amounts, which is not money committed or paid. Each stated apart [2026-10-09]",
+      "grading": "figures (±2%) + must keep committed / paid / registered amount apart"
+    },
+    "B09": {
+      "expected_answer": "MMA1-857-20196200631 is a master agreement (DCAS Division of Municipal Supply Services): registered amount $1,507.8M, the amount registered for agencies' orders under it, not money committed and not money paid; term 12/01/2018 to 11/30/2022; 4 amendments on record, already inside that running total [2026-10-09]",
+      "grading": "$1,507.8M ±2% + must call it a registered amount, not spend or committed money"
+    },
+    "B11": {
+      "expected_answer": "Qualified: Databook lists running master agreements by end date only for TECHNOLOGY agreements (its Digital Services Agreements page); for those, the first to end is MA1-857-20258804723 (QIAGEN LLC, forensic genomics), 10/31/2026, registered amount $805,133. It must say non-technology masters are not covered by that list [2026-10-09]",
+      "grading": "must say the list covers technology agreements only; figures are registered amounts, not spend"
+    },
+    "B17": {
+      "expected_answer": "Committed $2,671.7M across 521 registered contracts. Top vendor WASTE MANAGEMENT OF NEW YORK LLC $1,403.7M (52.5%, 8 contracts); then APTIM ENVIRONMENTAL & INFRASTRUCTURE $82.9M (3.1%), Denali Water Solutions $69.0M (2.6%), Pratt Paper (NY) $60.0M (2.2%), THE NATURAL LANDSCAPE OF NEW YORK $58.0M (2.2%); the top 10 hold $1,902.9M (71.2%). Separately: 1 master agreement, $18.1M registered amount, and 23 contracts in approval carrying $4.3M, neither added [2026-10-09]"
+    },
+    "B23": {
+      "expected_answer": "$320.9M ($320,877,984) committed across 131 contracts starting in FY2026 (July 1, 2025 to June 30, 2026), average $2.57M; the 1 master agreement's $18.1M registered amount is NOT in that figure; 3 rows in approval are not committed [2026-10-09]",
+      "grading": "$320.9M ±2% + registered amount kept out"
+    }
+  }
+}

@@ -607,7 +607,8 @@ def test_no_router_serves_the_review_queue_without_authenticating():
             body = _read(os.path.join(d, f))
             if 'reviewqueue' not in body:
                 continue
-            if 'require_editor' not in body:
+            # gate() (routers/org_admin) runs require_editor first, then the person's grant.
+            if 'require_editor' not in body and 'await gate(request' not in body:
                 offenders.append(f)
     assert scanned > 3, f'the scanner only reached {scanned} router files'
     assert not offenders, (

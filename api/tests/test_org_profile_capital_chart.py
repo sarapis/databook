@@ -11,7 +11,7 @@ pixels) and for a clipped tile (geometry proves an element is there; only lookin
 proves it is readable).
 
 ⚠ `Current Budget` stays: one measure, one column, and the caption says which
-series it is and that NYC last published it 2023-10-26 — the line stops in 2023
+series it is and that NYC last published it October 26, 2023 — the line stops in 2023
 while every other figure on the profile is live.
 
 ⚠ AND THE FIRST FIX SHOWED AN EMPTY CHART UNDER THAT CAPTION. `drawPrjstatChart`
@@ -110,7 +110,7 @@ def test_the_chart_says_which_series_and_which_vintage_it_is():
     view = _read(VIEW)
     i = view.index('id="chart_prj_note"')
     note = view[i:i + 900]
-    for phrase in ('2023-10-26', 'capital spine'):
+    for phrase in ('October 26, 2023', 'capital spine'):
         assert phrase in note, (
             'the caption no longer says "%s", so a 2019-2023 line reads as '
             'current' % phrase)

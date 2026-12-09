@@ -1858,11 +1858,12 @@ def test_there_is_exactly_one_table_of_contents_and_about_is_full_width_without_
     checks the rendered count for that reason.
     """
     view = _rendered_copy(_read(VIEW))
-    incs = re.findall(r"@include\('partials\.capital_toc'\)", view)
+    # The page's contents is the shared <x-db.toc> (test_toc_component.py) since 2026-10-19.
+    incs = re.findall(r"<x-db\.toc\b", view)
     assert len(incs) == 1, f'the TOC is included {len(incs)} times, not once'
     # It must not be conditional: `$hasMap` deciding WHERE it renders is what
     # produced the spacer column.
-    i = view.index("@include('partials.capital_toc')")
+    i = view.index("<x-db.toc")
     before = view[max(0, i - 300):i]
     assert '$hasMap' not in before, (
         'the single TOC include is still gated on $hasMap')

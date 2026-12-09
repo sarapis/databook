@@ -28,7 +28,7 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VIEW = os.path.join(ROOT, 'app/resources/views/notices.blade.php')
+VIEW = os.path.join(ROOT, 'app/resources/views/news.blade.php')
 
 
 def _markup():

@@ -1,4 +1,4 @@
-contract_id,tech_relevant,function_category,note
+contract_id,tech_relevant,function_category,note,rule
 # CONTRACT-GRAIN enrichment corrections, applied by seed_contract_enrichment.py
 # with curated=true (which the classifier never overwrites).
 #
@@ -7,6 +7,10 @@ contract_id,tech_relevant,function_category,note
 # only correction path is here.
 #
 # ⚠ BLANK MEANS KEEP THE AI'S VALUE (the Microsoft-capability precedent).
+# ⚠ TWO KINDS OF ID (2026-10-20). A PASSPort contract by its dashed id
+#   (MA1-857-20248807367); a master agreement ONLY Checkbook holds by its Checkbook id,
+#   undashed (MA104020149470017) — the loader writes that one to
+#   checkbook_master_enrichment. An id in neither table is reported, never invented.
 # ⚠ DERIVED FROM docs/contract-review-worksheet.csv — decide there, record here.
 #   Top-30-by-value review, 2026-08-12: 20 ok, 7 not-tech, 3 wrong-function.
 "CT1-841-20268804141","","Hardware/infrastructure","Camera enforcement OPERATIONS for DOT — red light, fixed/mobile speed and bus lane violation issuance and processing. Genuinely a technology procurement (camera estate plus citation processing), so it stays in scope, but it is not a data platform: filed as Data/analytics it made that segment read $2.1B when the segment's real tail is ~$210M. Read with the $537.6M M&O contract from the same vendor: one ~$1.54B enforcement relationship shown as two rows."
@@ -104,7 +108,7 @@ contract_id,tech_relevant,function_category,note
 # a different question from the one settled above, and answered differently.
 # So the only thing to fix here is the contradiction: two identically-titled
 # amendments of the same relationship were answered opposite ways.
-"CT1-836-20201429511","1","Payments","DOF merchant card processing, First Data Merchant Services, $9.15M. Flipped INTO the universe, not out of it: it is titled 'First Data Amendment #1' exactly like CT1-836-20201420327 ($1.96M), same vendor and agency, which is tech/Payments — and the $122.57M parent contract (CT1-836-20238802315) is tech/Payments too. It was the odd one out. ⚠ This is the one correction in this seed that ADDS to the technology universe; the boundary itself is unchanged."
+"CT1-836-20201429511","0","","⚠ REVERSED 2026-10-20 BY THE OWNER'S NEWER RULING (card acceptance and payment processing is not technology). DOF merchant card processing, First Data Merchant Services, $46.4M today. On 2026-09-15 it was flipped INTO the universe to match its siblings; the rule now takes all of them out together (the $122.57M parent CT1-836-20238802315 by pattern, this row and CT1-836-20201420327 here, because their titles say only 'First Data Amendment #1').","card_acceptance_payment_processing"
 "CT1-056-20211407576","0","","NYPD telephonic interpretation, Language Line, $0.50M, 09/2020-08/2022. ⭐ THE ODD YEAR OUT OF ONE CONSECUTIVE RUN: its DIRECT SUCCESSOR at the same agency, CT1-056-20238806224 ('Language Line Renewal #2', 09/2022-08/2025), is already excluded in this seed. Same vendor, same agency, same service, consecutive terms, and the title is the same stem. ⚠ MEASURED over the whole corpus: of 26 Language Line rows across 9 agencies this is the ONLY one flagged tech — the outlier, not the rule, exactly like the Bank of America banking row above. The classifier's own rationale is the argument for excluding it: 'Language translation services are a specialized service that cannot be replaced by simple software.' ⚠⚠ IT SURVIVED THE INTERPRETATION SWEEP BECAUSE ITS TITLE NAMES THE VENDOR'S BRAND, NOT THE SERVICE — a title-word predicate on (interpret|translat) cannot see 'Language Line Renewal Amendment #1', and the contradiction scanner could not group it either because its sibling's title reads differently. Found by asking the mechanical question instead: which tech-flagged rows share a vendor and agency with an already-curated exclusion?"
 "CT1-002-20228802334","0","","CART (Communication Access Real-time Translation), TotalCaption, $0.10M, FY22. ⭐ THE FIRST OF THREE CONSECUTIVE FISCAL YEARS OF ONE SERVICE at agency code 002, all at $99,999: FY22 (this row, tech), FY23 CT1-002-20238801750 (already excluded in this seed), FY24-25 CT1-002-20248801342 (non-tech). The owner excluded the MIDDLE year; this is the first. Real-time human transcription for accessibility, and the classifier concedes it 'involves specialized human labor'. ⚠⚠ TWO INDEPENDENT PARTS OF THE SCAN'S KEY DIFFER AND BOTH ARE COSMETIC: the title carries the vendor's own name plus a fiscal-year prefix ('FY22 TotalCaption LLC Renewal #1') where its siblings name the service, and `agency` reads 'OFFICE OF CRIMINAL JUSTICE (002)' where theirs read 'MAYORALTY'. ⚠ Do NOT 'fix' that by keying the scan on the agency CODE: measured, only codes 002 and 816 fan out to several agency strings and in both cases those are genuinely different bodies (002 covers six Mayoral offices; 816 covers DOHMH and OCME), so collapsing on the code would fuse organisations — the `801` defect the capital spine already records."
 #
@@ -142,3 +146,41 @@ contract_id,tech_relevant,function_category,note
 "CT1-836-20258804829","0","","NYS Industries for the Disabled, scanning of City Register record books @ DOF, $0.1M. Both rows agree on the facts and only the flag differs: ""digitization of physical records is a SERVICE-HEAVY task"" against ""a physical document scanning and digitization service, NOT A SOFTWARE PRODUCT"". NYSID is a sheltered-employment programme; the labour is the purchase."
 "CT1-260-20228806715","0","","New York Web Center @ DYCD, $0.0M. ⚠⚠ THE FLAG CAME FROM THE VENDOR'S NAME AND SAYS SO: ""THE VENDOR NAME SUGGESTS web services"". Its siblings answer it directly — ""DESPITE THE VENDOR NAME, this is a discretionary human services grant, not a technology contract"". This is the defect that retired `vendor_tags.digital_services` (Inter-Con SECURITY SYSTEMS), reappearing one classifier down."
 "CT1-260-20228802500","0","","New York Web Center @ DYCD, $0.0M — the second of the two name-driven rows; see the note above. Same title, same agency, same vendor, and two of the four rows in the group were already non-tech."
+#
+# ───────── GROUP H, 2026-10-20: CONFIRMED FALSE POSITIVES, BY ID ─────────
+# The Digital Services audit (docs/GROUP-H-CLASSIFIER-CURATION-PLAN.md §1) confirmed 77
+# false positives ($625M) by id. Most fall under an owner ruling and are excluded by
+# apply_tech_rules.py as patterns, so their siblings follow (P-cards, transcription,
+# NYCHA CCTV job orders, lockboxes, lab reagents, ...). The rows below are the ones no
+# ruling covers: each states what was bought. ⚠ `rule` names an owner ruling
+# (modules/techrules) when a row applies one the pattern cannot reach (a title that
+# says only "First Data Amendment #1"); test_tech_rules.py fails a 0 row with neither
+# a rule nor a reason.
+"CT1-836-20201420327","0","","DOF merchant card processing, First Data Merchant Services, $2.8M. Titled only 'First Data Amendment #1', so the card-acceptance pattern cannot see it; the vendor and its sibling CT1-836-20201429511 say what it is.","card_acceptance_payment_processing"
+"CT1-017-20201408030","0","","OEM 'Program Consulting Firm to Assist with Surge Staffing', Hagerty Consulting, $82.0M. Emergency-management surge staffing; the classifier's own rationale: 'inherently a service-based contract'. No technology bought.",""
+"CT1-072-20248804557","0","","DOC jail commissary, Keefe Group, $33.0M ('FY25 Encumbrance'). Commissary goods and operations for people in custody; the ordering system is incidental to the purchase.",""
+"CT1-072-20278800504","0","","DOC jail commissary renewal, Keefe Group, $12.0M. Same programme as CT1-072-20248804557.",""
+"CT1-816-20238804303","0","","DOHMH Groceries to Go, Mercato, $30.4M. A food-subsidy programme: the money is groceries delivered to households; the ordering site is the channel, not the purchase.",""
+"CT1-826-20228803377","0","","Mayor's Office of Food Policy Groceries to Go (G2G), Mercato, $5.5M; commodity 'Food and Entitlements Assistance Service'. Same programme as CT1-816-20238804303.",""
+"CT1-826-20238800414","0","","Groceries to Go renewal #1, Mercato, $3.9M. Same programme.",""
+"MA104020219176190","0","","DOE repair and maintenance of building Direct Digital Control (HVAC) systems, Control Technologies, $28.0M. Building systems, which the classifier's own prompt excludes; the vendor's name pulled it in.",""
+"CT1-816-20248803211","0","","DOHMH 'FY24 Demo Project - Talkspace', $26.0M: teletherapy delivered by licensed clinicians. Its own licence-class note (license_family_class.csv) already says 'clinical service delivery, not a software purchase'; this row contradicted it.",""
+"MA185720201201786","0","","DCAS fleet management services, Automotive Rentals Inc (ARI), $17.5M: fleet outsourcing (vehicles, maintenance, fuel), not a fleet system.",""
+"MA1-857-20278801145","0","","DCAS electric vehicle supply equipment (chargers), Rexel, $2.6M; commodity 'Fleet Supplies'. Physical charging hardware for the fleet.",""
+"MA1-857-20278801146","0","","DCAS electric vehicle supply equipment (chargers), Turtle & Hughes, $11.8M. Same award as MA1-857-20278801145.",""
+"MA1-857-20278801147","0","","DCAS electric vehicle supply equipment (chargers), City Electric Supply, $15.7M. Same award as MA1-857-20278801145.",""
+"MMA1-841-20268808666","0","","DOT TPMESA1 'Transportation Planning & Engineering, Urban Design', T.Y. Lin, $10.0M; commodity 'General Engineering Services and Consulting'. Engineering consulting; the rationale concedes 'the primary scope is ... engineering services'.",""
+"MMA1-841-20268808667","0","","DOT TPMESA2, transportation planning and engineering, WSP, $10.0M. Same panel as MMA1-841-20268808666.",""
+"MMA1-841-20268808668","0","","DOT TPMESA3, transportation planning and engineering, HNTB, $10.0M. Same panel as MMA1-841-20268808666.",""
+"CT1-856-20238802493","0","","DCAS 'Turnkey Energy Consulting Services', NuEnergen, $11.7M: energy procurement and demand-response consulting.",""
+"CT1-856-20268800209","0","","DCAS turnkey energy consulting renewal #1, NuEnergen, $11.7M. Same contract line as CT1-856-20238802493.",""
+"MA185720210000061","0","","DCAS demand-response services for participating entities, NuEnergen, $0.8M. The same vendor's energy service as CT1-856-20238802493.",""
+"MMA1-850-20258803705","0","","DDC 'Master Applied Construction Innovation' renewal, New York University, $1.0M: construction research with a university.",""
+"MMA185020226200361","0","","DDC master contract for applied construction innovation, New York University, $1.0M. The Checkbook-only original of MMA1-850-20258803705.",""
+"MMA1-072-20258808502","0","","DOC 'JOCS Consulting Services' renewal #2, The Gordian Group, $9.0M: job-order-contracting CONSULTING for construction. (DOE's Gordian JOC tracking software, MA104020229275735, is software and stays.)",""
+"MMA1-850-20238804110","0","","DDC PROCONTRL, project-controls support requirements contract, Stellar Services, $1.5M: construction project controls. Five of the six vendors on the same award were already non-tech.",""
+"MMA185020216200437","0","","DDC PROCONTRL, project-controls requirements contract, Stellar Services, $3.0M. The Checkbook-only original of MMA1-850-20238804110; its five sibling awards are non-tech.",""
+# Two rows the interpretation ruling's pattern names but the 2026-09-15 pass KEPT on
+# purpose; recorded as curated so the review queue does not ask again.
+"CT1-017-20228803578","1","","KEPT 2026-09-15: OEM tablets with video-relay interpretation software (Kyndryl, $0.18M) — hardware procurement that happens to serve interpretation, not the purchase of human interpretation.",""
+"CT1-858-20248808352","1","","KEPT 2026-09-15: translation OF A WEB PLATFORM (the MyCity Business site, Gazelle, $0.99M), not human interpretation.",""

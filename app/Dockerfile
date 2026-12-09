@@ -8,6 +8,7 @@ RUN apt-get update \
     libpng-dev \
     libonig-dev \
     libxml2-dev \
+    libpq-dev \
     zip \
     unzip
 
@@ -15,7 +16,28 @@ RUN apt-get update \
 RUN apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install PHP extensions (including OPcache for production performance)
-RUN docker-php-ext-install pdo_mysql mbstring exif pcntl bcmath gd opcache
+# pdo_pgsql: the `accounts` database (people, identities, grants), Postgres 17 on
+# the existing server (docs/VOLUNTEER-ANNOTATION-PLAN.md decision 15).
+RUN docker-php-ext-install pdo_mysql pdo_pgsql mbstring exif pcntl bcmath gd opcache
+# phpredis: sessions move to Redis for sign-in (plan §4.1). A file session cannot
+# be found and destroyed by an OIDC back-channel logout arriving from another
+# process; a Redis one can.
+#
+# Built from GitHub's tag tarball, pinned by sha256, NOT `pecl install`:
+# pecl.php.net was down twice on 2026-10-21 ("No releases available for package
+# pecl.php.net/redis") and failed CI's smoke on #933 and #939. Every file this
+# tarball shares with pecl's redis-6.2.0.tgz is byte-identical; it only lacks the
+# liblzf submodule, which is unused without --enable-redis-lzf (off here, as it
+# was under pecl's defaults).
+ARG PHPREDIS_VERSION=6.2.0
+ARG PHPREDIS_SHA256=470333b27cbf9485d36b610b81300c06491a6575f22c6801a9cefc55285ed123
+RUN curl -fsSL --retry 5 --retry-all-errors -o /tmp/phpredis.tar.gz \
+      "https://github.com/phpredis/phpredis/archive/refs/tags/${PHPREDIS_VERSION}.tar.gz" \
+ && echo "${PHPREDIS_SHA256}  /tmp/phpredis.tar.gz" | sha256sum -c - \
+ && mkdir -p /usr/src/php/ext/redis \
+ && tar -xzf /tmp/phpredis.tar.gz -C /usr/src/php/ext/redis --strip-components=1 \
+ && rm /tmp/phpredis.tar.gz \
+ && docker-php-ext-install redis
 
 # OPcache production config — ~13x faster page loads
 RUN echo "opcache.enable=1\n\
@@ -27,11 +49,18 @@ opcache.fast_shutdown=1\n\
 opcache.enable_cli=0\n\
 opcache.save_comments=1" > /usr/local/etc/php/conf.d/opcache-recommended.ini
 
-# PHP-FPM worker tuning for traffic (3.7GB RAM server, ~30MB per worker)
-RUN sed -i 's/pm.max_children = 5/pm.max_children = 15/' /usr/local/etc/php-fpm.d/www.conf && \
-    sed -i 's/pm.start_servers = 2/pm.start_servers = 5/' /usr/local/etc/php-fpm.d/www.conf && \
-    sed -i 's/pm.min_spare_servers = 1/pm.min_spare_servers = 3/' /usr/local/etc/php-fpm.d/www.conf && \
-    sed -i 's/pm.max_spare_servers = 3/pm.max_spare_servers = 8/' /usr/local/etc/php-fpm.d/www.conf
+# PHP-FPM workers: 30 (performance, 2026-11-18; api/tests/test_app_fpm_pool.py). The pool was 15,
+# sized for a 3.7 GB server; the box is a CPX41 (16 GB, 8 cores) and the 15 workers used 105 MB in
+# all (~7 MB each) with 7.4 GB free. A page is short and mostly waits on the api (p50 0.17 s,
+# cpu 8-13%), so the pool fills on ARRIVAL bursts, not on work: on 11-17 22:15 a burst held 183
+# page requests at nginx while php-fpm's own times stayed normal, and the queue for a worker was
+# nginx's median upstream wait of 3.4 s. `server reached pm.max_children` logged 5-9 times a day.
+# ⚠ The site-wide nginx caps (budget_render, nycha_render, record_render, research_total) are
+# absolute counts, so a bigger pool only widens their margin.
+RUN sed -i 's/pm.max_children = 5/pm.max_children = 30/' /usr/local/etc/php-fpm.d/www.conf && \
+    sed -i 's/pm.start_servers = 2/pm.start_servers = 8/' /usr/local/etc/php-fpm.d/www.conf && \
+    sed -i 's/pm.min_spare_servers = 1/pm.min_spare_servers = 4/' /usr/local/etc/php-fpm.d/www.conf && \
+    sed -i 's/pm.max_spare_servers = 3/pm.max_spare_servers = 12/' /usr/local/etc/php-fpm.d/www.conf
 
 # Per-request timing + slow-request stack traces (app/docker/php-fpm-timing.conf).
 COPY docker/php-fpm-timing.conf /usr/local/etc/php-fpm.d/zz-timing.conf

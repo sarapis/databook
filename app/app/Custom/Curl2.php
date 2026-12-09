@@ -14,8 +14,11 @@ class Curl2
 			CURLOPT_HEADER            => 0,
 			CURLOPT_FOLLOWLOCATION    => 1,
 			CURLOPT_HTTP_VERSION    => CURL_HTTP_VERSION_1_1,  // лечение от transfer closed with 10088805 bytes remaining to read
-			CURLOPT_SSL_VERIFYPEER    => 0,
-			CURLOPT_SSL_VERIFYHOST    => 0,
+			// ⚠ TLS IS VERIFIED (review 2026-11-14 L19: both were 0, for every call). The app's
+			// api calls go to FAPI_ENTRY, plain http://api:8000 inside Docker, where nothing
+			// changes; an https entry (a staging api behind Cloudflare) has a public certificate.
+			CURLOPT_SSL_VERIFYPEER    => 1,
+			CURLOPT_SSL_VERIFYHOST    => 2,
 			CURLOPT_MAXREDIRS        => 7, 
 			CURLOPT_AUTOREFERER        => 1,
 			CURLOPT_HTTPHEADER        => array(

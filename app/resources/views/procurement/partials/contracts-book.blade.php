@@ -12,15 +12,39 @@
     // ⚠ Defined here when the including page has not, so the partial carries
     // its own dependency rather than silently rendering unlinked agencies.
     if (!isset($orgHref)) {
+        // ⚠ An agency links to its Digital Services tab when it is in scope, else
+        // to its profile: one owner, \App\Custom\DigitalServicesScope::orgHref.
         $orgHref = function ($id, $name) {
-            return $id ? route('orgProfile', ['id' => $id,
-                         'orgslug' => \Illuminate\Support\Str::slug($name ?? '', '-')]) : null;
+            return \App\Custom\DigitalServicesScope::orgHref($id, $name ?? '');
         };
     }
     // Where a type slice lands: the contracts index on the Contracts page.
     $bookSegFragment = '#all-digital-contracts';
 @endphp
             <div class="row g-4 mb-4">
+                {{-- ⚠ AN AGENCY SLICE (the org profile's Digital Services tab) buckets
+                     by agency into ONE slice, so the agency pie is replaced there by
+                     when that agency's contracts end: the queue's own by-year figures
+                     (charts.expiring, same scope), each year linking to the queue. --}}
+                @if(!empty($agencySlice))
+                <div class="col-lg-6">
+                    <div class="db-chart-card h-100">
+                        <div class="db-chart-head"><span class="db-chart-title">Expiring before 2030, by year</span></div>
+                        <div class="db-chart-body" style="height: 280px;"><canvas id="ovExpiringYearChart"></canvas></div>
+                        <div class="ds-seglinks">
+                            @foreach(($charts['expiring']['labels'] ?? []) as $i => $yr)
+                                {{-- The queue is in the Workspace: linked only for someone signed in. --}}
+                                @php $yrHref = \App\Custom\RenewalQueue::href(array_filter(['expiring_year' => $yr, 'expiring_agency' => $agencyFirst ?? null])); @endphp
+                                @if($yrHref)<a href="{{ $yrHref }}">{{ $yr }}: {{ $fmtM($charts['expiring']['values'][$i] ?? 0) }}</a>@else<span>{{ $yr }}: {{ $fmtM($charts['expiring']['values'][$i] ?? 0) }}</span>@endif
+                            @endforeach
+                        </div>
+                        {{-- ⚠ Committed money only (audit C2): masters' registered amount is stated, never stacked. --}}
+                        @php $expReg = array_sum(array_map('floatval', $charts['expiring']['registered_values'] ?? [])); @endphp
+                        <p class="ds-chart-note">Committed money.@if($expReg > 0) Master agreements ending in these years carry {{ $fmtM($expReg) }} of {{ \App\Custom\AuthorizedLimit::TERM }}, not in these bars.@endif</p>
+                        @if(\App\Custom\RenewalQueue::available())<p class="ds-chart-note">Pick a year to open those contracts in the Renewal Review Queue.</p>@endif
+                    </div>
+                </div>
+                @else
                 <div class="col-lg-6">
                     <div class="db-chart-card h-100">
                         <div class="db-chart-head"><span class="db-chart-title">Value by agency</span></div>
@@ -31,9 +55,10 @@
                                 @if($oh)<a href="{{ $oh }}" data-c="{{ $it['color'] }}"><i class="ds-sw"></i>{{ $it['label'] }}</a>@else<span data-c="{{ $it['color'] }}"><i class="ds-sw"></i>{{ $it['label'] }}</span>@endif
                             @endforeach
                         </div>
-                        <p class="ds-chart-note">Pick an agency to open its profile.</p>
+                        <p class="ds-chart-note">Committed money, like the type chart: master agreements' {{ \App\Custom\AuthorizedLimit::TERM }} is not in it. Pick an agency to open its profile.</p>
                     </div>
                 </div>
+                @endif
                 <div class="col-lg-6">
                     <div class="db-chart-card h-100">
                         <div class="db-chart-head"><span class="db-chart-title">Value by type</span></div>
@@ -116,17 +141,18 @@
                 <span class="db-chart-title">What the City committed, by the year the contract started</span>
             </div>
             @if($abyOK)
-            <div class="db-chart-body" style="height: 340px;"><canvas id="digitalStartYearChart"></canvas></div>
+            {{-- Shorter on the agency tab, where it sits between two other charts. --}}
+            <div class="db-chart-body" style="height: {{ empty($agencySlice) ? 340 : 220 }}px;"><canvas id="digitalStartYearChart"></canvas></div>
             <p class="text-muted px-3" style="font-size: var(--db-text-2xs);">
                 Bars show <strong>committed money</strong> &mdash; contracts whose value the City
                 has agreed to pay &mdash; split by whether the contract is still running or has
                 already ended.
                 {{-- ⚠ Stated, not implied: this is the #294 rule made visible to the reader. --}}
-                <strong>Master agreement ceilings are not in the bars.</strong> A master is
-                headroom agencies buy against, drawn down under other contract ids, so adding
-                ${{ number_format($abyCeilTot / 1000000, 1) }}M of ceiling to committed money
+                <strong>Master agreement registered amounts are not in the bars.</strong> A master is
+                amounts registered for agencies to order against, drawn down under other contract ids, so adding
+                ${{ number_format($abyCeilTot / 1000000, 1) }}M of registered amount to committed money
                 would count agreements nobody has drawn against as spend; hover a bar to see
-                that year's ceiling separately.
+                that year's registered amount separately.
                 @if($abyCur !== '')
                     {{ $abyCur }} is <strong>still in progress</strong> and its bar is partial.
                 @endif

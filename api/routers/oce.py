@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
-from typing import Optional, List, Dict, Any
+from typing import Annotated, Optional, List, Dict, Any
 from urllib.parse import quote_plus
 import asyncio
 import duckdb
@@ -10,18 +10,23 @@ import json
 import re
 import time
 import csv
+import glob
 import io
+import threading
 import logging
 from collections import OrderedDict
 from datetime import date, datetime, timezone
-from modules.postgrex.asyncmodel import PostgresModelAsync
-from modules.duckpool import to_duckdb_thread
+from postgrex import PostgresModelAsync  # ONE pool per process: test_one_postgres_pool.py
+from modules.duckpool import to_duckdb_thread, timed_cursor
 from modules.errfmt import exc_str
+from modules.pgint import INT4_MAX, Int4Id
 # ⚠ The ONE owner of what "digital" means. Seven call sites used to interpolate
 # their own vendor_tags IN-lists; the scope (and the tag->derived migration
 # gate) now lives in modules/digitalscope.py. Do not query vendor_tags here.
 from modules import digitalscope
+from modules import webestate
 from modules import agencyalias
+from modules import orgname  # an org's shown name: one owner
 # ⚠ The ONE owner of whether a contract's amount is committed money or a CEILING
 # an agency may buy against. Three surfaces used to make that judgement
 # separately (the queue headline, the vendor profile's contract list, and the
@@ -29,6 +34,10 @@ from modules import agencyalias
 # headline was ceiling money captioned as spend. Do not re-derive the MA/MMA
 # rule here; `startswith("MA")` silently misses MMA, which is $23.4B.
 from modules import contractkind
+from modules import contractgrain
+from modules import spendgrain  # City payments vs sub-vendor rows: one owner
+from modules import solicitationlink
+from modules import queuebreakdown
 from modules import contractterm
 # ⚠ Purchase-class resolution (product grain, family fallback). The Renewal Queue
 # and the Licenses page MUST resolve a contract's class through the same module or
@@ -37,9 +46,14 @@ from modules import contractterm
 from modules import licenseclass
 # ⚠ The shared "expiring" window. Both pages used to type the horizon themselves.
 from modules import licensewindow
+from modules import reviewquestions
+from modules import typedrecords
 # ⚠ Vendor-name -> supplier id as a MAP, never a join. See the module docstring:
 # 48 names hold >1 row in `vendors`, and the join duplicated a contract.
 from modules import vendorids
+from modules import procmethod  # route labels: one owner (test_identity_grouping)
+from modules import masterfigures  # where a master's figures come from, and their as-of: one owner
+from modules import vendorhq  # where a vendor is HQ'd: one owner (the map + /admin/vendor-hq)
 # ⚠ The Overview's headline lens. The segment axis and the drill-down predicate live
 # in ONE module so the bar and the filtered table cannot disagree about what a
 # segment contains — see its docstring for why "licences" is not a function.
@@ -47,14 +61,14 @@ from modules import techsegments
 # ⚠ Unregistered purchasing vehicles. Section-level, `ceiling` never `value`, and
 # never merged into a total.
 from modules import pipelinevehicles
+from modules import solicitationscope  # upcoming tech solicitations: one owner of the rules
 
 logger = logging.getLogger(__name__)
 
-# How many agency slices the Overview's two agency pies carry. ONE owner, because
-# the two copies of that query must cut at the same place — and because the cut
-# is applied AFTER `agencyalias.group_by_org`, never in SQL. Five hues plus a
-# named remainder is the chart's own rule; the extra rows give `_slices` a tail
-# to fold rather than a silent truncation.
+# How many agency rows the LEGACY /digital-reform/charts endpoint serves (nothing
+# in the app reads it), cut AFTER `agencyalias.group_by_org`. ⚠ The live pie in
+# /digital-reform/all serves EVERY agency: a cap there dropped 37 agencies out of
+# the remainder wedge (audit H1, 2026-10-20) — `_slices` folds the whole list.
 _AGENCY_CHART_TOP = 8
 
 # ⚠ An unrecorded procurement route is its OWN bucket and never folds into a
@@ -158,8 +172,16 @@ def _dr_shared_set(key: str, data) -> None:
     # at most a couple of entries. A cap is added anyway so a future key change
     # cannot silently reintroduce unbounded growth.
     _dr_shared_cache[key] = {'data': data, 'ts': time.time()}
-    while len(_dr_shared_cache) > 8:
-        _dr_shared_cache.pop(next(iter(_dr_shared_cache)))
+    # ⚠⚠ AGENCY SLICES (`…:org<id>`) NEVER EVICT THE CITY. The citywide entries
+    # are the expensive ones this cache exists to protect; ~43 agency slices
+    # under a plain cap of 8 would push them out and bring back the recompute
+    # that took the site down. Only agency entries are evicted, oldest first.
+    agency_keys = [k for k in _dr_shared_cache if ':org' in k]
+    while len(agency_keys) > 64:
+        _dr_shared_cache.pop(agency_keys.pop(0), None)
+    city_keys = [k for k in _dr_shared_cache if ':org' not in k]
+    while len(city_keys) > 8:
+        _dr_shared_cache.pop(city_keys.pop(0), None)
 
 
 # Cache for the digital-contract spend map (one expensive Checkbook Parquet scan,
@@ -171,7 +193,14 @@ _spend_populating: bool = False  # guards against concurrent background scans
 # The underlying query scans many S3 Parquet files; data refreshes daily.
 _transactions_cache: Dict[str, Any] = {}
 TRANSACTIONS_CACHE_TTL = 86400  # 24 hours
-_TRANSACTIONS_CACHE_MAX = 500   # cap entries (agency × params combinations)
+# 500 -> 2,000 (2026-10-18): replaying 72h of requests, 500 entries served 17.8% of
+# them from the cache and 2,000 served 20.9%; a 10-row widget payload is ~1 KB, a
+# 50-row page ~25 KB, so 2,000 is at most ~50 MB.
+_TRANSACTIONS_CACHE_MAX = 2000
+# The longest one transactions or facets query may run (duckpool.timed_cursor). Under
+# nginx's 120s and the page's own 30s wait, so a slow query answers 503 quickly
+# instead of holding a DuckDB worker until the gateway times out.
+TRANSACTIONS_QUERY_SECONDS = float(os.environ.get("TRANSACTIONS_QUERY_SECONDS", "25"))
 
 # Facet lists (distinct agencies / categories / industries + counts) and dashboard
 # top-N widgets. Both scan the S3 Parquet, so cache per fiscal-year for 24h.
@@ -206,9 +235,11 @@ def _persistent_spending_connection():
         # 1 GB forced heavy spilling that pushed cold spending/top to ~16s. 2 GB +
         # ~0.25 GB Python stays well under the 3 GB cap; it spills beyond that.
         con.execute("SET memory_limit='2GB'; SET threads=2;")
-        # Keep S3 file metadata/footers cached between requests. Wrapped defensively
-        # since setting names vary across DuckDB versions.
-        for pragma in ("SET enable_http_metadata_cache=true;", "SET enable_object_cache=true;"):
+        # Keep remote file metadata cached between requests. Wrapped defensively
+        # since setting names vary across DuckDB versions. (`enable_object_cache`
+        # was dropped with DuckDB 1.5: documented there as a legacy no-op; Parquet
+        # metadata caching is `enable_external_file_cache`, on by default.)
+        for pragma in ("SET enable_http_metadata_cache=true;",):
             try:
                 con.execute(pragma)
             except Exception as exc:  # noqa: BLE001
@@ -237,6 +268,10 @@ async def prewarm_transactions_metadata():
         files = get_spending_files(None)  # default 5 recent years — reads footers only
         con.execute(f"SELECT COUNT(*) FROM read_parquet({files})").fetchone()
         con.close()
+        # The distinct values a substring filter is matched against (_resolve_text_filters):
+        # ~1.2s for all four columns, so no reader's first search pays it.
+        for col in _TEXT_COLS:
+            _values_like(files, col, "")
 
     try:
         logger.info("[cache] Pre-warming transactions metadata + dashboard...")
@@ -304,6 +339,20 @@ def _local_spending_years() -> list:
     return sorted(out, reverse=True)
 
 
+DEFAULT_SPENDING_YEARS = 5
+
+
+def default_spending_years() -> list:
+    """The Spending pages' default window: the NEWEST five fiscal years in the lake,
+    newest first. ⚠ It was the literal [2026 … 2022], so FY2027, the current year,
+    sat on disk from July and no default read included it (found 2026-10-08). Local
+    mode reads the years from disk, so the window moves on its own when a new FY is
+    ingested; S3 mode falls back to the static chunk map."""
+    years = (_local_spending_years() if _spending_base_is_local() else []) \
+        or sorted(_CHUNKS_PER_YEAR.keys(), reverse=True)
+    return sorted(years, reverse=True)[:DEFAULT_SPENDING_YEARS]
+
+
 def get_spending_files(fiscal_year: int = None, all_years: bool = False) -> str:
     """Return a DuckDB read_parquet() file argument (a `[...]` list literal) for the
     requested fiscal year(s). S3 mode enumerates chunk files; local mode globs each
@@ -317,8 +366,8 @@ def get_spending_files(fiscal_year: int = None, all_years: bool = False) -> str:
         years = (_local_spending_years() if _spending_base_is_local() else []) \
             or sorted(_CHUNKS_PER_YEAR.keys(), reverse=True)
     else:
-        # Default to recent 5 years for performance.
-        years = [2026, 2025, 2024, 2023, 2022]
+        # The newest five fiscal years on disk, for performance (default_spending_years).
+        years = default_spending_years()
 
     base = SPENDING_DATA_BASE
     if _spending_base_is_local():
@@ -356,11 +405,12 @@ def _get_checkbook_summary() -> dict:
     try:
         total_row = con.execute(
             f"SELECT SUM(TRY_CAST(check_amount AS DOUBLE)) as t, COUNT(*) as c "
-            f"FROM read_parquet({files})"
+            f"FROM read_parquet({files}) WHERE {spendgrain.CITY_PAYMENT}"
         ).fetchone()
         yearly = con.execute(
             f"SELECT fiscal_year, SUM(TRY_CAST(check_amount AS DOUBLE)) as t, COUNT(*) as c "
-            f"FROM read_parquet({files}) GROUP BY fiscal_year ORDER BY fiscal_year"
+            f"FROM read_parquet({files}) WHERE {spendgrain.CITY_PAYMENT} "
+            f"GROUP BY fiscal_year ORDER BY fiscal_year"
         ).fetchall()
         return {
             'total': total_row[0] if total_row else 0,
@@ -395,56 +445,88 @@ async def get_dashboard_stats():
     try:
         async def _query_oce_stats():
             stats_local = {}
-            r = await PostgresModelAsync.select_safe("SELECT count(*) as c FROM contracts")
-            stats_local['contracts'] = r[0]['c'] if r else 0
+            # ⚠⚠ ONE ROW PER CONTRACT, COMMITTED MONEY APART FROM REGISTERED AMOUNTS
+            # (audit B2, 2026-10-20). `contracts` holds one row per AMENDMENT, and a
+            # master agreement's figure is a REGISTERED AMOUNT, not money committed.
+            # This read `count(*)` (63,022 amendment rows as "Contracts") and
+            # `SUM(award_amount)` over every row, masters included, and ordered each
+            # chart `ORDER BY total DESC`, which sorts NULL first: the Top Vendors
+            # chart drew eight vendors at $0. Every figure below is over
+            # `contractgrain.current_sql()` (each contract once), REGISTERED contracts
+            # only (the site's rule: a row with no contract_id is still in approval).
+            cur = contractgrain.current_sql()
+            master = contractkind.sql_is_master('contract_id')
+            committed = (f"(CASE WHEN ({master}) OR NOT ({contractgrain.REGISTERED}) THEN NULL "
+                         f"ELSE {contractgrain.VALUE} END)")
+            r = await PostgresModelAsync.select_safe(
+                f"SELECT {contractgrain.money_columns(master)} FROM ({cur}) c")
+            row = r[0] if r else {}
+            stats_local['contracts'] = int(row.get('contract_count') or 0)
+            stats_local['committed_count'] = (int(row.get('contract_count') or 0)
+                                              - int(row.get('ceiling_count') or 0))
+            stats_local['committed'] = float(row.get('committed') or 0)
+            # Stated apart, never added to `committed`.
+            stats_local['registered_amount'] = float(row.get('ceiling') or 0)
+            stats_local['registered_amount_count'] = int(row.get('ceiling_count') or 0)
             r = await PostgresModelAsync.select_safe("SELECT count(*) as c FROM solicitations")
             stats_local['solicitations'] = r[0]['c'] if r else 0
             r = await PostgresModelAsync.select_safe("SELECT count(*) as c FROM vendors")
             stats_local['vendors'] = r[0]['c'] if r else 0
-            r = await PostgresModelAsync.select_safe("SELECT count(DISTINCT agency) as c FROM contracts WHERE agency IS NOT NULL AND agency != ''")
-            ag1 = r[0]['c'] if r else 0
-            r = await PostgresModelAsync.select_safe("SELECT count(DISTINCT \"Agency\") as c FROM solicitations WHERE \"Agency\" IS NOT NULL AND \"Agency\" != ''")
-            ag2 = r[0]['c'] if r else 0
-            stats_local['agencies'] = max(ag1, ag2)
+            # ⚠ AGENCIES ARE ORGANISATIONS, not spellings (audit 2026-10-20): the
+            # distinct strings of each table, counted through agencyalias.
+            r = await PostgresModelAsync.select_safe("SELECT DISTINCT agency AS a FROM contracts WHERE agency IS NOT NULL AND agency != ''")
+            ag1 = [x['a'] for x in (r or [])]
+            r = await PostgresModelAsync.select_safe("SELECT DISTINCT \"Agency\" AS a FROM solicitations WHERE \"Agency\" IS NOT NULL AND \"Agency\" != ''")
+            ag2 = [x['a'] for x in (r or [])]
+            ag_ident = await agencyalias.identities(PostgresModelAsync, ag1 + ag2, logger)
+            stats_local['agencies'] = max(agencyalias.identity_count(ag_ident, ag1),
+                                          agencyalias.identity_count(ag_ident, ag2))
 
-            r = await PostgresModelAsync.select_safe("SELECT COALESCE(SUM(award_amount), 0) as total FROM contracts")
-            stats_local['awarded'] = float(r[0]['total']) if r else 0
+            async def _top(col, n, src=None, merge=None):
+                # ⚠ EVERY spelling is fetched and merged on identity BEFORE the cut to n
+                # (audit E): one organisation, supplier or route is one bar. `merge` is
+                # 'agency' (agencyalias), 'vendor' (vendorids.group_key) or 'route'
+                # (procmethod.route); committed money, one row per contract (audit B2).
+                rows = await PostgresModelAsync.select_safe(f"""
+                    SELECT {col} AS label, SUM({committed}) AS total
+                    FROM {src or f'({cur}) c'}
+                    WHERE {col} IS NOT NULL AND {col} != ''
+                    GROUP BY {col}
+                    HAVING SUM({committed}) > 0
+                """)
+                rows = [dict(r) for r in (rows or [])]
+                if merge == 'agency':
+                    rows = await agencyalias.group_by_org(PostgresModelAsync, rows, 'label', ['total'], logger)
+                elif merge in ('vendor', 'route'):
+                    vmap_ = await vendorids.unique_map(PostgresModelAsync, logger) if merge == 'vendor' else None
+                    groups = {}
+                    for r in rows:
+                        k = (vendorids.group_key(r['label'], vendor_ids=vmap_) if merge == 'vendor'
+                             else procmethod.route(r['label']))
+                        g = groups.setdefault(k, {'label': r['label'] if merge == 'vendor' else k, 'total': 0.0})
+                        g['total'] += float(r['total'] or 0)
+                    rows = list(groups.values())
+                rows = sorted(rows, key=lambda r: (-float(r['total'] or 0), str(r['label'])))[:int(n)]
+                return [{'label': str(r['label'])[:30], 'value': float(r['total'] or 0)} for r in rows]
 
-            # Top agencies by spending
-            rows = await PostgresModelAsync.select_safe("""
-                SELECT agency, SUM(award_amount) as total
-                FROM contracts
-                WHERE agency IS NOT NULL AND agency != ''
-                GROUP BY agency ORDER BY total DESC LIMIT 8
-            """)
-            stats_local['agencies_chart'] = [{'label': r['agency'][:30], 'value': float(r['total'] or 0)} for r in (rows or [])]
-
-            # Top vendors by spending
-            rows = await PostgresModelAsync.select_safe("""
-                SELECT vendor_name, SUM(award_amount) as total
-                FROM contracts
-                WHERE vendor_name IS NOT NULL AND vendor_name != ''
-                GROUP BY vendor_name ORDER BY total DESC LIMIT 8
-            """)
-            stats_local['vendors_chart'] = [{'label': r['vendor_name'][:30], 'value': float(r['total'] or 0)} for r in (rows or [])]
-
-            # Industries by spending
-            rows = await PostgresModelAsync.select_safe("""
-                SELECT industry, COUNT(*) as count, SUM(award_amount) as total
-                FROM contracts
-                WHERE industry IS NOT NULL AND industry != ''
-                GROUP BY industry ORDER BY total DESC LIMIT 10
-            """)
-            stats_local['industries_chart'] = [{'label': r['industry'][:30], 'value': float(r['total'] or 0)} for r in (rows or [])]
-
-            # Procurement methods by spending
-            rows = await PostgresModelAsync.select_safe("""
-                SELECT procurement_method, COUNT(*) as count, SUM(award_amount) as total
-                FROM contracts
-                WHERE procurement_method IS NOT NULL AND procurement_method != ''
-                GROUP BY procurement_method ORDER BY total DESC LIMIT 10
-            """)
-            stats_local['methods_chart'] = [{'label': r['procurement_method'][:30], 'value': float(r['total'] or 0)} for r in (rows or [])]
+            # Committed money by agency / vendor / industry / method.
+            stats_local['agencies_chart'] = await _top('agency', 8, merge='agency')
+            stats_local['vendors_chart'] = await _top('vendor_name', 8, merge='vendor')
+            stats_local['industries_chart'] = await _top('industry', 10)
+            # ⚠ A contract's METHOD is its BASE row's (contractgrain.BASE_ROW): the
+            # surviving current row is often a revision whose method reads "Amendment"
+            # or "Construction Change Order", which is not how the contract was bought.
+            # A contract whose PASSPort file holds only revisions (#628: its value is
+            # Checkbook's) has no method on record, and says so.
+            key = contractgrain.KEY
+            revisions = ", ".join(f"'{m}'" for m in contractgrain.REVISION_METHODS)
+            by_base = (f"(SELECT c.*, coalesce(b.base_method, CASE WHEN coalesce(c.procurement_method, '') "
+                       f"IN ({revisions}) THEN 'Method not on record' ELSE c.procurement_method END) AS method "
+                       f"FROM ({contractgrain.current_sql(with_key=True)}) c LEFT JOIN ("
+                       f"SELECT DISTINCT ON ({key}) {key} AS k, procurement_method AS base_method "
+                       f"FROM contracts WHERE {contractgrain.BASE_ROW} "
+                       f"ORDER BY {key}, award_amount DESC NULLS LAST) b ON b.k = c.contract_key) c")
+            stats_local['methods_chart'] = await _top('method', 10, by_base, merge='route')
 
             return stats_local
 
@@ -453,10 +535,11 @@ async def get_dashboard_stats():
         stats['vendors'] = oce_stats['vendors']
         stats['solicitations'] = oce_stats['solicitations']
         stats['agencies'] = oce_stats['agencies']
-        stats['awarded'] = oce_stats['awarded']
+        for k in ('committed', 'committed_count', 'registered_amount', 'registered_amount_count'):
+            stats[k] = oce_stats[k]
     except Exception as e:
         logger.error(f"OCE stats query failed: {exc_str(e)}")
-        stats = {'contracts': 0, 'vendors': 0, 'solicitations': 0, 'agencies': 0, 'awarded': 0}
+        stats = {'contracts': 0, 'vendors': 0, 'solicitations': 0, 'agencies': 0}
         oce_stats = {}
     
     # Total Spending (from Checkbook S3 Parquet - actual payments)
@@ -466,8 +549,10 @@ async def get_dashboard_stats():
         stats['transactions'] = checkbook['transactions']
     except Exception:
         checkbook = {'total': 0, 'transactions': 0, 'by_year': []}
-        stats['spending'] = stats.get('awarded', 0)
-        stats['transactions'] = 0
+        # Unknown, never another measure: this fell back to the contracts' award
+        # total, so a failed lake read would have published awards as "Total Spending".
+        stats['spending'] = None
+        stats['transactions'] = None
     
     # Spending Over Time (Checkbook)
     time_data = {'labels': [], 'values': []}
@@ -547,6 +632,25 @@ async def refresh_digital_reform_cache():
     except Exception as e:
         logger.error(f"[cache] Failed to warm digital reform cache: {exc_str(e)}")
 
+# ⚠ A page size comes from the caller, so every paged listing clamps it here
+# before it reaches SQL or a division. `limit=0` used to divide by zero at
+# `math.ceil(total / limit)` (a 500) and `limit=10**7` asked Postgres for every
+# row in one response. The ceiling sits above the largest limit any Databook
+# caller sends (the app's /oce/agencies asks for 50; every other caller takes
+# the default), so no page loses rows. Guarded by test_listing_limits_clamped.py.
+_LIST_LIMIT_MAX = 500
+_TRANSACTIONS_LIMIT_MAX = 100  # the Parquet scan's existing ceiling
+
+
+def _clamp_limit(limit, hi: int = _LIST_LIMIT_MAX) -> int:
+    """A caller's page size bounded to 1..hi (a non-number reads as 1)."""
+    try:
+        n = int(limit)
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(n, hi))
+
+
 @router.get("/vendors")
 async def list_vendors(
     page: int = 1, 
@@ -560,6 +664,7 @@ async def list_vendors(
     filter: Optional[str] = None, 
     tag: Optional[str] = None
 ):
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
     
     where_clauses = []
@@ -603,16 +708,21 @@ async def list_vendors(
     sql_order = 'DESC' if order == 'desc' else 'ASC'
     
     # Use CTE for O(n+m) performance instead of O(n*m) correlated subqueries
+    # ⚠ ONE ROW PER CONTRACT, REGISTERED ONLY, CEILINGS APART (contractgrain.money_columns).
+    # This counted AMENDMENT rows as contracts and summed every row's award, master
+    # ceilings included (2026-10-05). `total_awarded` keeps its key: committed money.
     data_sql = f"""
-        WITH vendor_stats AS (
-            SELECT vendor_name, COUNT(*) as contract_count, COALESCE(SUM(award_amount), 0) as total_awarded
-            FROM contracts WHERE vendor_name IS NOT NULL GROUP BY vendor_name
+        WITH g AS ({contractgrain.current_sql("WHERE vendor_name IS NOT NULL")}),
+        vendor_stats AS (
+            SELECT vendor_name, {contractgrain.money_columns(contractkind.sql_is_master('contract_id'))}
+            FROM g GROUP BY vendor_name
         )
-        SELECT v.*, COALESCE(vs.contract_count, 0) as contract_count, COALESCE(vs.total_awarded, 0) as total_awarded
+        SELECT v.*, COALESCE(vs.contract_count, 0) as contract_count, COALESCE(vs.committed, 0) as total_awarded,
+               COALESCE(vs.ceiling, 0) as total_ceiling, COALESCE(vs.ceiling_count, 0) as ceiling_count
         FROM vendors v
         LEFT JOIN vendor_stats vs ON vs.vendor_name = v."Vendor Name"
         {where_str}
-        ORDER BY {sql_sort} {sql_order}
+        ORDER BY {sql_sort} {sql_order}, v.ctid
         LIMIT ${param_idx} OFFSET ${param_idx+1}
     """
     
@@ -654,7 +764,7 @@ async def _notices_for_epins(epins: list) -> list:
                    "TypeOfNoticeDescription" AS type, "StartDate" AS date
             FROM crol
             WHERE trim("PIN") = ANY($1)
-            ORDER BY start_date_parsed DESC NULLS LAST
+            ORDER BY start_date_parsed DESC NULLS LAST, ctid
             LIMIT 25
             """,
             [clean],
@@ -835,7 +945,7 @@ async def _passport_profile(vendor_name: str) -> Optional[dict]:
                   symbol, for_profit, duns, revenue
            FROM vendor_entity_summary WHERE vendor_name_norm = $1
            ORDER BY (duns IS NOT NULL) DESC, (telephone IS NOT NULL) DESC,
-                    (address1 IS NOT NULL) DESC
+                    (address1 IS NOT NULL) DESC, ctid
            LIMIT 1""", [key])
 
     principals = await q(
@@ -847,23 +957,28 @@ async def _passport_profile(vendor_name: str) -> Optional[dict]:
 
     eval_summary = await q(
         """SELECT rating, count(*) AS n,
-                  count(DISTINCT agency) AS agencies,
+                  array_agg(DISTINCT agency) AS agency_names,
                   max(eval_date) AS latest
            FROM vendor_evaluations WHERE vendor_name_norm = $1
            GROUP BY rating""", [key])
+    # ⚠ AGENCIES are organisations, not spellings (audit 2026-10-20).
+    ev_ident = await agencyalias.identities(
+        PostgresModelAsync, [a for r in (eval_summary or []) for a in (r.get("agency_names") or [])], logger)
+    eval_summary = [{**dict(r), "agencies": agencyalias.identity_count(ev_ident, r.get("agency_names") or [])}
+                    for r in (eval_summary or [])]
 
     eval_rows = await q(
         f"""SELECT agency, contract_id, purpose, eval_date, start_date,
                    end_date, rating
             FROM vendor_evaluations WHERE vendor_name_norm = $1
-            ORDER BY eval_date DESC NULLS LAST
+            ORDER BY eval_date DESC NULLS LAST, ctid
             LIMIT {_EVAL_DETAIL_LIMIT}""", [key])
 
     related = await q(
         f"""SELECT related_entity_name, relationship, city, state, country
             FROM vendor_related_entities WHERE vendor_name_norm = $1
               AND related_entity_name IS NOT NULL
-            ORDER BY relationship, related_entity_name
+            ORDER BY relationship, related_entity_name, ctid
             LIMIT {_RELATED_LIMIT}""", [key])
     related_total = await q(
         "SELECT count(*) AS n FROM vendor_related_entities "
@@ -873,7 +988,7 @@ async def _passport_profile(vendor_name: str) -> Optional[dict]:
         f"""SELECT type, other_name, from_date, to_date
             FROM vendor_other_names WHERE vendor_name_norm = $1
               AND other_name IS NOT NULL
-            ORDER BY (to_date = 'Present') DESC, type, other_name
+            ORDER BY (to_date = 'Present') DESC, type, other_name, ctid
             LIMIT {_OTHER_NAMES_LIMIT}""", [key])
 
     if not (entity_rows or principals or eval_summary or related or other_names):
@@ -977,7 +1092,7 @@ async def _passport_profile(vendor_name: str) -> Optional[dict]:
 #   * matching is by normalized name (no shared id), 43% of vendors.
 _DOS_SQL = """
     SELECT dos_id, entity_name, entity_type, jurisdiction, county,
-           initial_filing_date, registered_agent, process_name, process_address
+           initial_filing_date, registered_agent, process_name, process_address, derived_at
     FROM dos_entity_enrichment
     WHERE passport_supplier_id = $1 AND dos_id IS NOT NULL
     LIMIT 1
@@ -1023,6 +1138,10 @@ async def _dos_profile(supplier_id: str) -> Optional[dict]:
         "process_name": (r.get("process_name") or "").strip(),
         "process_address": (r.get("process_address") or "").strip(),
         "lookup_url": "https://apps.dos.ny.gov/publicInquiry/",
+        # When build_dos_crosswalk.py matched this record (a batch job, not a daily
+        # load): the "as of" a reader of the record is owed (procurement plan P2.3).
+        "as_of": (r["derived_at"].date().isoformat() if hasattr(r.get("derived_at"), "date")
+                  else str(r.get("derived_at") or "")[:10]),
     }
 
 
@@ -1056,7 +1175,7 @@ async def _doing_business_profile(supplier_id: str) -> Optional[dict]:
                                           WHEN 'Owner' THEN 1
                                           WHEN 'Senior manager' THEN 2
                                           WHEN 'Lobbyist' THEN 3 ELSE 4 END,
-                        p.full_name""", [supplier_id])
+                        p.full_name, p.ctid""", [supplier_id])
     except Exception as exc:  # noqa: BLE001 — absent on a fresh env
         logger.warning(f"[oce] Doing Business lookup failed for {supplier_id}: {exc}")
         return None
@@ -1202,7 +1321,7 @@ async def get_vendor(id: str, response: Response):
         "  FROM contracts WHERE vendor_name = $1 "
         "  ORDER BY coalesce(contract_id, 'row:' || ctid::text), "
         "           current_amount DESC NULLS LAST, award_amount DESC NULLS LAST"
-        ") x ORDER BY award_amount DESC NULLS LAST", [v['Vendor Name']])
+        f") x ORDER BY {contractgrain.VALUE} DESC NULLS LAST", [v['Vendor Name']])
 
     # Checkbook ACTUALS for this vendor's contracts, via the #20 normalized-id
     # crosswalk — the same in-process map /oce/contracts already uses. The vendor
@@ -1210,33 +1329,39 @@ async def get_vendor(id: str, response: Response):
     # though contracts, agencies and NYCHA all show it.
     spend_map = await _get_contract_spend_map()
     _spend_cache_headers(response, spend_map)
-    awarded = paid = 0.0
-    # ⚠ Master-agreement ceilings, kept SEPARATE from awarded money. A master
-    # carries no payments under its own id (measured: 0 of 57 on the renewal
-    # queue, against 88% of ordinary contracts), so counting its ceiling in the
-    # denominator of `pct_used` understates utilisation for every vendor holding
-    # one — ACCENTURE's book alone carries $52.5M of it. See modules/contractkind.
-    ceiling = 0.0
-    ceiling_count = 0
+    # ⚠⚠ THE CITYWIDE VENDORS LIST'S OWN NUMBERS (contractgrain.money_columns), so the
+    # profile and the list agree by construction. This summed `award_amount`: the
+    # ORIGINAL award, $0 where the contract's current row is an amendment, and
+    # unregistered rows counted as awarded. Measured 2026-10-05 over 7,300 vendors:
+    # 3,237 figures moved, 233 from $0, $144.96B -> $158.29B; NYCEDC's $2,093M was
+    # two In Progress rows (now `in_approval`) beside $12.3B of master limits.
+    money = (await PostgresModelAsync.select_safe(
+        f"SELECT {contractgrain.money_columns(contractkind.sql_is_master('contract_id'))}, "
+        f"COUNT(*) FILTER (WHERE NOT ({contractgrain.REGISTERED})) AS in_approval_count, "
+        f"COALESCE(SUM({contractgrain.VALUE}) FILTER (WHERE NOT ({contractgrain.REGISTERED})), 0) AS in_approval "
+        f"FROM ({contractgrain.current_sql('WHERE vendor_name = $1')}) g",
+        [v['Vendor Name']]) or [{}])[0]
+    awarded = float(money.get('committed') or 0)
+    ceiling = float(money.get('ceiling') or 0)
+    ceiling_count = int(money.get('ceiling_count') or 0)
+    paid = 0.0
     payments = 0
     for c in (contracts or []):
+        cur, awd = c.get('current_amount'), c.get('award_amount')
+        value = float(cur) if cur is not None else (float(awd) if awd is not None else None)
+        c['value'] = value
         key = _normalize_contract_id(c.get('normalized_contract_id') or c.get('contract_id'))
-        _add_contract_spend(c, spend_map.get(key) if key else None)
+        _add_contract_spend(c, spend_map.get(key) if key else None, available=bool(spend_map), amount=value)
         paid += c.get('spent_to_date') or 0.0
         payments += c.get('payment_count') or 0
-        # Per-row, so the Contracts list can label a ceiling instead of rendering
-        # it identically to committed money.
-        is_ceiling = contractkind.is_master(c.get('contract_id'))
-        c['amount_kind'] = 'ceiling' if is_ceiling else 'committed'
-        try:
-            amt = float(c.get('award_amount') or 0)
-        except (TypeError, ValueError):
-            amt = 0.0
-        if is_ceiling:
-            ceiling += amt
-            ceiling_count += 1
+        # Per-row, so the Contracts list labels a limit or unsigned paper instead
+        # of rendering it identically to committed money.
+        if not c.get('contract_id'):
+            c['amount_kind'] = 'in_approval'
+        elif contractkind.is_master(c.get('contract_id')):
+            c['amount_kind'] = 'ceiling'
         else:
-            awarded += amt
+            c['amount_kind'] = 'committed'
     spend = {
         # `available` is honest about a cold map: _get_contract_spend_map() returns
         # {} on the first call while it populates in the background, and rendering
@@ -1253,6 +1378,9 @@ async def get_vendor(id: str, response: Response):
         # established this convention: name the key `ceiling` so it resists
         # being summed with money.
         "ceiling": ceiling, "ceiling_count": ceiling_count,
+        # Unregistered rows: in approval, never committed (contractgrain.REGISTERED).
+        "in_approval": float(money.get('in_approval') or 0),
+        "in_approval_count": int(money.get('in_approval_count') or 0),
     }
 
     # SBS certified-business profile (what the firm does, contact, capacity, past
@@ -1283,6 +1411,7 @@ async def get_vendor(id: str, response: Response):
     # crosswalk table and the NYCHA lake are optional (fresh envs), and a hiccup
     # here must never break the vendor profile.
     nycha = None
+    names = []
     try:
         xw = await PostgresModelAsync.select_safe(
             "SELECT nycha_vendor_name, confidence, match_score FROM nycha_vendor_crosswalk "
@@ -1301,6 +1430,11 @@ async def get_vendor(id: str, response: Response):
                          **act}
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[oce] NYCHA vendor activity lookup failed for {id}: {exc}")
+        # A failed read is not "no NYCHA activity" (review 2026-11-20 M12): when the vendor IS
+        # crosswalked, say the section could not be loaded, and keep this answer out of every cache.
+        if names:
+            nycha = {"names": names, "read_failed": True}
+            response.headers["Cache-Control"] = "no-store"
 
     # Is this vendor also a civic actor in the org register? (Track B.) Measured
     # 2026-07-31: 52 of 1,248 orgs are also PASSPort vendors — cultural
@@ -1488,8 +1622,12 @@ def _query_contract_spend_map(target_keys) -> dict:
         f"  SELECT REGEXP_REPLACE(UPPER(contract_id), '[^A-Z0-9]', '', 'g') AS nkey, "
         f"         contract_id, check_amount, issue_date "
         f"  FROM read_parquet({files}) WHERE contract_id IS NOT NULL AND contract_id != ''"
-        f") WHERE nkey IN (SELECT unnest(?::VARCHAR[])) GROUP BY nkey",
-        [list(target_keys)],
+        # City payments only: a sub-vendor row is the prime's money reported on (spendgrain).
+        f"    AND {spendgrain.CITY_PAYMENT}"
+        f") WHERE nkey IN (SELECT unnest(string_split(?, chr(10)))) GROUP BY nkey",
+        # One newline-joined string, not a `?::VARCHAR[]` list: ~40k keys, which
+        # DuckDB 1.5.6 would convert one by one (#1237). Keys are alphanumeric.
+        ["\n".join(str(k) for k in target_keys)],
     ).fetchall()
     con.close()
     out: Dict[str, dict] = {}
@@ -1659,13 +1797,17 @@ async def _program_for_contract(contract_id: str) -> Optional[dict]:
         "agency": m["agency"], "end_date": m["end_date"],
         "value": float(m["value"] or 0), "is_master": bool(m["is_master"]),
     } for m in members]
+    # ⚠ Identities, not spellings (audit 2026-10-20): see agencyalias / vendorids.
+    p_ident = await agencyalias.identities(PostgresModelAsync, [r["agency"] for r in rows_out], logger)
+    p_vmap = await vendorids.unique_map(PostgresModelAsync, logger)
     return {
         "slug": slug,
         "name": rows[0]["program_name"],
         "note": rows[0]["note"] or "",
         "contracts": len(rows_out),
-        "vendors": len({(r["vendor"] or "").strip() for r in rows_out if r["vendor"]}),
-        "agencies": len({(r["agency"] or "").strip() for r in rows_out if r["agency"]}),
+        "vendors": len({vendorids.group_key(r["vendor"], vendor_ids=p_vmap)
+                        for r in rows_out if (r["vendor"] or "").strip()}),
+        "agencies": agencyalias.identity_count(p_ident, [r["agency"] for r in rows_out]),
         "value": sum(r["value"] for r in rows_out if not r["is_master"]),
         "ceiling": sum(r["value"] for r in rows_out if r["is_master"]),
         "members": sorted(rows_out, key=lambda r: -r["value"]),
@@ -1726,9 +1868,11 @@ async def _precomputed_contract_detail(key: str) -> Optional[dict]:
     return {
         "timeline": {"labels": [r["month"] for r in tl],
                      "values": [float(r["total"] or 0) for r in tl]},
-        "vendors": [{"payee": r["payee_name"], "sub_vendor": r["sub_vendor"],
-                     "prime_vendor": r["prime"], "spent": float(r["spent"] or 0),
-                     "payments": int(r["n"] or 0)} for r in pv],
+        # ⚠ The SAME row shape as _query_contract_detail's: the page read
+        # `is_sub_vendor` and the chat `sub_vendor`, and each shape carried only one,
+        # so on prod (this path) the page badged every sub-vendor as a Prime.
+        "vendors": [_payee_row(r["payee_name"], r["sub_vendor"], r["prime"],
+                               r["spent"], r["n"]) for r in pv],
     }
 
 
@@ -1813,9 +1957,27 @@ def _spend_cache_headers(response: Response, spend_map: dict) -> None:
 _EDGE_MAX_AGE = int(os.getenv("API_EDGE_MAX_AGE", "600"))
 
 
-def _add_contract_spend(contract: dict, spend: Optional[dict]) -> dict:
-    """Attach spent_to_date / payment_count / pct_used to a contract row."""
-    award = contract.get("award_amount") or 0
+def _add_contract_spend(contract: dict, spend: Optional[dict], available: bool = True,
+                        amount: Optional[float] = None) -> dict:
+    """Attach spent_to_date / payment_count / pct_used to a contract row.
+
+    ⚠⚠ `available=False` (a COLD map) is not "no payments": every figure is None and
+    the row says `spend_available: False`. Measured 2026-09-30 on a stack without the
+    precomputed `contract_spend` table: after an api restart, 28,878 of 35,014
+    contracts with real Checkbook payments (e.g. $1,030,188,447 on
+    CT1-850-20238807786) were reported as $0.00 spent, 0% used, because a missing
+    map entry was read as 0. Prod fills the map before the first request from
+    `contract_spend`, so there it happens only if that precompute is missing.
+    A WARM map with no entry still means no Checkbook payment matched this contract,
+    which is a real 0 — that case is unchanged. test_cold_spend_map.py."""
+    contract["spend_available"] = bool(available)
+    if not available:
+        for k in ("spent_to_date", "payment_count", "first_payment", "last_payment", "pct_used"):
+            contract[k] = None
+        return contract
+    # `amount` is the caller's value for the denominator (the vendor profile passes
+    # current-else-award); without it, the row's award as before.
+    award = (amount if amount is not None else contract.get("award_amount")) or 0
     try:
         award = float(award)
     except (TypeError, ValueError):
@@ -1827,6 +1989,19 @@ def _add_contract_spend(contract: dict, spend: Optional[dict]) -> dict:
     contract["last_payment"] = spend["last_payment"] if spend else None
     contract["pct_used"] = round(spent / award * 100, 1) if award > 0 else None
     return contract
+
+
+def _payee_row(payee, sub_vendor, prime, spent, n) -> dict:
+    """One row of a contract's payee rollup, from either source (precomputed or live).
+
+    A sub-vendor row is money the PRIME reports paying on, out of its own City
+    payments (modules/spendgrain): `reported_by_prime` says so, and it is never part
+    of the contract's paid figure."""
+    is_sub = (sub_vendor == "Yes")
+    return {"payee": payee, "sub_vendor": "Yes" if is_sub else "No", "is_sub_vendor": is_sub,
+            "reported_by_prime": is_sub,
+            "prime_vendor": (prime if prime and prime != "N/A" else None),
+            "spent": float(spent or 0), "payments": int(n or 0)}
 
 
 def _query_contract_detail(normalized_id: str, first_date: Optional[str],
@@ -1880,15 +2055,18 @@ def _query_contract_detail(normalized_id: str, first_date: Optional[str],
         f"), tl AS ("
         f"  SELECT strftime(TRY_CAST(issue_date AS DATE), '%Y-%m') AS m, "
         f"         COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS t "
-        f"  FROM payments WHERE issue_date IS NOT NULL GROUP BY m"
+        # ⚠ City payments only; the payee rollup below keeps the sub rows, labelled.
+        f"  FROM payments WHERE issue_date IS NOT NULL AND {spendgrain.CITY_PAYMENT} GROUP BY m"
         f"), vn AS ("
         f"  SELECT payee_name, sub_vendor, associated_prime_vendor, "
         f"         COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS spent, COUNT(*) AS n "
-        f"  FROM payments GROUP BY 1, 2, 3 ORDER BY spent DESC LIMIT 25"
+        f"  FROM payments GROUP BY 1, 2, 3 "
+        f"  ORDER BY spent DESC, payee_name, sub_vendor, associated_prime_vendor LIMIT 25"
         f") SELECT "
         f"  (SELECT list({{'m': m, 't': t}} ORDER BY m) FROM tl), "
         f"  (SELECT list({{'p': payee_name, 'sv': sub_vendor, 'pv': associated_prime_vendor, "
-        f"                 's': spent, 'n': n}} ORDER BY spent DESC) FROM vn)",
+        f"                 's': spent, 'n': n}} "
+        f"  ORDER BY spent DESC, payee_name, sub_vendor, associated_prime_vendor) FROM vn)",
         ids
     ).fetchone()
     con.close()
@@ -1898,13 +2076,19 @@ def _query_contract_detail(normalized_id: str, first_date: Optional[str],
     return {
         "timeline": {"labels": [r["m"] for r in timeline],
                      "values": [float(r["t"]) for r in timeline]},
-        "vendors": [
-            {"payee": v["p"], "is_sub_vendor": (v["sv"] == "Yes"),
-             "prime_vendor": (v["pv"] if v["pv"] and v["pv"] != "N/A" else None),
-             "spent": float(v["s"]), "payments": int(v["n"])}
-            for v in vendors
-        ],
+        "vendors": [_payee_row(v["p"], v["sv"], v["pv"], v["s"], v["n"]) for v in vendors],
     }
+
+
+def _row_figure(c: dict) -> Optional[float]:
+    """One contract row's figure, current-else-award (the money rule), or None."""
+    v = c.get('current_amount')
+    if v is None:
+        v = c.get('award_amount')
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _contracts_where(q, agency, status, method, industry, min_amount, max_amount, expense_category=None):
@@ -1926,10 +2110,11 @@ def _contracts_where(q, agency, status, method, industry, min_amount, max_amount
         # expense_category lives in checkbook_contract_meta (Phase D) — filter via the id crosswalk.
         clauses.append(f"normalized_contract_id IN (SELECT normalized_contract_id FROM checkbook_contract_meta WHERE expense_category = ${i})")
         params.append(expense_category); i += 1
+    # The figure the row prints (current-else-award), not the original award.
     if min_amount not in (None, ""):
-        clauses.append(f"award_amount >= ${i}"); params.append(float(min_amount)); i += 1
+        clauses.append(f"coalesce(current_amount, award_amount) >= ${i}"); params.append(float(min_amount)); i += 1
     if max_amount not in (None, ""):
-        clauses.append(f"award_amount <= ${i}"); params.append(float(max_amount)); i += 1
+        clauses.append(f"coalesce(current_amount, award_amount) <= ${i}"); params.append(float(max_amount)); i += 1
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     return where, params, i
 
@@ -1958,6 +2143,29 @@ async def _attach_contract_meta(rows: list) -> None:
         c['award_method'] = m['award_method'] if m else None
 
 
+# ⚠⚠ THE /procurement CONTRACTS EXPLORER IS AT CONTRACT GRAIN (audit B2, 2026-10-20).
+# It listed `contracts` rows, one per AMENDMENT: 63,022 "contracts", the same contract
+# on several rows, and `sort=amount` ordered by `award_amount`, so a master agreement's
+# registered amount (CDW, $3.00B) sorted among committed contracts. Now each contract
+# once (`contractgrain.current_sql()`, filters applied to its current row), each row
+# says its `amount_kind` (the vendor profile's three: committed / ceiling = a master's
+# registered amount / in_approval = no contract_id yet, not committed), and the amount
+# sort is COMMITTED money: masters and rows in approval (NULL there) come after every
+# committed row in either direction.
+_CONTRACT_LIST_FROM = (f"(SELECT c.*, CASE WHEN NOT (c.{contractgrain.REGISTERED}) THEN 'in_approval' "
+                       f"WHEN {contractkind.sql_is_master('c.contract_id')} THEN "
+                       "'ceiling' "   # the payload's code for a registered amount, never shown
+                       f"ELSE 'committed' END AS amount_kind "
+                       f"FROM ({contractgrain.current_sql(with_key=True)}) c) c")
+_CONTRACT_LIST_SORTS = {
+    'amount': (f"(CASE WHEN c.amount_kind = 'committed' "
+               f"THEN {digitalscope.committed_sql('derived', 'c')} END)"),
+    'date': contractterm.sql_date('c.start_date'),
+    'vendor': 'c.vendor_name',
+    'agency': 'c.agency',
+}
+
+
 @router.get("/contracts")
 async def list_contracts(
     response: Response,
@@ -1974,26 +2182,21 @@ async def list_contracts(
     sort: str = 'amount',
     order: str = 'desc'
 ):
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
     where_str, params, param_idx = _contracts_where(q, agency, status, method, industry, min_amount, max_amount, expense_category)
 
-    valid_sorts = {
-        'amount': 'award_amount',
-        'date': 'start_date',
-        'vendor': 'vendor_name',
-        'agency': 'agency'
-    }
-    sql_sort = valid_sorts.get(sort, 'award_amount')
+    sql_sort = _CONTRACT_LIST_SORTS.get(sort, _CONTRACT_LIST_SORTS['amount'])
     sql_order = 'ASC' if order == 'asc' else 'DESC'
-    
+
     data_sql = f"""
-        SELECT * FROM contracts
+        SELECT * FROM {_CONTRACT_LIST_FROM}
         {where_str}
-        ORDER BY {sql_sort} {sql_order}
+        ORDER BY {sql_sort} {sql_order} NULLS LAST, contract_key
         LIMIT ${param_idx} OFFSET ${param_idx+1}
     """
-    
-    count_sql = f"SELECT count(*) as c FROM contracts {where_str}"
+
+    count_sql = f"SELECT count(*) as c FROM {_CONTRACT_LIST_FROM} {where_str}"
     
     rows = await PostgresModelAsync.select_safe(data_sql, params + [limit, offset])
     total_res = await PostgresModelAsync.select_safe(count_sql, params)
@@ -2004,12 +2207,15 @@ async def list_contracts(
     _spend_cache_headers(response, spend_map)
     for c in (rows or []):
         key = _normalize_contract_id(c.get('normalized_contract_id') or c.get('contract_id'))
-        _add_contract_spend(c, spend_map.get(key) if key else None)
+        _add_contract_spend(c, spend_map.get(key) if key else None, available=bool(spend_map), amount=_row_figure(c))
     # Join purpose / expense_category / award_method (Checkbook meta, Phase D).
     await _attach_contract_meta(rows or [])
 
     return {
         "data": rows,
+        # False while the spend map is cold: every row's spend figures are None,
+        # never 0 (see _add_contract_spend).
+        "spend_available": bool(spend_map),
         "total": total,
         "page": page,
         "pages": math.ceil(total / limit)
@@ -2024,33 +2230,46 @@ async def export_contracts(
     min_amount: Optional[float] = None, max_amount: Optional[float] = None,
     sort: str = 'amount', order: str = 'desc',
 ):
-    """Download the current contract filter set as CSV (with spent-to-date, capped 50k)."""
+    """Download the current contract filter set as CSV (with spent-to-date, capped 50k).
+    The same rows, in the same order, as the explorer (`_CONTRACT_LIST_FROM`)."""
     where_str, params, _ = _contracts_where(q, agency, status, method, industry, min_amount, max_amount, expense_category)
-    sql_sort = {'amount': 'award_amount', 'date': 'start_date', 'vendor': 'vendor_name', 'agency': 'agency'}.get(sort, 'award_amount')
+    sql_sort = _CONTRACT_LIST_SORTS.get(sort, _CONTRACT_LIST_SORTS['amount'])
     sql_order = 'ASC' if order == 'asc' else 'DESC'
     rows = await PostgresModelAsync.select_safe(
-        f"SELECT contract_id, contract_title, agency, vendor_name, award_amount, status, "
-        f"start_date, end_date, procurement_method, industry, normalized_contract_id "
-        f"FROM contracts {where_str} ORDER BY {sql_sort} {sql_order} NULLS LAST LIMIT 50000",
+        f"SELECT contract_id, contract_title, agency, vendor_name, award_amount, current_amount, "
+        f"amount_kind, status, start_date, end_date, procurement_method, industry, normalized_contract_id "
+        f"FROM {_CONTRACT_LIST_FROM} {where_str} ORDER BY {sql_sort} {sql_order} NULLS LAST, contract_key LIMIT 50000",
         params,
     ) or []
     spend_map = await _get_contract_spend_map()
-    cols = ["contract_id", "title", "agency", "vendor", "award_amount", "spent_to_date",
-            "pct_used", "status", "start_date", "end_date", "method", "industry"]
+    if not spend_map:
+        # ⚠ A COLD MAP IS A 503, NEVER A CSV OF ZEROS. The download goes straight
+        # from the browser to this endpoint and is saved as a file, where "$0.00
+        # spent" reads as a fact (28,878 contracts did, measured 2026-09-30). The map
+        # is filled in about a minute — or immediately, from `contract_spend`, on prod.
+        return Response(
+            content="Spend-to-date is still loading after a restart. Please try the export again in a minute.\n",
+            status_code=503, media_type="text/plain",
+            headers={"Retry-After": "60", "Cache-Control": "no-store"})
+    # `amount` is the row's figure (current-else-award); `amount_kind` says whether it
+    # is committed money, a master agreement's registered amount, or in approval
+    # (not committed). Never sum across kinds.
+    cols = ["contract_id", "title", "agency", "vendor", "amount", "amount_kind", "award_amount",
+            "spent_to_date", "pct_used", "status", "start_date", "end_date", "method", "industry"]
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(cols)
     for c in rows:
         key = _normalize_contract_id(c.get('normalized_contract_id') or c.get('contract_id'))
         sp = spend_map.get(key) if key else None
-        try:
-            award = float(c.get('award_amount') or 0)
-        except (TypeError, ValueError):
-            award = 0.0
+        figure = _row_figure(c)
         spent = float(sp['spent_to_date']) if sp else 0.0
-        pct = round(spent / award * 100, 1) if award > 0 else ''
+        pct = round(spent / figure * 100, 1) if figure else ''
         w.writerow([c.get('contract_id', ''), c.get('contract_title', ''), c.get('agency', ''),
-                    c.get('vendor_name', ''), award, spent, pct, c.get('status', ''),
+                    c.get('vendor_name', ''), '' if figure is None else figure,
+                    {'ceiling': 'registered amount', 'in_approval': 'in approval, not committed'}
+                    .get(c.get('amount_kind'), 'committed'),
+                    c.get('award_amount', ''), spent, pct, c.get('status', ''),
                     c.get('start_date', ''), c.get('end_date', ''),
                     c.get('procurement_method', ''), c.get('industry', '')])
     resp = Response(content=buf.getvalue(), media_type="text/csv", headers={
@@ -2076,6 +2295,7 @@ async def list_solicitations(
     sort: str = 'due_date',
     order: str = 'desc'
 ):
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
     
     where_clauses = []
@@ -2121,7 +2341,7 @@ async def list_solicitations(
     data_sql = f"""
         SELECT * FROM solicitations
         {where_str}
-        ORDER BY {sql_sort} {sql_order} NULLS LAST
+        ORDER BY {sql_sort} {sql_order} NULLS LAST, ctid
         LIMIT ${param_idx} OFFSET ${param_idx+1}
     """
     
@@ -2138,22 +2358,129 @@ async def list_solicitations(
         "pages": math.ceil(total / limit)
     }
 
+async def _contract_row(id: str) -> Optional[dict]:
+    """The CONTRACT behind `id` (a CTR-ID or a Contract ID): its contract-grain row.
+
+    ⚠ `contracts` has one row per AMENDMENT, and this used to return whichever row
+    Postgres read first (no ORDER BY): on prod 2026-10-05 that was not the contract's
+    own row for 8,211 of 9,732 multi-row contracts. CT1-071-20268800049 showed its
+    "Decrease" amendment (award blank, -$60,650,364), so the page read "Award amount
+    $0" for a $75,728,088 award whose running total is $15,077,724.
+
+    Every link into the page means "this contract" (none targets an amendment), so
+    an amendment's CTR-ID resolves to its contract, and the row is the one every
+    list and total uses: modules/contractgrain, the one owner of that rule. A row
+    with no Contract ID is a vehicle still in approval and is its own contract.
+    """
+    hit = await PostgresModelAsync.select_safe(
+        "SELECT * FROM contracts WHERE ctr_id = $1 LIMIT 1", [id])
+    if hit and not hit[0].get("contract_id"):
+        return hit[0]
+    cid = hit[0]["contract_id"] if hit else id
+    rows = await PostgresModelAsync.select_safe(
+        contractgrain.current_sql("WHERE contract_id = $1") + " LIMIT 1", [cid])
+    return rows[0] if rows else None
+
+
+async def _amended_term(contract: dict) -> Optional[dict]:
+    """How amendments changed the contract's term, or None when nothing did.
+
+    The loader (data_scheduler._current_term) writes on every row the contract's
+    CURRENT registered end into `end_date` (NULL when no row is registered) and the
+    end its newest amendment still in approval would set into `pending_end_date`.
+    Lists, totals and the queue read the same two columns. This adds the history:
+
+      original_end_date   the end on the contract's FIRST registered row, when the
+                          current end differs;
+      direction           "extended" | "shortened", current vs original;
+      registration_date   when the amendment now in effect was registered;
+      pending_end_date    as loaded, when it differs from the current end.
+
+    Guarded: a failed lookup is no "Amended term" flag, never a 500.
+    """
+    cid, end = contract.get("contract_id"), contract.get("end_date")
+    pend = contract.get("pending_end_date")
+    if not cid:
+        return None
+    out = {"end_date": end}
+    if pend and pend != end:
+        out["pending_end_date"] = pend
+    if end:
+        reg, rowend = contractterm.sql_date("registration_date"), contractterm.sql_date("row_end_date")
+        try:
+            rows = await PostgresModelAsync.select_safe(
+                f"SELECT (SELECT row_end_date FROM contracts WHERE contract_id = $1 AND {reg} IS NOT NULL "
+                f"        AND {rowend} IS NOT NULL ORDER BY {reg}, length(ctr_id), ctr_id LIMIT 1) AS original, "
+                f"       (SELECT registration_date FROM contracts WHERE contract_id = $1 AND {reg} IS NOT NULL "
+                f"        AND {rowend} IS NOT NULL ORDER BY {reg} DESC, length(ctr_id) DESC, ctr_id DESC LIMIT 1) AS latest_reg",
+                [cid])
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[contract %s] amended term unavailable: %s", cid, exc_str(e))
+            rows = []
+        r = rows[0] if rows else {}
+
+        def ymd(v):
+            try:
+                m, d, y = str(v).split("/")
+                return (int(y), int(m), int(d))
+            except ValueError:
+                return None
+        orig = r.get("original")
+        if orig and orig != end and ymd(orig) and ymd(end):
+            out.update(original_end_date=orig, registration_date=r.get("latest_reg"),
+                       direction="extended" if ymd(end) > ymd(orig) else "shortened")
+    return out if len(out) > 1 else None
+
+
+async def _contract_amendments(contract: dict) -> list:
+    """Every row PASSPort holds for this contract, oldest registration first: the
+    contract's own row and each amendment (the chat's amendment history, P1).
+
+    ⚠ What each row's money MEANS (measured 2026-10-08 on the local copy, and the
+    rule #602 kept): the contract's own row carries the award and the RUNNING
+    TOTAL in `current_amount`; an amendment row carries only its own CHANGE
+    (CT 4557990: $342.2M award, $402.7M running total = the award plus three
+    amendments of $13.2M, $45.4M and $1.9M). So the rows are never summed here or
+    by a reader: `is_contract_row` says which one states the total. A row PASSPort
+    has not registered carries its amount in `pending_amount` (not committed).
+
+    ⚠ `SELECT *` and the ordering in Python, so a database without the term
+    columns (an older local copy, CI's empty stack) still renders the page.
+    """
+    cid = contract.get("contract_id")
+    if not cid:
+        return []
+    rows = await PostgresModelAsync.select_safe(
+        "SELECT * FROM contracts WHERE contract_id = $1 ORDER BY ctr_id LIMIT 200", [cid]) or []
+
+    def ymd(v):
+        m = re.match(r"^(\d{2})/(\d{2})/(\d{4})$", str(v or "").strip())
+        return (int(m.group(3)), int(m.group(1)), int(m.group(2))) if m else (9999, 99, 99)
+
+    def num(v):
+        return float(v) if v is not None else None
+
+    rows.sort(key=lambda r: (ymd(r.get("registration_date")), len(str(r.get("ctr_id") or "")), str(r.get("ctr_id") or "")))
+    own = str(contract.get("ctr_id") or "")
+    return [{
+        "ctr_id": r.get("ctr_id"),
+        "is_contract_row": str(r.get("ctr_id") or "") == own,
+        "registration_date": r.get("registration_date") or None,
+        "status": r.get("status"),
+        "award_amount": num(r.get("award_amount")),
+        "current_amount": num(r.get("current_amount")),
+        "pending_amount": num(r.get("pending_amount")),
+        "row_end_date": r.get("row_end_date") or None,
+    } for r in rows]
+
+
 @router.get("/contract/{id}")
 async def get_contract(id: str, response: Response):
     """Get a single contract by CTR-ID or Contract ID with linked vendor and solicitation."""
-    # Try looking up by ctr_id first, then by contract_id
-    contract_res = await PostgresModelAsync.select_safe(
-        "SELECT * FROM contracts WHERE ctr_id = $1", [id]
-    )
-    if not contract_res:
-        # Try by contract_id (e.g., CT1-846-20268804478)
-        contract_res = await PostgresModelAsync.select_safe(
-            "SELECT * FROM contracts WHERE contract_id = $1", [id]
-        )
-    if not contract_res:
+    contract = await _contract_row(id)
+    if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
-    
-    contract = contract_res[0]
+    contract["term_amended"] = await _amended_term(contract)
     
     # Get linked vendor if vendor_name exists
     vendor = None
@@ -2178,7 +2505,7 @@ async def get_contract(id: str, response: Response):
     key = _normalize_contract_id(contract.get('normalized_contract_id') or contract.get('contract_id'))
     spend_map = await _get_contract_spend_map()
     _spend_cache_headers(response, spend_map)
-    _add_contract_spend(contract, spend_map.get(key) if key else None)
+    _add_contract_spend(contract, spend_map.get(key) if key else None, available=bool(spend_map))
     detail = {"timeline": {"labels": [], "values": []}, "vendors": []}
     if key and spend_map.get(key):
         # ⚠ PRECOMPUTED FIRST. The live DuckDB scan is only 53ms on its own, but
@@ -2209,7 +2536,7 @@ async def get_contract(id: str, response: Response):
             rows = await PostgresModelAsync.select_safe(
                 """SELECT agency, purpose, eval_date, start_date, end_date, rating
                    FROM vendor_evaluations WHERE contract_id_norm = $1
-                   ORDER BY eval_date DESC NULLS LAST LIMIT 25""", [key])
+                   ORDER BY eval_date DESC NULLS LAST, ctid LIMIT 25""", [key])
             evaluations = [{
                 "agency": (r.get("agency") or "").strip(),
                 "purpose": (r.get("purpose") or "").strip(),
@@ -2227,6 +2554,9 @@ async def get_contract(id: str, response: Response):
         "solicitation": solicitation,
         "spend_timeline": detail["timeline"],
         "spend_vendors": detail["vendors"],
+        # Every PASSPort row of this contract (its own row and each amendment): see
+        # _contract_amendments for what each row's money means. Read by the chat.
+        "amendments": await _contract_amendments(contract),
         "evaluations": evaluations,
         "evaluations_as_of": await _passport_as_of() if evaluations else "",
         "related_notices": await _notices_for_epins([contract.get('epin', '')]),
@@ -2271,12 +2601,26 @@ async def get_solicitation(epin: str):
     }
     
     # Get resulting contracts
+    # ⚠ The contracts AWARDED FROM this solicitation (modules/solicitationlink: the
+    # contract EPIN is this 10-char EPIN plus an award suffix; `epin = $1` matched
+    # none, 2026-10-05), one row per contract (contractgrain), largest first.
+    where = "WHERE " + solicitationlink.contracts_where("$1")
     contracts = await PostgresModelAsync.select_safe(
-        "SELECT * FROM contracts WHERE epin = $1 ORDER BY award_amount DESC", [epin]
-    )
+        f"SELECT * FROM ({contractgrain.current_sql(where)}) g "
+        f"ORDER BY {contractgrain.VALUE} DESC NULLS LAST, contract_id", [epin]
+    ) or []
+    for c in contracts:
+        c['amount_kind'] = 'ceiling' if contractkind.is_master(c.get('contract_id')) else 'committed'
     
-    # Calculate stats
-    total_awarded = sum(c.get('award_amount', 0) or 0 for c in contracts)
+    # Calculate stats. ⚠ One row per contract, registered, ceilings apart: the list
+    # above holds every AMENDMENT, and summing its awards counted a contract once
+    # per amendment and added master ceilings in (2026-10-05).
+    tot = await PostgresModelAsync.select_safe(
+        f"SELECT {contractgrain.money_columns(contractkind.sql_is_master('contract_id'))} "
+        f"FROM ({contractgrain.current_sql(where)}) g", [epin]) or [{}]
+    total_awarded = float(tot[0].get('committed') or 0)
+    total_ceiling = float(tot[0].get('ceiling') or 0)
+    contract_total = int(tot[0].get('contract_count') or 0)
 
     # Related City Record notices — the notice PIN prefixes this 10-char EPIN.
     # Live join (no stored crosswalk: CROL refreshes daily). Guarded so a missing
@@ -2291,7 +2635,7 @@ async def get_solicitation(epin: str):
                        "TypeOfNoticeDescription" AS type, "StartDate" AS date
                 FROM crol
                 WHERE left(trim("PIN"), 10) = $1
-                ORDER BY start_date_parsed DESC NULLS LAST
+                ORDER BY start_date_parsed DESC NULLS LAST, ctid
                 LIMIT 25
                 """,
                 [epin.strip()],
@@ -2312,8 +2656,11 @@ async def get_solicitation(epin: str):
         "contracts": contracts or [],
         "related_notices": related_notices,
         "stats": {
-            "contract_count": len(contracts),
-            "total_awarded": total_awarded
+            # Contracts, not amendment rows (the list above shows every amendment).
+            "contract_count": contract_total,
+
+            "total_awarded": total_awarded,
+            "total_ceiling": total_ceiling
         }
     }
 
@@ -2369,16 +2716,25 @@ def _scan_contract_spend(normed_ids: list) -> dict:
         return {}
     con = _persistent_spending_connection().cursor()
     files = get_spending_files(None)  # 5 recent fiscal years
-    # ids are already alnum-only uppercase (normalized_contract_id). Checkbook
-    # contract_ids are un-dashed (e.g. "CT107120268802839"), so a direct
-    # upper(contract_id) match joins them without a costly per-row regex.
-    in_list = ",".join("'" + str(i).replace("'", "") + "'" for i in normed_ids)
-    sql = ("SELECT upper(contract_id) AS n, SUM(TRY_CAST(check_amount AS DOUBLE)) AS s "
+    # ids are already alnum-only uppercase (normalized_contract_id), and the lake
+    # stores Checkbook's ids un-dashed and uppercase (0 rows differ from their
+    # upper(), all 18 years, measured 2026-11-12), so the RAW column matches them.
+    # ⚠⚠ Never `upper(contract_id) IN (<literal list>)`: DuckDB checked each row
+    # against the 3,835 literals one by one, 38.1s for this scan against 0.8s for
+    # the raw column (same 2,867 contracts, same $5,212,137,171.03). It runs in the
+    # background after EVERY api restart on the shared spending connection (2
+    # threads), so for ~3 minutes every lake read queued behind it (16-60s each).
+    # The ids travel as ONE newline-joined string parameter, split inside DuckDB: never
+    # interpolated SQL, and never a `?::VARCHAR[]` list, which DuckDB 1.5.6's Python
+    # client converts element by element (licences: ~77s for 718k ids, #1237).
+    ids = sorted({str(i).upper() for i in normed_ids})
+    sql = ("SELECT contract_id AS n, SUM(TRY_CAST(check_amount AS DOUBLE)) AS s "
            f"FROM read_parquet({files}) "
-           f"WHERE contract_id IS NOT NULL AND upper(contract_id) IN ({in_list}) "
+           f"WHERE contract_id IN (SELECT unnest(string_split(?, chr(10)))) "
+           f"AND {spendgrain.CITY_PAYMENT} "
            "GROUP BY 1")
     try:
-        return {row[0]: float(row[1] or 0) for row in con.execute(sql).fetchall()}
+        return {row[0]: float(row[1] or 0) for row in con.execute(sql, ["\n".join(ids)]).fetchall()}
     finally:
         con.close()
 
@@ -2600,12 +2956,9 @@ def _review_flags(row: dict, days_to_expiry: Optional[int],
     vagencies = int(vs.get("agencies") or 0)
     # ⚠ The threshold tests COMMITTED money, not ceilings. A vendor whose book is
     # mostly master-agreement headroom has not been paid that money and should
-    # not trip a concentration test on it. Falls back to `total` when the split
-    # is absent (an older cached payload) so the flag degrades to its previous
-    # behaviour rather than silently vanishing.
-    vtotal = float(vs.get("total") or 0)
-    vcommitted = float(vs.get("committed_total") if vs.get("committed_total") is not None
-                       else vtotal)
+    # not trip a concentration test on it. No blended `total` is fetched at all
+    # (audit 2026-10-20): a fallback to it was a way back to the blended figure.
+    vcommitted = float(vs.get("committed_total") or 0)
     vceiling = float(vs.get("ceiling_total") or 0)
     if vagencies >= 6 or vcommitted >= 150_000_000 or vcnt >= 25:
         bits = []
@@ -2617,7 +2970,7 @@ def _review_flags(row: dict, days_to_expiry: Optional[int],
         # into the same figure is the defect this whole change exists to end.
         if vceiling >= 10_000_000:
             bits.append(f"a further ${vceiling/1_000_000:.0f}M of master-agreement "
-                        f"ceilings")
+                        f"registered amounts")
         flags.append({"key": "vendor_lock_in", "label": "Vendor lock-in",
                       "reason": "Concentrated dependency — this vendor holds " + ", ".join(bits) + " citywide.",
                       "severity": "info"})
@@ -2640,7 +2993,10 @@ def _review_flags(row: dict, days_to_expiry: Optional[int],
     va = va_stats or {}
     va_cnt = int(va.get("cnt") or 0)
     since = va.get("since")
+    # Committed money only, and the count it covers: a master agreement's registered
+    # amount is not money committed (audit 2026-10-20, H7's class).
     va_total = float(va.get("total") or 0)
+    va_committed_cnt = int(va.get("committed_cnt") if va.get("committed_cnt") is not None else va_cnt)
     agency = row.get("agency") or "this agency"
     if method.lower() in RENEWAL_PROCUREMENT_METHODS or va_cnt >= 4:
         parts = []
@@ -2648,7 +3004,9 @@ def _review_flags(row: dict, days_to_expiry: Optional[int],
             parts.append(f"this award is a “{method}”")
         if va_cnt >= 2:
             tail = f" with {agency}" + (f" since {since}" if since else "")
-            tail += f" (${va_total/1_000_000:.0f}M total)" if va_total >= 1_000_000 else ""
+            if va_total >= 1_000_000:
+                tail += (f" (${va_total/1_000_000:.0f}M committed)" if va_committed_cnt == va_cnt
+                         else f" (${va_total/1_000_000:.0f}M committed on {va_committed_cnt} of them)")
             parts.append(f"{va_cnt} contracts{tail}")
         flags.append({"key": "renewal_chain", "label": "Renewal chain",
                       "reason": "Long-running engagement — " + "; ".join(parts) + ".",
@@ -2701,10 +3059,10 @@ async def digital_reform_search(q: str = "", limit: int = 6):
         fams = await PostgresModelAsync.select_safe(
             """SELECT DISTINCT family, slug FROM license_family
                WHERE family ILIKE $1 AND coalesce(slug,'') <> ''
-               ORDER BY family LIMIT $2""", [like, lim]) or []
+               ORDER BY family, slug LIMIT $2""", [like, lim]) or []
         groups["products"]["rows"] = [
             {"label": r["family"],
-             "url": f"/research/digital-reform/products/{r['slug']}"} for r in fams]
+             "url": f"/sites/digital-services/products/{r['slug']}"} for r in fams]
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[oce] section search: products arm failed: {exc_str(exc)}")
 
@@ -2713,7 +3071,7 @@ async def digital_reform_search(q: str = "", limit: int = 6):
             f"""SELECT c.vendor_name, count(*) AS n
                 FROM {sc.table()} c
                 WHERE {sc.where('c')} AND c.vendor_name ILIKE $1
-                GROUP BY c.vendor_name ORDER BY count(*) DESC LIMIT $2""",
+                GROUP BY c.vendor_name ORDER BY count(*) DESC, c.vendor_name LIMIT $2""",
             [like, lim]) or []
         # ⚠ Keyed on lower(trim(name)), and only names resolving to EXACTLY ONE
         # supplier id are present — 48 names resolve to more than one. A missing
@@ -2734,11 +3092,11 @@ async def digital_reform_search(q: str = "", limit: int = 6):
             f"""SELECT c.agency, count(*) AS n
                 FROM {sc.table()} c
                 WHERE {sc.where('c')} AND c.agency ILIKE $1
-                GROUP BY c.agency ORDER BY count(*) DESC LIMIT $2""",
+                GROUP BY c.agency ORDER BY count(*) DESC, c.agency LIMIT $2""",
             [like, lim]) or []
         groups["agencies"]["rows"] = [
             {"label": r["agency"], "meta": f"{r['n']} technology contracts",
-             "url": "/research/digital-reform/contracts?expiring_agency="
+             "url": "/sites/digital-services/contracts?expiring_agency="
                     + quote_plus(r["agency"])} for r in arows]
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[oce] section search: agencies arm failed: {exc_str(exc)}")
@@ -2749,7 +3107,7 @@ async def digital_reform_search(q: str = "", limit: int = 6):
                 FROM {sc.table()} c
                 WHERE {sc.where('c')}
                   AND (c.contract_title ILIKE $1 OR c.contract_id ILIKE $1)
-                ORDER BY coalesce(c.current_amount, c.award_amount) DESC NULLS LAST
+                ORDER BY coalesce(c.current_amount, c.award_amount) DESC NULLS LAST, c.contract_id
                 LIMIT $2""", [like, lim]) or []
         groups["contracts"]["rows"] = [
             {"label": (r["contract_title"] or r["contract_id"] or "Contract"),
@@ -2781,7 +3139,7 @@ def _master_end(value):
 
 
 @router.get("/digital-reform/masters")
-async def get_digital_reform_masters():
+async def get_digital_reform_masters(org: int = 0):
     """Registered Master Agreements (MA/MMA) in the technology universe — the
     Master Agreements page's index (reorg Phase 1).
 
@@ -2797,39 +3155,99 @@ async def get_digital_reform_masters():
     total (#262/#278). The kind test is contractkind.sql_is_master — a leading-
     alpha run, never a prefix match (startswith("MA") is false for MMA).
     """
-    cache_key = f"dr_masters:{digitalscope.mode()}"
+    # ⚠ An agency slice (`org`) is the masters that agency REGISTERED, not the
+    # ones it buys through: drawdowns sit on other agencies' purchase orders
+    # under their own ids, and nothing links a PO back to its master.
+    agencies = await _ds_agency_spellings_for(org) if org else ()
+    if org and not agencies:
+        return {"available": False, "agency": {"org_id": org, "in_scope": False}}
+    cache_key = f"dr_masters:{digitalscope.mode()}:org{org}"
     cached = _dr_cache_get(cache_key)
     if cached is not None:
         return cached
 
-    sc = await digitalscope.load(PostgresModelAsync, logger)
+    sc = await digitalscope.load(PostgresModelAsync, logger, agencies=agencies)
     if sc.empty:
         return {"available": False}
 
     is_master = contractkind.sql_is_master("c.contract_id")
-    # ⚠ The drawdown lookup is a LEFT JOIN LATERAL … LIMIT 1, never a plain join:
-    # checkbook_contract_meta is keyed on a normalized id and a join that matched
-    # twice would duplicate the agreement. Same rule as #287.
+    # ⚠⚠ REGISTERED ONLY (audit M3, 2026-10-20). The page calls these "registered master
+    # agreements"; 10 of the 203 PASSPort rows were still In Progress / Pending, had no end
+    # date, and were counted as ENDED with their $29.7M inside the registered total. The
+    # filter is on the ROW before the dedup, so an agreement with a registered base and a
+    # pending amendment keeps its registered figure. Those still in approval are counted
+    # apart (`in_approval`), never added.
+    # ⚠⚠ SPENT IS CHECKBOOK'S FIGURE FROM checkbook_master_spent (audit M1), which
+    # refresh_master_orders.py re-checks for every master on this list. It used to come from
+    # checkbook_contract_meta, which holds few masters: 172 of 203 read "not tracked here"
+    # while Checkbook had a figure for 194. A plain LEFT JOIN: master_id is its primary key,
+    # so it cannot duplicate the agreement.
+    registered = masterfigures.sql_registered("c")
     rows = await PostgresModelAsync.select_safe(f"""
-        SELECT * FROM (
+        SELECT m.*, CASE WHEN s.found THEN s.cb_spent_to_date END AS cb_spent_to_date
+        FROM (
             SELECT DISTINCT ON (coalesce(c.contract_id, 'row:' || c.ctid::text))
                    c.contract_id, c.ctr_id, c.contract_title, c.vendor_name,
                    c.agency, c.current_amount, c.award_amount,
-                   c.start_date, c.end_date, k.spent_to_date
+                   c.start_date, c.end_date
             FROM contracts c
-            LEFT JOIN LATERAL (
-                SELECT spent_to_date FROM checkbook_contract_meta
-                 WHERE normalized_contract_id =
-                       regexp_replace(upper(c.contract_id), '[^A-Z0-9]', '', 'g')
-                 LIMIT 1
-            ) k ON true
-            WHERE {sc.where('c')} AND {is_master}
+            WHERE {sc.where('c')} AND {is_master} AND {registered}
             ORDER BY coalesce(c.contract_id, 'row:' || c.ctid::text),
                      c.current_amount DESC NULLS LAST
-        ) m ORDER BY m.current_amount DESC NULLS LAST
+        ) m
+        LEFT JOIN checkbook_master_spent s
+               ON s.master_id = regexp_replace(upper(m.contract_id), '[^A-Z0-9]', '', 'g')
+        ORDER BY m.current_amount DESC NULLS LAST
     """)
     if rows is None:
         return {"available": False}
+    rows = [dict(r, source="passport") for r in rows]
+    # The agreements PASSPort has not registered yet: counted, never listed or added.
+    pend = await PostgresModelAsync.select_safe(f"""
+        SELECT count(*) AS n, coalesce(sum(v), 0)::float8 AS amount FROM (
+            SELECT c.contract_id, max(coalesce(c.current_amount, c.award_amount))::float8 AS v
+            FROM contracts c
+            WHERE {sc.where('c')} AND {is_master} AND c.contract_id IS NOT NULL
+            GROUP BY c.contract_id
+            HAVING NOT bool_or(coalesce({registered}, false))
+        ) p
+    """) or [{"n": 0, "amount": 0.0}]
+
+    # ⚠⚠ TECHNOLOGY MASTERS PASSPort DOES NOT HOLD (owner, 2026-10-01). DOE procures
+    # outside PASSPort and older DCAS agreements predate it; discover_checkbook_masters.py
+    # lists every master Checkbook registers and classify_checkbook_masters.py gives each
+    # the Digital Services classifier's technology verdict. All of them here (licences
+    # AND hardware/services; Products shows only the licences), shaped like a PASSPort
+    # row: MM/DD/YYYY text dates, Checkbook's purpose as the title. An agency slice keeps
+    # the ones whose agency resolves to that org (Checkbook spells agencies differently).
+    # ⚠⚠ AMOUNT AND SPENT FROM checkbook_master_spent (audit M4), never checkbook_masters'
+    # own columns: those were written once on 2026-09-30 (version 1 of each record) and
+    # never refreshed — 31 of the requirements table's rows disagreed with this list, and
+    # the registered total read $6.22B against Checkbook's $8.78B. The snapshot's amount is
+    # kept ONLY for a master Checkbook no longer finds (3 on 10-18), so it is not dropped.
+    try:
+        cbm = await PostgresModelAsync.select_safe("""
+            SELECT m.contract_id, '' AS ctr_id, m.purpose AS contract_title, m.vendor AS vendor_name,
+                   m.agency,
+                   CASE WHEN s.found THEN s.cb_current_amount ELSE m.current_amount END AS current_amount,
+                   NULL::numeric AS award_amount,
+                   to_char(to_date(nullif(m.start_date, ''), 'YYYY-MM-DD'), 'MM/DD/YYYY') AS start_date,
+                   to_char(to_date(nullif(m.end_date, ''), 'YYYY-MM-DD'), 'MM/DD/YYYY') AS end_date,
+                   CASE WHEN s.found THEN s.cb_spent_to_date END AS cb_spent_to_date
+            FROM checkbook_masters m
+            JOIN checkbook_master_enrichment ce ON ce.contract_id = m.contract_id
+            LEFT JOIN checkbook_master_spent s
+                   ON s.master_id = regexp_replace(upper(m.contract_id), '[^A-Z0-9]', '', 'g')
+            WHERE NOT m.in_passport AND ce.tech_relevant
+        """) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.info(f"[oce] Checkbook-only masters unavailable: {exc_str(exc)}")
+        cbm = []
+    if cbm and org:
+        cmap = await _resolve_org_ids([r.get("agency") for r in cbm])
+        cbm = [r for r in cbm if cmap.get((r.get("agency") or "").strip()) == org]
+    rows += [dict(r, source="checkbook") for r in cbm]
+    rows.sort(key=lambda r: -float(r.get("current_amount") or 0))
 
     # ⚠⚠ NAME -> ID THROUGH `vendorids.unique_map`, NEVER A JOIN. `contracts`
     # identifies a vendor only by free-text name, and 48 names hold more than one
@@ -2847,16 +3265,22 @@ async def get_digital_reform_masters():
     total_ceiling = 0.0
     agencies = set()
     vendors = set()
-    tracked = 0          # masters Checkbook knows about at all
-    drawn = 0            # of those, ones showing any payment under their OWN id
-    drawn_value = 0.0
+    tracked = 0          # masters Checkbook reports a spent-to-date for
+    with_spending = 0    # of those, ones with any spending through them
+    spent_total = 0.0
     for r in rows:
         ceiling = float(r.get("current_amount") or r.get("award_amount") or 0)
         total_ceiling += ceiling
+        # ⚠ IDENTITIES, NOT SPELLINGS (audit M5): "Agencies 20" counted 16 orgs spelled 20
+        # ways (PASSPort and Checkbook spell agencies differently). An agency counts by its
+        # resolved org; a vendor by `vendorids.group_key` (its supplier id, else its name:
+        # one owner, never a fuzzy fold — test_identity_grouping.py).
+        oid = omap.get((r.get("agency") or "").strip())
         if r.get("agency"):
-            agencies.add(r["agency"])
+            agencies.add(("org", oid) if oid else ("name", r["agency"].strip()))
+        vid = vmap.get(vendorids.key(r.get("vendor_name")))
         if r.get("vendor_name"):
-            vendors.add(r["vendor_name"])
+            vendors.add(vendorids.group_key(r["vendor_name"], vendor_id=vid))
         # ⚠⚠ ABSENCE OF A FIGURE IS NOT EVIDENCE OF NO DRAWDOWN, and this is the
         # whole point of the page. Measured 2026-08-21: of 186 masters, only 22
         # carry a Checkbook record at all and only 8 show any spend ($116.9M
@@ -2866,21 +3290,25 @@ async def get_digital_reform_masters():
         # untracked, NEVER 0: a rendered "$0" would be a claim the data does not
         # support, the same rule the contract page's cold spend map already
         # follows.
-        spent = r.get("spent_to_date")
+        # ⚠⚠ CHECKBOOK'S SPENT-TO-DATE FOR THE AGREEMENT, which is the sum of the orders
+        # placed under it: NOT a payment under the master's own id (0 masters carry one in
+        # the payment lake). So it is the same money as `paid_orders`, from Checkbook rather
+        # than traced by us, and the two are never added (audit M2).
+        spent = r.get("cb_spent_to_date")
         spent = float(spent) if spent is not None else None
         if spent is not None:
             tracked += 1
             if spent > 0:
-                drawn += 1
-                drawn_value += spent
+                with_spending += 1
+                spent_total += spent
         out_rows.append({
             # None where the name is ambiguous or unknown — the consumer renders
             # plain text there rather than a link that could name the wrong firm.
             # ⚠ `vendorids.key()`, never a re-typed fold. The module's own comment
             # says the keying lives there "so it cannot differ between callers" —
             # a folding that differs by one strip silently resolves nothing.
-            "vendor_id": vmap.get(vendorids.key(r.get("vendor_name"))),
-            "org_id": omap.get((r.get("agency") or "").strip()),
+            "vendor_id": vid,
+            "org_id": oid,
             "spent": spent,
             "contract_id": r.get("contract_id") or "",
             "ctr_id": str(r.get("ctr_id") or ""),
@@ -2891,6 +3319,8 @@ async def get_digital_reform_masters():
             "kind": contractkind.kind(r.get("contract_id")),
             "start_date": r.get("start_date") or "",
             "end_date": r.get("end_date") or "",
+            # "checkbook" = registered in Checkbook, not in PASSPort (no contract page here).
+            "source": r.get("source") or "passport",
         })
 
     # ---- served aggregates -------------------------------------------------
@@ -2902,17 +3332,21 @@ async def get_digital_reform_masters():
     # an agreement that ended in March as still running; that exact mistake
     # published 1,195 renewals against the queue's 690.
     today = datetime.now(timezone.utc).date()
+    ended = 0
     for r in out_rows:
         e = _master_end(r.get("end_date"))
         r["active"] = bool(e and e >= today)
+        ended += 1 if (e and e < today) else 0
     active_rows = [r for r in out_rows if r["active"]]
     active_ceiling = sum(r["ceiling"] for r in active_rows)
 
     # Vendors, ranked by the ceiling they hold that is still RUNNING.
+    # Keyed like the vendor count (vendorids.group_key), so a supplier id spelled two ways is one row.
     by_vendor = {}
     for r in active_rows:
         nm = r.get("vendor_name") or ""
-        v = by_vendor.setdefault(nm, {"vendor_name": nm, "vendor_id": r.get("vendor_id"),
+        vk = vendorids.group_key(nm, vendor_id=r.get("vendor_id"))
+        v = by_vendor.setdefault(vk, {"vendor_name": nm, "vendor_id": r.get("vendor_id"),
                                       "agreements": 0, "ceiling": 0.0})
         v["agreements"] += 1
         v["ceiling"] += r["ceiling"]
@@ -2946,17 +3380,47 @@ async def get_digital_reform_masters():
             b["ceiling"] += r["ceiling"]
     ceiling_by_year = [span[y] for y in sorted(span)]
 
+    # Paid through each master's ORDERS (2026-10-17): refresh_master_orders.py's per-master
+    # totals (master_paid_total). None, never 0, where the job has not traced it: the page
+    # then says "not tracked here".
+    paid_orders = {}
+    ids = [masterfigures.norm_id(r.get("contract_id")) for r in out_rows]
+    try:
+        for t in await PostgresModelAsync.select_safe(
+                "SELECT master_id, paid::float8 AS through_orders FROM master_paid_total "
+                "WHERE master_id = ANY($1::text[])", [ids]) or []:
+            paid_orders[t["master_id"]] = t["through_orders"]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[oce] master order totals unavailable: {exc_str(exc)}")
+    for r in out_rows:
+        r["paid_orders"] = paid_orders.get(masterfigures.norm_id(r.get("contract_id")))
+
     data = {
         "available": True,
         "rows": out_rows,
         "count": len(out_rows),
+        # ⚠ TWO UNIVERSES, LABELLED (audit H2/M12): the PASSPort masters are the ones the
+        # Overview's contract figures count; the Checkbook-only ones are registered outside
+        # PASSPort. A page stating a master count names which.
+        "passport_count": sum(1 for r in out_rows if r.get("source") != "checkbook"),
+        "checkbook_only": sum(1 for r in out_rows if r.get("source") == "checkbook"),
+        "in_approval": {"count": int(pend[0]["n"] or 0), "amount": float(pend[0]["amount"] or 0)},
         "total_ceiling": total_ceiling,
         "agencies": len(agencies),
         "vendors": len(vendors),
-        # The mechanism, as numbers the page can state rather than assert.
-        "drawdown": {"tracked": tracked, "drawn": drawn, "drawn_value": drawn_value,
-                     "untracked": len(out_rows) - tracked},
+        # Checkbook's own spent-to-date per agreement (the sum of its orders), and the
+        # payments we traced through the orders: the same money measured twice, never added.
+        "checkbook": {"tracked": tracked, "with_spending": with_spending, "spent_total": spent_total,
+                      "untracked": len(out_rows) - tracked},
+        "orders": {"traced": sum(1 for r in out_rows if r.get("paid_orders") is not None),
+                   "paid_total": sum(float(r.get("paid_orders") or 0) for r in out_rows)},
+        # How old each batch figure is; the page prints it (test_master_sources.py).
+        "as_of": await masterfigures.as_of(PostgresModelAsync, ids),
         "active": {"count": len(active_rows), "ceiling": active_ceiling},
+        # ⚠ ENDED is a parsed end date before today, never `count - active`: an agreement
+        # whose end date cannot be read is neither (`end_unknown`).
+        "ended": ended,
+        "end_unknown": len(out_rows) - len(active_rows) - ended,
         "by_vendor_active": by_vendor_active,
         "soonest": soonest,
         "ceiling_by_year": ceiling_by_year,
@@ -2977,7 +3441,8 @@ async def get_digital_reform_stats():
         return {"count": 0, "total": 0, "vendor_count": 0}
 
     stats_query = f"""
-        SELECT COUNT(*) as count, COALESCE(SUM({sc.value('c')}), 0) as total
+        SELECT COUNT(*) FILTER (WHERE NOT {contractkind.sql_is_master('c.contract_id')}) as count,
+               COALESCE(SUM({sc.committed('c')}), 0) as total
         FROM {sc.table()} c
         WHERE {sc.where('c')}{sc.exclude_nontech('c')}
     """
@@ -3035,7 +3500,7 @@ def _call_center_seed():
 
 
 @router.get("/digital-reform/call-centers")
-async def digital_reform_call_centers():
+async def digital_reform_call_centers(org: int = 0):
     """What the City buys when it buys a phone line — and where our own boundary falls.
 
     ⚠⚠ THE POINT OF THIS LENS IS THE BOUNDARY, NOT THE TOTAL. The section counts
@@ -3077,6 +3542,11 @@ async def digital_reform_call_centers():
         FROM c LEFT JOIN digital_contract_enrichment e ON e.contract_id = c.contract_id
         ORDER BY c.val DESC NULLS LAST
     """, [list(seed.keys())]) or []
+    # ⚠ An agency slice filters the ROWS before the loop, so every figure built
+    # from them (kinds, inside/outside, totals, programs, vendors) is scoped.
+    if org:
+        agencies = set(await _ds_agency_spellings_for(org))
+        rows = [r for r in rows if r.get("agency") in agencies]
 
     # ⚠ `time.strftime`, matching routers/licenses.py — in this file `datetime`
     # is the CLASS (`from datetime import datetime`), so `datetime.date` is not
@@ -3110,6 +3580,10 @@ async def digital_reform_call_centers():
 
     ins = [r for r in out if r["inside"]]
     outs = [r for r in out if not r["inside"]]
+    # ⚠ A programme's agency and vendor COUNTS are of identities (audit 2026-10-20):
+    # an organisation's two spellings are one agency, a supplier's two names one vendor.
+    cc_ident = await agencyalias.identities(PostgresModelAsync, [r["agency"] for r in out], logger)
+    cc_vmap = await vendorids.unique_map(PostgresModelAsync, logger)
 
     def _agg(key_of, label):
         """Group the rows, splitting each group by the boundary.
@@ -3130,8 +3604,8 @@ async def digital_reform_call_centers():
             a["value"] += r["value"]
             a[f"{side}_contracts"] += 1
             a[f"{side}_value"] += r["value"]
-            a["agencies"].add(r["agency"])
-            a["vendors"].add(r["vendor"])
+            a["agencies"].add((cc_ident.get(r["agency"]) or {}).get("group") or r["agency"])
+            a["vendors"].add(vendorids.group_key(r["vendor"], vendor_ids=cc_vmap))
             if r.get("program"):
                 a["programs"].add(r["program"])
             a["_rows"].append(r)
@@ -3183,9 +3657,9 @@ async def digital_reform_call_centers():
         # spending, and the page says so in as many words.
         "lens_total": {"contracts": len(out), "value": sum(r["value"] for r in out)},
         # ⚠⚠ `vendors` IS SCOPED TO THIS LENS, NEVER THE VENDOR'S WHOLE CITY BOOK.
-        # Safe Horizon holds 107 contracts worth $441.3M and The Mental Health
-        # Association 34 worth $315.1M, almost none of them phone lines — a table
-        # that implied otherwise would attribute a vendor's entire business to a
+        # The large social-service providers (Safe Horizon, The Mental Health
+        # Association) hold many other City contracts, almost none of them phone
+        # lines — a table that implied otherwise would attribute a vendor's entire business to a
         # programme, which is exactly the error the `program` column exists to
         # prevent. The page says so where the table is.
         "programs": programs,
@@ -3205,6 +3679,7 @@ async def get_digital_vendors(
     """Get paginated list of digital service vendors with contract counts.
 
     ⚠ Legacy standalone endpoint — the live page reads /digital-reform/all."""
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
 
     sc = await digitalscope.load(PostgresModelAsync, logger)
@@ -3216,13 +3691,13 @@ async def get_digital_vendors(
     order_dir = 'DESC' if order == 'desc' else 'ASC'
 
     query = f"""
-        SELECT c.vendor_name, COUNT(*) as cnt, COALESCE(SUM({sc.value('c')}), 0) as total,
+        SELECT c.vendor_name, COUNT(*) as cnt, COALESCE(SUM({sc.committed('c')}), 0) as total,
                v."PASSPort Supplier-ID" as vendor_id
         FROM {sc.table()} c
         LEFT JOIN vendors v ON LOWER(c.vendor_name) = LOWER(v."Vendor Name")
         WHERE {sc.where('c')}
         GROUP BY c.vendor_name, v."PASSPort Supplier-ID"
-        ORDER BY {sort_col} {order_dir}
+        ORDER BY {sort_col} {order_dir}, c.vendor_name, vendor_id
         LIMIT {limit} OFFSET {offset}
     """
     rows = await PostgresModelAsync.select_safe(query)
@@ -3253,6 +3728,176 @@ async def get_digital_vendors(
         "total_pages": (total + limit - 1) // limit if total > 0 else 0
     }
 
+# The states the map counts: one owner, modules/vendorhq (the review queue validates
+# against the same set).
+_VENDOR_HQ_STATES = vendorhq.MAP_STATES
+
+
+def _vendor_hq_curated():
+    """key -> hand-edited location, from api/seed/vendor_hq_curated.csv. A hand edit
+    wins over research (owner, 2026-09-30); a review decision wins over it
+    (2026-10-02). Degrades to {}."""
+    out = {}
+    try:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "seed", "vendor_hq_curated.csv")
+        with open(path, encoding="utf-8") as f:
+            for r in csv.DictReader(l for l in f if not l.startswith("#")):
+                k = (r.get("key") or "").strip()
+                if k:
+                    out[k] = {kk: (vv or "").strip() or None for kk, vv in r.items()}
+    except Exception as exc:  # noqa: BLE001
+        logger.info(f"[oce] vendor_hq_curated seed unavailable: {exc_str(exc)}")
+    return out
+
+
+async def _vendor_hq_reviews():
+    """key -> the review decision (`vendor_hq_review`, routers/vendor_hq_review.py).
+    Degrades to {} before the table exists (it is created on the first decision)."""
+    out = {}
+    try:
+        for r in await PostgresModelAsync.select_safe(
+                "SELECT key, vendor_name, decision, company_city, company_state, company_country, "
+                "parent_country, note, source_url, decided_by, decided_at FROM vendor_hq_review") or []:
+            out[r["key"]] = dict(r)
+    except Exception as exc:  # noqa: BLE001
+        logger.info(f"[oce] vendor_hq_review unavailable: {exc_str(exc)}")
+    return out
+
+
+async def _vendor_location_rows(evidence: bool = False):
+    """Every vendor on the Vendors page, with where it is and why. None if the
+    digital scope is empty. ONE owner of the resolution for the public map and the
+    admin review queue (/admin/vendor-hq), so the two cannot disagree.
+
+    The precedence is modules/vendorhq.resolve: review decision -> hand edit
+    (api/seed/vendor_hq_curated.csv) -> grounded research (`vendor_hq WHERE
+    grounded`) -> PASSPort (`vendor_entity_summary`). With `evidence`, each row
+    also carries the inputs (research row with its citations, PASSPort address,
+    hand edit, decision) for the review page.
+    """
+    sc = await digitalscope.load(PostgresModelAsync, logger)
+    if sc.empty:
+        return None
+    dig = sc.is_digital('c')
+    master = f"coalesce({contractkind.sql_is_master('c.contract_id')}, false)"
+    rows = await PostgresModelAsync.select_safe(f"""
+        SELECT c.vendor_name,
+               COUNT(*) FILTER (WHERE {dig}) AS contracts,
+               COALESCE(SUM({sc.value('c')}) FILTER (WHERE {dig} AND NOT {master}), 0) AS committed,
+               COALESCE(SUM({sc.value('c')}) FILTER (WHERE {dig} AND {master}), 0) AS ceiling
+        FROM {sc.table()} c
+        WHERE {sc.where('c')}
+        GROUP BY c.vendor_name
+    """) or []
+    rows = [r for r in rows if r.get("vendor_name") and int(r.get("contracts") or 0) > 0]
+    vendor_ids = await vendorids.unique_map(PostgresModelAsync, logger)
+    norm = vendorhq.norm_name
+
+    researched = {}
+    try:
+        cols = ("key, company_city, company_state, company_country, parent_name, parent_country, "
+                "confidence, sources, checked_at")
+        if evidence:
+            cols += (", vendor_name, is_subsidiary, parent_city, note, passport_city, passport_state, "
+                     "passport_country, grounded, model")
+        for r in await PostgresModelAsync.select_safe(
+                f"SELECT {cols} FROM vendor_hq WHERE grounded") or []:
+            researched[r["key"]] = dict(r)
+    except Exception as exc:  # noqa: BLE001
+        logger.info(f"[oce] vendor_hq unavailable: {exc_str(exc)}")
+    passport = {}
+    try:
+        for r in await PostgresModelAsync.select_safe(
+                "SELECT vendor_name_norm AS k, city, state, country FROM vendor_entity_summary") or []:
+            passport.setdefault(r["k"], dict(r))
+    except Exception as exc:  # noqa: BLE001
+        logger.info(f"[oce] vendor_entity_summary unavailable: {exc_str(exc)}")
+    curated = _vendor_hq_curated()
+    reviews = await _vendor_hq_reviews()
+
+    out = []
+    for r in rows:
+        vid = vendor_ids.get(vendorids.key(r["vendor_name"]))
+        key = vendorhq.vendor_key(vid, r["vendor_name"])
+        loc = vendorhq.resolve(key, norm(r["vendor_name"]), reviews, curated, researched, passport)
+        v = {"key": key, "vendor_id": vid, "vendor_name": r["vendor_name"],
+             "city": loc["city"], "state": loc["state"], "country": loc["country"],
+             "parent_country": loc["parent_country"], "source": loc["source"],
+             "committed": float(r["committed"] or 0), "ceiling": float(r["ceiling"] or 0),
+             "contracts": int(r["contracts"])}
+        if evidence:
+            v["research"] = researched.get(key)
+            v["passport"] = passport.get(norm(r["vendor_name"]))
+            v["curated"] = curated.get(key)
+            v["review"] = reviews.get(key)
+        out.append(v)
+    return out
+
+
+@router.get("/digital-reform/vendor-locations")
+async def get_digital_vendor_locations():
+    """Where the Vendors page's vendors are headquartered (owner, 2026-09-30).
+
+    - `states`: US states, by the HQ of the company the City PAYS;
+    - `countries`: by its ultimate PARENT's HQ (Accenture LLP -> Ireland).
+    Each vendor's location comes from, in order (modules/vendorhq.resolve): a review
+    decision made at /admin/vendor-hq (`vendor_hq_review`), a hand edit
+    (api/seed/vendor_hq_curated.csv), the grounded research (`vendor_hq`, written by
+    research_vendor_hq.py, only rows with citations), then the address it registered
+    in PASSPort (`vendor_entity_summary`). `sources` counts each, so the page can
+    say how much is researched and reviewed.
+
+    ⚠ Money is the page's: the same universe and value as the Vendors table
+    (`/digital-reform/all` -> vendors), with a master agreement's figure reported as
+    `ceiling`, never added to `committed` (modules/contractkind, NULL-safe).
+    ⚠ No api-side cache: a review decision is read on the next call. The app caches
+    this payload (ProcurementController::VENDOR_LOCATIONS_CACHE_KEY, forgotten on
+    every decision) and Cloudflare holds /oce/* for 600s.
+    """
+    vendors_out = await _vendor_location_rows()
+    if vendors_out is None:
+        return {"available": False, "states": [], "countries": []}
+
+    states, countries = {}, {}
+    sources = {"reviewed": 0, "curated": 0, "researched": 0, "passport": 0, "unknown": 0}
+    for v in vendors_out:
+        sources[v["source"]] += 1
+        committed, ceiling = v["committed"], v["ceiling"]
+        country, state = v["country"], v["state"]
+        for bucket, k in ((states, state if country == "United States" else None),
+                          (countries, v["parent_country"] or "Not known")):
+            if not k:
+                continue
+            b = bucket.setdefault(k, {"name": k, "vendors": 0, "contracts": 0, "committed": 0.0,
+                                      "ceiling": 0.0, "top": []})
+            b["vendors"] += 1
+            b["contracts"] += v["contracts"]
+            b["committed"] += committed
+            b["ceiling"] += ceiling
+            b["top"].append((committed + 0.0, v["vendor_name"], v["vendor_id"]))
+
+    def _finish(bucket):
+        out = []
+        for b in bucket.values():
+            top = sorted(b.pop("top"), key=lambda t: -t[0])[:3]
+            b["top_vendors"] = [{"vendor_name": n, "vendor_id": i} for _, n, i in top]
+            out.append(b)
+        return sorted(out, key=lambda b: (-b["vendors"], -b["committed"]))
+
+    us = [v for v in vendors_out if v["country"] == "United States"]
+    return {
+        "available": True,
+        "vendors": len(vendors_out),
+        "sources": sources,
+        "states": _finish(states),
+        "countries": _finish(countries),
+        "us_without_state": sum(1 for v in us if not v["state"]),
+        "committed_total": sum(v["committed"] for v in vendors_out),
+        "ceiling_total": sum(v["ceiling"] for v in vendors_out),
+    }
+
+
 @router.get("/digital-reform/contracts")
 async def get_digital_contracts(
     page: int = 1,
@@ -3263,6 +3908,7 @@ async def get_digital_contracts(
     """Get paginated list of digital service contracts.
 
     ⚠ Legacy standalone endpoint — the live page reads /digital-reform/all."""
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
 
     sc = await digitalscope.load(PostgresModelAsync, logger)
@@ -3270,7 +3916,7 @@ async def get_digital_contracts(
         return {"contracts": [], "total": 0, "page": page, "total_pages": 0}
 
     # Map sort column
-    sort_map = {'date': contractterm.sql_date('c.start_date'), 'amount': 'c.award_amount',
+    sort_map = {'date': contractterm.sql_date('c.start_date'), 'amount': sc.committed('c'),
                 'vendor': 'c.vendor_name', 'end_date': contractterm.sql_date('c.end_date')}
     sort_col = sort_map.get(sort, sort_map['date'])
     order_dir = 'DESC' if order == 'desc' else 'ASC'
@@ -3281,7 +3927,7 @@ async def get_digital_contracts(
         FROM {sc.table()} c
         LEFT JOIN vendors v ON LOWER(c.vendor_name) = LOWER(v."Vendor Name")
         WHERE {sc.where('c')}
-        ORDER BY {sort_col} {order_dir} NULLS LAST
+        ORDER BY {sort_col} {order_dir} NULLS LAST, c.contract_id, v.ctid
         LIMIT {limit} OFFSET {offset}
     """
     rows = await PostgresModelAsync.select_safe(query)
@@ -3328,6 +3974,7 @@ async def get_expiring_digital_contracts(
     question, which is the whole defect this change is closing. Its own window
     (5 years) is left alone — it is not the queue's window and never was.
     """
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
 
     sc = await digitalscope.load(PostgresModelAsync, logger,
@@ -3398,6 +4045,74 @@ async def get_expiring_digital_contracts(
         "total_pages": (total + limit - 1) // limit if total > 0 else 0
     }
 
+# One Renewal Review contract for its review page (docs/RENEWAL-REVIEW-RESEARCH-PLAN.md,
+# PR 1): the row exactly as the queue serves it, its questions, and the signed
+# snapshot of it. ⚠ It reads the queue through get_digital_reform_all, the queue
+# page's own (cached) computation, so the page can never show a figure computed a
+# second way. The id is checked for shape before anything runs.
+_REVIEW_CONTRACT_ID = re.compile(r"[A-Za-z0-9]{2,8}-[A-Za-z0-9-]{3,40}")
+
+
+async def _review_snapshot(contract_id: str):
+    """The latest signed snapshot of this contract (typed_record, written by the
+    typed-sign job, #671), or None: the table is absent where nothing was signed."""
+    ok = await PostgresModelAsync.select_safe("SELECT to_regclass('typed_record') IS NOT NULL AS ok")
+    if not (ok and ok[0]["ok"]):
+        return None
+    rows = await PostgresModelAsync.select_safe(
+        """SELECT envelope_hash, created_at, visibility FROM typed_record
+            WHERE kind = 'contract-snapshot' AND subject = $1
+            ORDER BY created_at DESC LIMIT 1""", [contract_id])
+    if not rows:
+        return None
+    r = rows[0]
+    out = {"hash": r["envelope_hash"], "signed_at": r["created_at"].date().isoformat()}
+    # Published (plan PR 6): where it is served, for the page's Verify link. A sealed
+    # one has no public address, so the page offers none.
+    if r["visibility"] == "public":
+        out["bundle_url"] = typedrecords.bundle_url(
+            typedrecords.host_name("contract-snapshot", contract_id, r["created_at"], r["envelope_hash"]))
+    return out
+
+
+@router.get("/digital-reform/review/{contract_id}")
+async def get_review_contract(contract_id: str):
+    """One contract of the Renewal Review Queue: {contract, questions, snapshot}.
+    `contract` is null when the id is malformed or not in the queue."""
+    cid = (contract_id or "").strip()
+    if not _REVIEW_CONTRACT_ID.fullmatch(cid):
+        return {"contract": None}
+    page, row = 1, None
+    while True:
+        payload = await get_digital_reform_all(expiring_page=page, expiring_limit=1000,
+                                               contract_limit=1, vendor_limit=1)
+        queue = (payload or {}).get("expiring") or {}
+        rows = queue.get("contracts") or []
+        row = reviewquestions.find_row(rows, cid)
+        if row is not None or not rows or page * 1000 >= int(queue.get("total") or 0):
+            break
+        page += 1
+    if row is None:
+        return {"contract": None}
+    return {"contract": row,
+            "questions": reviewquestions.questions_for(row),
+            "groups": reviewquestions.GROUP_LABELS,
+            "snapshot": await _review_snapshot(row["contract_id"])}
+
+
+@router.get("/digital-reform/review/{contract_id}/community")
+async def get_review_community(contract_id: str):
+    """The community review of one contract, for its PUBLIC page
+    (docs/RENEWAL-REVIEW-RESEARCH-PLAN.md PR 5): totals over accepted reviews once
+    3 people's count, the reviews their authors published, and the signed summary
+    record. Nothing pending, private or unpublished ever leaves here."""
+    cid = (contract_id or "").strip()
+    if not _REVIEW_CONTRACT_ID.fullmatch(cid):
+        return {"summary": None, "published": [], "record": None}
+    from routers import contract_review
+    return await contract_review.community(cid)
+
+
 @router.get("/digital-reform/charts")
 async def get_digital_charts():
     """Get chart data for Digital Service Reform dashboard."""
@@ -3415,7 +4130,7 @@ async def get_digital_charts():
     # marker rather than a wrong number, on the `pipeline` precedent. See
     # `_award_by_start_year` in the /all endpoint for the one computation.
     trend = {"moved_to": "award_by_start_year",
-             "reason": ("blended master ceilings into awarded value and "
+             "reason": ("blended master-agreement registered amounts into awarded value and "
                         "silently dropped pre-2018 contracts")}
 
     # Top agencies by digital spending.
@@ -3423,8 +4138,9 @@ async def get_digital_charts():
     # `LIMIT 8`, and cutting BEFORE merging is what published DCAS at $190.7M in
     # rank 8 while a further $109.9M of the same organisation sat inside the grey
     # "3 others". 46 groups is a trivial scan; see `agencyalias.group_by_org`.
+    # ⚠ Committed money only (audit H1): see `_charts` in /digital-reform/all.
     agency_query = f"""
-        SELECT c.agency, SUM({sc.value('c')}) as total
+        SELECT c.agency, SUM({sc.committed('c')}) as total
         FROM {sc.table()} c
         WHERE {sc.where('c')}
           AND c.agency IS NOT NULL AND c.agency != ''
@@ -3450,7 +4166,7 @@ async def get_digital_charts():
     # was. Measured on the served payload before this line existed: DCAS came
     # back at $300.6M sitting BELOW Health and Mental Hygiene at $213.8M, in a
     # chart titled "Value by agency". Sort, then cap.
-    agency_rows.sort(key=lambda r: -float(r.get('total') or 0))
+    agency_rows.sort(key=lambda r: (-float(r.get('total') or 0), str(r.get('agency') or '')))
     agencies = {"labels": [], "values": [], "org_ids": []}
     for r in agency_rows[:_AGENCY_CHART_TOP]:
         agencies['labels'].append(r['agency'])
@@ -3460,7 +4176,7 @@ async def get_digital_charts():
     # Expiring contracts by year (next 5 years)
     # end_date is stored as MM/DD/YYYY format
     expiring_query = f"""
-        SELECT substr(c.end_date, 7, 4) as year, SUM({sc.value('c')}) as total
+        SELECT substr(c.end_date, 7, 4) as year, COALESCE(SUM({sc.committed('c')}), 0) as total
         FROM {sc.table()} c
         WHERE {sc.where('c')}
           AND c.end_date IS NOT NULL
@@ -3479,7 +4195,7 @@ async def get_digital_charts():
     
     # Expiring contracts by agency (next 5 years)
     expiring_agencies_query = f"""
-        SELECT c.agency, SUM({sc.value('c')}) as total
+        SELECT c.agency, COALESCE(SUM({sc.committed('c')}), 0) as total
         FROM {sc.table()} c
         WHERE {sc.where('c')}
           AND c.end_date IS NOT NULL
@@ -3488,7 +4204,7 @@ async def get_digital_charts():
           AND TO_DATE(c.end_date, 'MM/DD/YYYY') <= CURRENT_DATE + INTERVAL '5 years'
           AND c.agency IS NOT NULL AND c.agency != ''
         GROUP BY c.agency
-        ORDER BY total DESC
+        ORDER BY total DESC, c.agency
         LIMIT 8
     """
     expiring_agencies_rows = await PostgresModelAsync.select_safe(expiring_agencies_query)
@@ -3504,6 +4220,29 @@ async def get_digital_charts():
         "expiring": expiring,
         "expiring_agencies": expiring_agencies
     }
+
+
+async def _suppressed_pipeline():
+    return {"suppressed": "agency slice: vehicles are keyed by vendor, not agency"}
+
+
+async def _ds_agency_spellings():
+    """{org id: [published agency strings]} for the section's contract scope.
+    The strings come from the CITY payload's contract_options, resolved through
+    the one owner (_resolve_org_ids), so the tab's slice and the Contracts
+    page's agency filter use exactly the same strings."""
+    d = await get_digital_reform_all()
+    names = ((d or {}).get("contract_options") or {}).get("agencies") or []
+    ids = await _resolve_org_ids(names) or {}
+    out = {}
+    for name, oid in ids.items():
+        if oid:
+            out.setdefault(int(oid), []).append(name)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+async def _ds_agency_spellings_for(org_id: int):
+    return tuple((await _ds_agency_spellings()).get(int(org_id), ()))
 
 
 @router.get("/digital-reform/all")
@@ -3525,7 +4264,11 @@ async def get_digital_reform_all(
     contract_segment: str = '',
     # The index's Agency filter: the PUBLISHED agency string, exactly as the
     # dropdown (contract_options.agencies) offers it.
-    contract_agency: str = ''
+    contract_agency: str = '',
+    # ⚠ The Digital Services agency tab: ONE organisation's slice of EVERY block,
+    # through the scope's own predicate (Scope.agencies), so no figure is
+    # computed a second way. 0 = the city.
+    org: int = 0
 ):
     """Combined digital reform endpoint — fetches vendor tags once, runs all
     queries concurrently. Replaces 5 serial PHP→API calls with 1.
@@ -3543,8 +4286,12 @@ async def get_digital_reform_all(
     vendor_page = max(1, vendor_page)
     contract_page = max(1, contract_page)
     expiring_page = max(1, expiring_page)
-    vendor_limit = min(max(1, vendor_limit), 100)
-    contract_limit = min(max(1, contract_limit), 100)
+    # ⚠ EVERY ROW, ONLY FOR AN AGENCY SLICE, AND ONLY AS `0`. The agency tab lists
+    # all of one org's contracts and vendors (the largest, OTI, has 899 / 221) in
+    # client-paginated tables. The city clamp stays at 100, and `0` is the only
+    # value that lifts it, so a crawler cannot mint a cache entry per limit.
+    vendor_limit = 5000 if (org and vendor_limit == 0) else min(max(1, vendor_limit), 100)
+    contract_limit = 5000 if (org and contract_limit == 0) else min(max(1, contract_limit), 100)
     # ⚠ 1000, not 100: the Renewal Review Queue's CSV export asks for the whole
     # filtered queue (~650 rows) in one request. Every row is computed either way
     # — the limit only slices — so the ceiling bounds the payload, not the work.
@@ -3559,8 +4306,11 @@ async def get_digital_reform_all(
     # Build cache key from all params. ⚠ The scope mode leads it: the mode only
     # changes with a restart (which clears this in-memory cache anyway), but a
     # key that names its scope can never serve tag-mode numbers as derived ones.
+    agencies = await _ds_agency_spellings_for(org) if org else ()
+    if org and not agencies:
+        return {"agency": {"org_id": org, "in_scope": False}}
     cache_key = (
-        f"{digitalscope.mode()}:{digitalscope.queue_mode()}:"
+        f"{digitalscope.mode()}:{digitalscope.queue_mode()}:org{org}:"
         f"{vendor_page}:{vendor_limit}:{vendor_sort}:{vendor_order}:{vendor_q}:"
         f"{contract_page}:{contract_limit}:{contract_sort}:{contract_order}:{contract_q}:{contract_method}:{contract_segment}:{contract_agency}:"
         f"{expiring_page}:{expiring_limit}:{expiring_sort}:{expiring_order}:"
@@ -3578,10 +4328,11 @@ async def get_digital_reform_all(
     # dashboard and `qsc` serves the queue (and the two EXPIRING charts, which
     # render only on the queue page — a table and the chart above it disagreeing
     # would be worse than either scope).
-    sc = await digitalscope.load(PostgresModelAsync, logger)
+    sc = await digitalscope.load(PostgresModelAsync, logger, agencies=agencies)
     qsc = (sc if digitalscope.queue_mode() == sc.mode
            else await digitalscope.load(PostgresModelAsync, logger,
-                                        mode_override=digitalscope.queue_mode()))
+                                        mode_override=digitalscope.queue_mode(),
+                                        agencies=agencies))
     # ⚠ BOTH must be empty for the zero-shell. It used to key on the dashboard
     # scope alone, which would now serve an empty queue whenever `vendor_tags` is
     # missing — a table the queue's own scope can populate perfectly well.
@@ -3612,7 +4363,8 @@ async def get_digital_reform_all(
                                      "non_competitive": 0, "scope_growth": 0,
                                      "high_value_near_term": 0, "vendor_lock_in": 0,
                                      "underused": 0, "renewal_chain": 0,
-                                     "licenses": 0, "licenses_value": 0,
+                                     "licenses": 0, "licenses_committed": 0, "licenses_committed_count": 0,
+                                     "licenses_ceiling": 0, "licenses_ceiling_count": 0,
                                      "nontech_excluded": 0},
                          "scope": {"mode": digitalscope.queue_mode(), "positive": False},
                          "options": {"years": [], "agencies": [], "methods": [], "categories": []}},
@@ -3633,8 +4385,7 @@ async def get_digital_reform_all(
         # ⚠ "Ended" is a positive test on a usable end_date, so a contract with no
         # parseable date counts as ACTIVE and the page's label says "not known to
         # have ended". Guessing the other way would quietly shrink the live figure.
-        ended = ("(c.end_date IS NOT NULL AND LENGTH(c.end_date) = 10 "
-                 "AND TO_DATE(c.end_date, 'MM/DD/YYYY') < CURRENT_DATE)")
+        ended = licensewindow.sql_ended('c')   # the ONE rule (C9: 3,735 vs 3,706)
         # ⚠⚠ A CEILING IS NOT SPEND, AND THIS TILE WAS BLENDING THEM — #261/#294 at
         # the top of the page. Measured 2026-09-15 while reviewing the
         # Staffing/consulting segment: of the tech universe's total, **$3,337.4M
@@ -3658,6 +4409,8 @@ async def get_digital_reform_all(
              f"COUNT(*) FILTER (WHERE {ended}) as ended_count, "
              f"COALESCE(SUM({sc.value('c')}) FILTER (WHERE {ended}), 0) as ended_total, "
              f"COUNT(*) FILTER (WHERE {master}) as master_count, "
+             # The counts a committed figure is printed beside: the SAME set (audit H7).
+             f"COUNT(*) FILTER (WHERE {ended} AND NOT {master}) as committed_ended_count, "
              f"COALESCE(SUM({sc.value('c')}) FILTER (WHERE {master}), 0) as ceiling_total, "
              f"COALESCE(SUM({sc.value('c')}) FILTER (WHERE NOT {master}), 0) as committed_total, "
              # ⚠ The active/ended split must be COMMITTED-SCOPED too, or a tile whose
@@ -3665,7 +4418,12 @@ async def get_digital_reform_all(
              # different population — /procurement's "no two of the four tiles
              # shared a denominator" defect, on three numbers that sit touching.
              f"COALESCE(SUM({sc.value('c')}) FILTER (WHERE {ended} AND NOT {master}), 0) "
-             f"as committed_ended_total "
+             f"as committed_ended_total, "
+             # ⚠ IN THE COUNT, NOT IN ANY TOTAL (audit 2026-10-20, C5): a contract
+             # whose only rows are still in approval keeps its id, so it is in scope,
+             # but the loader nulls unregistered money (#607). Counted here so the
+             # tile can say so, instead of the scope note claiming they are excluded.
+             f"COUNT(*) FILTER (WHERE {sc.value('c')} IS NULL) as no_figure_count "
              f"FROM {sc.table()} c WHERE {sc.where('c')}" + nondigital_exclude("c"))
         rows = await PostgresModelAsync.select_safe(q)
         r = rows[0] if rows else {}
@@ -3687,9 +4445,17 @@ async def get_digital_reform_all(
             # ⚠ Both from the SAME query as `total`, so they close against it by
             # construction rather than by a second scan that could disagree.
             "master_count": r.get('master_count') or 0,
+            # ⚠ Ordinary contracts only: the count a committed figure sits beside.
+            # By subtraction from the same query, like active_count.
+            "committed_count": count - (r.get('master_count') or 0),
+            "committed_active_count": count - (r.get('master_count') or 0)
+                                      - (r.get('committed_ended_count') or 0),
             "ceiling_total": float(r.get('ceiling_total') or 0),
             "committed_total": float(r.get('committed_total') or 0),
             "committed_ended_total": float(r.get('committed_ended_total') or 0),
+            # In `count`, carrying no registered figure (in approval, or Checkbook has
+            # no record): they add nothing to any total.
+            "no_figure_count": int(r.get('no_figure_count') or 0),
             # ⚠ SUBTRACTION, never a second predicate — the same rule as
             # active_total above, for the same reason.
             "committed_active_total": float(r.get('committed_total') or 0)
@@ -3728,8 +4494,7 @@ async def get_digital_reform_all(
         page renders its totals from `stats`. Two independent computations of
         one number is what produced the 243-vs-242 defect.
         """
-        ended = ("(c.end_date IS NOT NULL AND LENGTH(c.end_date) = 10 "
-                 "AND TO_DATE(c.end_date, 'MM/DD/YYYY') < CURRENT_DATE)")
+        ended = licensewindow.sql_ended('c')   # the ONE rule (C9: 3,735 vs 3,706)
         master = contractkind.sql_is_master("c.contract_id")
         # ⚠ A usable start_date is a POSITIVE test, and rows failing it are
         # reported rather than dropped: a chart that silently loses rows reads as
@@ -3821,8 +4586,8 @@ async def get_digital_reform_all(
                                else f"composition needs one row per contract; scope is '{sc.mode}'")}
         q = f"""
             SELECT {sc.value('c')} AS value, e.is_license, e.function_category,
-                   (c.end_date IS NOT NULL AND LENGTH(c.end_date) = 10
-                    AND TO_DATE(c.end_date, 'MM/DD/YYYY') < CURRENT_DATE) AS ended
+                   {contractkind.sql_is_master('c.contract_id')} AS is_master,
+                   ({licensewindow.sql_ended('c')}) AS ended
             FROM {sc.table()} c
             JOIN digital_contract_enrichment e ON e.contract_id = c.contract_id
             WHERE {sc.where('c')}{nondigital_exclude("c")}
@@ -3840,7 +4605,7 @@ async def get_digital_reform_all(
             "bar": bar,
             # ⚠ The partition's own closure, in the payload, so the page can be
             # checked against itself and a guard can assert it adds up.
-            # ⚠⚠ `value` WILL NOT EQUAL `stats.total` TO THE DOLLAR, and that is
+            # ⚠⚠ `value` WILL NOT EQUAL `stats.committed_total` TO THE DOLLAR, and that is
             # arithmetic rather than a gap: `award_amount`/`current_amount` are
             # Postgres `real` (float32), so the tile's SUM() is accumulated in float32
             # by Postgres while these segments are summed in float64 by Python over
@@ -3848,9 +4613,14 @@ async def get_digital_reform_all(
             # $10,610,510,848 there — $7,370 apart on $10.6B, 7e-7 relative, and
             # invisible at the $0.1M the page prints. The CONTRACT COUNTS match
             # exactly, which is the check that would actually catch a lost segment.
+            # ⚠ `value` is committed money and closes against `stats.committed_total`
+            # (float32 vs float64 rounding aside, per the note above); `ceiling` is
+            # reported beside it and never added (#294).
             "totals": {
                 "contracts": sum(a["contracts"] for a in segments),
                 "value": sum(a["value"] for a in segments),
+                "ceiling": sum(a["ceiling"] for a in segments),
+                "masters": sum(a["masters"] for a in segments),
                 "segments": len(segments),
                 "in_bar": len([b for b in bar if b.get("slug")]),
                 "bar_floor_share": techsegments.BAR_MIN_SHARE,
@@ -3876,15 +4646,21 @@ async def get_digital_reform_all(
         # instead of silently plotting a blended figure. Nothing in the app read
         # it but this one canvas (checked tree-wide before retiring it).
         trend = {"moved_to": "award_by_start_year",
-                 "reason": ("blended master ceilings into awarded value and "
+                 "reason": ("blended master-agreement registered amounts into awarded value and "
                             "silently dropped pre-2018 contracts")}
 
-        # Top agencies.
-        # ⚠⚠ NO `LIMIT` — the cap is applied after the merge, for the reason the
-        # sibling copy of this query records: a top-N cut taken over split rows
-        # hides part of an agency inside the remainder wedge.
+        # Every agency, by COMMITTED money.
+        # ⚠⚠ COMMITTED, NEVER `sc.value()`: summing every contract's figure drew OTI
+        # at $12.71B in "Value by agency" ($2.90B committed plus $9.81B of master
+        # agreements' REGISTERED AMOUNT) beside a "Value by type" pie that is
+        # committed only ($9.24B). Audit H1/C1, 2026-10-20.
+        # ⚠⚠ NO CAP, NOT EVEN AFTER THE MERGE. The chart folds to five slices plus a
+        # named remainder in `ProcurementController::_slices`, and that remainder
+        # must be EVERY agency past the shown slices: a top-8 cut here left 37
+        # agencies ($1.50B) out of the pie while "3 others" named ranks 6-8 only.
+        # The payload is ≈45 rows.
         ag_q = f"""
-            SELECT c.agency, SUM({sc.value('c')}) as total FROM {sc.table()} c
+            SELECT c.agency, SUM({sc.committed('c')}) as total FROM {sc.table()} c
             WHERE {sc.where('c')} AND c.agency IS NOT NULL AND c.agency != ''
               {nondigital_exclude("c")}
             GROUP BY c.agency ORDER BY total DESC
@@ -3902,8 +4678,9 @@ async def get_digital_reform_all(
         # ⚠⚠ SORT BEFORE THE CAP — a merged agency outranks either of its halves,
         # and the sibling copy of this chart published one below a smaller agency
         # before this line existed. See the comment there.
-        ag_rows.sort(key=lambda r: -float(r.get('total') or 0))
-        ag_rows = ag_rows[:_AGENCY_CHART_TOP]
+        ag_rows.sort(key=lambda r: (-float(r.get('total') or 0), str(r.get('agency') or '')))
+        # An agency holding only master agreements has no committed money to draw.
+        ag_rows = [r for r in ag_rows if float(r.get('total') or 0) > 0]
         agencies = {"labels": [r['agency'] for r in ag_rows],
                     "values": [float(r['total'] or 0) for r in ag_rows],
                     "org_ids": [r.get('org_id') for r in ag_rows]}
@@ -3913,8 +4690,17 @@ async def get_digital_reform_all(
         # dashboard's — they render only on the Renewal Queue page, directly above
         # the table they describe. The window comes from modules/licensewindow so
         # the chart cannot cover a different span from the table.
+        # ⚠ A renewal-pending contract (registered term over, amendment in approval)
+        # has no "expires in" year: it is its own bar, after the years.
+        # ⚠⚠ THE BARS ARE COMMITTED MONEY. They summed every row's figure, so OTI's
+        # agency tab drew $2.64B "expiring before 2030" under a tile reading $1.04B
+        # committed: the other $1.60B was master agreements' registered amount
+        # (audit C2). The registered amount rides in its own list, never stacked.
         exp_q = f"""
-            SELECT substr(c.end_date, 7, 4) as year, SUM({qsc.value('c')}) as total
+            SELECT CASE WHEN {licensewindow.sql_renewal_pending('c')} THEN '{licensewindow.RENEWAL_PENDING_LABEL}'
+                        ELSE substr(c.end_date, 7, 4) END as year,
+                   COALESCE(SUM({qsc.committed('c')}), 0) as total,
+                   COALESCE(SUM({qsc.registered('c')}), 0) as registered
             FROM {qsc.table()} c WHERE {qsc.where('c')}
               AND {licensewindow.sql_clause('c')}
               {qsc.exclude_nontech("c")}
@@ -3922,16 +4708,17 @@ async def get_digital_reform_all(
         """
         exp_rows = await PostgresModelAsync.select_safe(exp_q)
         expiring_chart = {"labels": [r['year'] for r in (exp_rows or [])],
-                          "values": [float(r['total'] or 0) for r in (exp_rows or [])]}
+                          "values": [float(r['total'] or 0) for r in (exp_rows or [])],
+                          "registered_values": [float(r['registered'] or 0) for r in (exp_rows or [])]}
 
         # Expiring by agency (queue scope — see above).
         exp_ag_q = f"""
-            SELECT c.agency, SUM({qsc.value('c')}) as total FROM {qsc.table()} c
+            SELECT c.agency, COALESCE(SUM({qsc.committed('c')}), 0) as total FROM {qsc.table()} c
             WHERE {qsc.where('c')}
               AND {licensewindow.sql_clause('c')}
               AND c.agency IS NOT NULL AND c.agency != ''
               {qsc.exclude_nontech("c")}
-            GROUP BY c.agency ORDER BY total DESC LIMIT 8
+            GROUP BY c.agency ORDER BY total DESC, c.agency LIMIT 8
         """
         exp_ag_rows = await PostgresModelAsync.select_safe(exp_ag_q)
         exp_agencies = {"labels": [r['agency'][:40] for r in (exp_ag_rows or [])],
@@ -3955,10 +4742,16 @@ async def get_digital_reform_all(
         vendorids.unique_map.
         """
         v_offset = (max(vendor_page, 1) - 1) * vendor_limit
-        sort_col = ('tech_total' if vendor_sort == 'amount'
+        # ⚠⚠ RANKED ON COMMITTED MONEY, never on committed + registered amount.
+        # `tech_total` used to sum every technology contract's value, a master
+        # agreement's CEILING included, so CDW led at "awarded $3,007.0M" on one
+        # $3.0B master (MA1-858-20268807651) that is headroom, not money (eval
+        # V01, 2026-10-05). The limit is reported beside it, never added.
+        sort_col = ('tech_committed' if vendor_sort == 'amount'
                     else ('tech_cnt' if vendor_sort == 'contracts' else 'vendor_name'))
         order_dir = 'DESC' if vendor_order == 'desc' else 'ASC'
         dig = is_digital_expr('c')
+        master = contractkind.sql_is_master('c.contract_id')
         # Optional name search (parameterized — $1 used in both the page + count query).
         params = []
         search_clause = ""
@@ -3968,8 +4761,10 @@ async def get_digital_reform_all(
         q = f"""
             SELECT c.vendor_name,
                    COUNT(*) FILTER (WHERE {dig}) AS tech_cnt,
-                   COALESCE(SUM({sc.value('c')}) FILTER (WHERE {dig}), 0) AS tech_total,
-                   COUNT(DISTINCT c.agency) FILTER (WHERE {dig}) AS agencies
+                   COALESCE(SUM({sc.value('c')}) FILTER (WHERE {dig} AND NOT ({master})), 0) AS tech_committed,
+                   COALESCE(SUM({sc.value('c')}) FILTER (WHERE {dig} AND ({master})), 0) AS tech_ceiling,
+                   COUNT(*) FILTER (WHERE {dig} AND ({master})) AS ceiling_cnt,
+                   array_agg(DISTINCT c.agency) FILTER (WHERE {dig}) AS agency_names
             FROM {sc.table()} c
             WHERE {sc.where('c')}{search_clause}
             GROUP BY c.vendor_name
@@ -3983,6 +4778,10 @@ async def get_digital_reform_all(
 
         page_names = [r['vendor_name'] for r in (rows or []) if r.get('vendor_name')]
         vendor_ids = await vendorids.unique_map(PostgresModelAsync, logger)
+        # ⚠ "Agencies" per vendor counts ORGANISATIONS (audit P11 class): a vendor
+        # selling to DCAS under both its spellings sold to one agency, not two.
+        ag_ident = await agencyalias.identities(
+            PostgresModelAsync, [a for r in (rows or []) for a in (r.get('agency_names') or [])], logger)
         # ⚠ WHAT A VENDOR SELLS, DERIVED — not a hand-written reseller seed. The plan
         # asked for reseller annotations "where curation knows them"; the licence
         # inventory already knows them, and computing it means the annotation cannot
@@ -4018,8 +4817,11 @@ async def get_digital_reform_all(
                 # ⚠ Named `tech_*`: these count only contracts the classification
                 # confirmed, which is the whole claim the page is making.
                 'contract_count': r['tech_cnt'],
-                'total_awarded': float(r['tech_total'] or 0),
-                'agencies': r['agencies'],
+                # COMMITTED money only (the key's old name is kept for its readers).
+                'total_awarded': float(r['tech_committed'] or 0),
+                'total_ceiling': float(r['tech_ceiling'] or 0),
+                'ceiling_count': r['ceiling_cnt'],
+                'agencies': agencyalias.identity_count(ag_ident, r.get('agency_names') or []),
                 # ⚠ CAPPED AT 4, WITH THE FULL COUNT BESIDE IT. Dell resolves to 18;
                 # printing 18 names in a table cell is not an annotation, and
                 # printing 4 without saying "of 18" is the count-before-you-cap
@@ -4034,7 +4836,11 @@ async def get_digital_reform_all(
         c_offset = (max(contract_page, 1) - 1) * contract_limit
         # ⚠ The two date keys order by the PARSED date — the columns are MM/DD/YYYY
         # text, and sorting them raw orders by month (contractterm.sql_date).
-        sort_map = {'date': contractterm.sql_date('c.start_date'), 'amount': 'c.award_amount',
+        # ⚠ `amount` orders by COMMITTED money, the figure the cell prints and the
+        # totals sum (it ordered by award_amount: audit C4); a master's registered
+        # amount is NULL there, so NULLS LAST puts masters after every committed row
+        # in either direction, never among them (audit C3).
+        sort_map = {'date': contractterm.sql_date('c.start_date'), 'amount': sc.committed('c'),
                     'vendor': 'c.vendor_name', 'end_date': contractterm.sql_date('c.end_date')}
         sort_col = sort_map.get(contract_sort, sort_map['date'])
         order_dir = 'DESC' if contract_order == 'desc' else 'ASC'
@@ -4050,8 +4856,16 @@ async def get_digital_reform_all(
             params.append(contract_method.strip())
             filt += f" AND c.procurement_method = ${len(params)}"
         if contract_agency.strip():
-            params.append(contract_agency.strip())
-            filt += f" AND c.agency = ${len(params)}"
+            # ⚠ BY ORGANISATION (audit C12): the option is one agency, so the filter
+            # matches every string it is published under. DCAS filtered on one
+            # spelling listed 340 of its 399 contracts. A value naming no known
+            # agency filters on itself, as before.
+            names = await PostgresModelAsync.select_safe(
+                f"SELECT DISTINCT c.agency AS a FROM {sc.table()} c WHERE {sc.where('c')}") or []
+            ident = await agencyalias.identities(
+                PostgresModelAsync, [r['a'] for r in names], logger)
+            params.append(sorted(agencyalias.spellings_for(ident, contract_agency)))
+            filt += f" AND c.agency = ANY(${len(params)}::text[])"
         # ⚠ THE COMPOSITION BAR'S DRILL-DOWN. Resolved through modules/techsegments,
         # never re-derived here: the bar and this filter must be the same definition
         # or a segment's table will not add up to the segment it was reached from.
@@ -4074,20 +4888,48 @@ async def get_digital_reform_all(
         # the `vendors` join never had, and the reason to state it rather than assume
         # it. It gives each row its composition segment, which replaces a
         # `classification` badge that read the constant "Digital" on every row.
+        # ⚠ Rows with NO registered figure sort after every registered one, whatever
+        # the key (C5): the newest start dates are contracts still in approval, and
+        # 116 "Not registered" rows led the default view.
         q = f"""
             SELECT c.contract_id, c.ctr_id, c.contract_title, c.vendor_name, c.agency,
-                   c.procurement_method, c.start_date, c.end_date, c.award_amount,
+                   c.procurement_method, c.start_date, c.end_date, c.award_amount, c.current_amount,
                    e.is_license, e.function_category
             FROM {sc.table()} c
             LEFT JOIN digital_contract_enrichment e ON e.contract_id = c.contract_id
             WHERE {sc.where('c')}{filt}
-            ORDER BY {sort_col} {order_dir} NULLS LAST, c.contract_id ASC
+            ORDER BY ({sc.value('c')} IS NULL), {sort_col} {order_dir} NULLS LAST, c.contract_id ASC
             LIMIT {contract_limit} OFFSET {c_offset}
         """
         rows = await PostgresModelAsync.select_safe(q, params)
-        cnt_q = f"SELECT COUNT(*) as c FROM {sc.table()} c WHERE {sc.where('c')}{filt}"
+        # The MATCHES' own money, split the way `stats` splits the whole scope: an
+        # registered amount (a master) is never summed with committed money, and
+        # "ended" is the same positive test on a usable end_date. Ask Databook's
+        # first chat (2026-10-06) answered "how much is Sanitation spending on
+        # Microsoft?" with a list: no tool printed a total for a search, and the
+        # chat may not add one up. `::float8` before SUM: the columns are `real`.
+        ended = licensewindow.sql_ended('c')   # the ONE rule (C9: 3,735 vs 3,706)
+        master = f"coalesce({contractkind.sql_is_master('c.contract_id')}, false)"
+        money = f"({sc.value('c')})::float8"
+        cnt_q = (f"SELECT COUNT(*) as c, "
+                 f"COUNT(*) FILTER (WHERE NOT {master}) as n_committed, "
+                 f"COUNT(*) FILTER (WHERE NOT {master} AND {ended}) as n_committed_ended, "
+                 f"COALESCE(SUM({money}) FILTER (WHERE NOT {master}), 0) as committed_total, "
+                 f"COALESCE(SUM({money}) FILTER (WHERE NOT {master} AND NOT {ended}), 0) as committed_running, "
+                 f"COUNT(*) FILTER (WHERE {master}) as n_masters, "
+                 f"COALESCE(SUM({money}) FILTER (WHERE {master}), 0) as ceiling_total "
+                 f"FROM {sc.table()} c WHERE {sc.where('c')}{filt}")
         cnt_rows = await PostgresModelAsync.select_safe(cnt_q, params)
-        total = cnt_rows[0]['c'] if cnt_rows else 0
+        cr = cnt_rows[0] if cnt_rows else {}
+        total = cr.get('c') or 0
+        match_totals = {
+            "committed_count": int(cr.get('n_committed') or 0),
+            "committed_ended_count": int(cr.get('n_committed_ended') or 0),
+            "committed_total": float(cr.get('committed_total') or 0),
+            "committed_running_total": float(cr.get('committed_running') or 0),
+            "master_count": int(cr.get('n_masters') or 0),
+            "ceiling_total": float(cr.get('ceiling_total') or 0),
+        }
         vendor_ids = await vendorids.unique_map(PostgresModelAsync, logger)
         contracts_out = []
         for r in (rows or []):
@@ -4098,15 +4940,27 @@ async def get_digital_reform_all(
                 'vendor_name': r['vendor_name'],
                 'agency': r['agency'], 'procurement_method': r.get('procurement_method', ''),
                 'start_date': r['start_date'], 'end_date': r['end_date'],
-                'award_amount': float(r['award_amount'] or 0),
+                # ⚠ None, never 0, when PASSPort has no award on record: a base-less
+                # contract (no base row in the file) or one with no REGISTERED row
+                # (#607: unregistered money is not committed). `value_recorded` says
+                # whether any registered figure exists; a table prints "Not
+                # registered" rather than "$0" (OTI's tab showed 67 such $0 rows).
+                'award_amount': float(r['award_amount']) if r.get('award_amount') is not None else None,
+                'current_amount': float(r['current_amount']) if r.get('current_amount') is not None else None,
+                'value_recorded': r.get('award_amount') is not None or r.get('current_amount') is not None,
                 # Which composition segment this row is in — resolved through the
                 # same module as the bar, so a row can never show a segment the bar
                 # would have counted elsewhere.
                 'segment': techsegments.segment_of(r.get('is_license'),
                                                    r.get('function_category')),
                 'is_license': bool(r.get('is_license')),
+                # A master's figure is a registered amount, never committed money.
+                'amount_kind': 'ceiling' if contractkind.is_master(r['contract_id']) else 'committed',
+                'ended': licensewindow.is_ended(r.get('end_date'), date.today().isoformat(),
+                                               r.get('pending_end_date')),
             })
         return {"contracts": contracts_out, "total": total, "page": contract_page,
+                "match_totals": match_totals,
                 "total_pages": (total + contract_limit - 1) // contract_limit if total > 0 else 0,
                 # What the table is currently scoped to, so the page can show a
                 # clearable chip instead of silently displaying a subset.
@@ -4135,7 +4989,8 @@ async def get_digital_reform_all(
         base_q = f"""
             SELECT c.contract_id, c.ctr_id, c.epin, c.normalized_contract_id, c.contract_title,
                    c.vendor_name, c.agency, c.procurement_method, c.program, c.industry,
-                   c.start_date, c.end_date, c.award_amount, c.current_amount,
+                   c.start_date, c.end_date, c.award_amount, c.current_amount, c.pending_end_date,
+                   ({licensewindow.sql_renewal_pending('c')}) AS renewal_pending,
                    (TO_DATE(c.end_date, 'MM/DD/YYYY') - CURRENT_DATE) AS days_to_expiry,
                    CASE WHEN LENGTH(c.start_date) = 10
                         THEN (CURRENT_DATE - TO_DATE(c.start_date, 'MM/DD/YYYY')) END AS days_since_start,
@@ -4202,7 +5057,6 @@ async def get_digital_reform_all(
                 # test on money nobody has spent. `sql_is_master` is the same
                 # rule as `contractkind.is_master`, guard-pinned to agree.
                 f"""SELECT c.vendor_name, COUNT(*) AS cnt, COUNT(DISTINCT c.agency) AS agencies,
-                           COALESCE(SUM({qsc.value('c')}),0) AS total,
                            COALESCE(SUM({qsc.value('c')}) FILTER (
                                WHERE NOT ({contractkind.sql_is_master('c.contract_id')})),0)
                              AS committed_total,
@@ -4222,7 +5076,10 @@ async def get_digital_reform_all(
             varows = await PostgresModelAsync.select_safe(
                 f"""SELECT c.vendor_name, c.agency, COUNT(*) AS cnt,
                            MIN(substr(c.start_date, 7, 4)) AS since,
-                           COALESCE(SUM({qsc.value('c')}),0) AS total
+                           -- Committed money and the count it covers, from ONE set (audit
+                           -- H7): the flag prints "$XM committed" beside a count.
+                           COUNT(*) FILTER (WHERE NOT {contractkind.sql_is_master('c.contract_id')}) AS committed_cnt,
+                           COALESCE(SUM({qsc.committed('c')}),0) AS total
                     FROM {qsc.table()} c WHERE {qsc.where('c')}
                       AND c.agency IS NOT NULL AND c.agency <> ''
                     GROUP BY c.vendor_name, c.agency""")
@@ -4260,7 +5117,7 @@ async def get_digital_reform_all(
         family_map = {}
         try:
             frows = await PostgresModelAsync.select_safe(
-                "SELECT product_raw, family, slug, is_generic FROM license_family")
+                "SELECT product_raw, family, slug, is_generic, product_line FROM license_family")
             family_map = {f['product_raw']: f for f in (frows or [])}
         except Exception as exc:  # noqa: BLE001
             logger.info(f"[oce] license_family unavailable, using raw products: {exc_str(exc)}")
@@ -4305,7 +5162,8 @@ async def get_digital_reform_all(
             # unclassified behaviour. That is the intended asymmetry — the gate
             # exists to stop asking "could we build this?" of hosting and support,
             # not to stop asking it of a website-development service.
-            pclass = licenseclass.resolve(product, family, prod_classes, fam_classes)
+            pclass = licenseclass.resolve(product, family, prod_classes, fam_classes,
+                                          line=fam_row.get('product_line'))
             flags = _review_flags(r, days, vendor_stats.get(r['vendor_name']),
                                    va_stats.get((r['vendor_name'], r.get('agency'))), spent, dss, enr,
                                    pclass)
@@ -4318,6 +5176,11 @@ async def get_digital_reform_all(
                 'program': r.get('program', ''), 'industry': r.get('industry', ''),
                 'start_date': r.get('start_date'), 'end_date': r.get('end_date'),
                 'days_to_expiry': days, 'exp_year': r.get('exp_year'),
+                # RENEWAL PENDING (owner, 2026-10-05): the registered term has ended,
+                # or there is none, and an amendment in approval would run it to
+                # `pending_end_date`. Kept in the queue, marked, never dropped.
+                'renewal_pending': bool(r.get('renewal_pending')),
+                'pending_end_date': r.get('pending_end_date'),
                 'award_amount': award_amt,
                 'current_amount': float(r.get('current_amount') or 0),
                 # ⚠⚠ THE SECTION'S MONEY RULE, byte-for-byte: `coalesce(current,
@@ -4327,6 +5190,10 @@ async def get_digital_reform_all(
                 # $2,107.4M. One set, two totals, twenty inches apart.
                 'value': (float(r['current_amount']) if r.get('current_amount') is not None
                           else award_amt),
+                # False when PASSPort holds no REGISTERED amount for this contract
+                # (owner, 2026-10-05: totals stay with the registered number). `value`
+                # is then 0 for the sums; a page or tool says "not registered".
+                'value_recorded': r.get('current_amount') is not None or r.get('award_amount') is not None,
                 'spent': spent,
                 'utilization': (spent / award_amt) if (spent is not None and award_amt > 0) else None,
                 # None when no later contract with this vendor and agency is
@@ -4370,9 +5237,16 @@ async def get_digital_reform_all(
             })
 
         # 4. Filter options derived from the full set (so the dropdowns are stable).
+        # ⚠ The agency filter is by ORGANISATION (audit C12): an option, or any one
+        # spelling (the agency tab links here with its first), selects every string
+        # the organisation is published under.
+        q_ident = await agencyalias.identities(
+            PostgresModelAsync, [e['agency'] for e in enriched], logger)
+        q_agencies = agencyalias.spellings_for(q_ident, expiring_agency) if expiring_agency else set()
         options = {
             'years': sorted({e['exp_year'] for e in enriched if e['exp_year']}),
             'agencies': sorted({e['agency'] for e in enriched if e['agency']}),
+            'agency_options': agencyalias.options(q_ident),
             'methods': sorted({e['procurement_method'] for e in enriched if e['procurement_method']}),
             'categories': sorted({e['function_category'] for e in enriched
                                   if e['function_category'] and e['function_category'] != 'Non-tech'}),
@@ -4397,8 +5271,12 @@ async def get_digital_reform_all(
         # 5. Apply triage filters.
         def _keep(e):
             if not show_nontech and e['tech_relevant'] is False: return False
-            if expiring_year and e['exp_year'] != expiring_year: return False
-            if expiring_agency and e['agency'] != expiring_agency: return False
+            # The by-year chart's "Renewal pending" bar links here with its label as
+            # the year: it selects the renewal-pending rows, which have no year.
+            if expiring_year == licensewindow.RENEWAL_PENDING_LABEL:
+                if not e.get('renewal_pending'): return False
+            elif expiring_year and e['exp_year'] != expiring_year: return False
+            if expiring_agency and e['agency'] not in q_agencies: return False
             if expiring_method and e['procurement_method'] != expiring_method: return False
             if expiring_min and e['award_amount'] < expiring_min: return False
             if expiring_flag and expiring_flag not in RETIRED_REVIEW_FLAGS \
@@ -4423,6 +5301,15 @@ async def get_digital_reform_all(
         # accompanied by the split, so a page can stop captioning it as spend.
         _committed, _ceiling, _n_committed, _n_ceiling = contractkind.split_amounts(
             filtered, amount=lambda e: e['value'])
+        # ⚠ Software licences, split the same way (2026-10-06). This was ONE figure,
+        # `licenses_value`, summed over every licence row, master agreements included:
+        # $699.2M on prod, of which $192.1M was 9 masters' REGISTERED AMOUNT added to
+        # $507.1M of committed money, rendered on the queue pages and printed by two
+        # MCP tools. Current-else-award is the Licenses page's money rule, so the
+        # committed part matches that page's `expiring_committed` figure for figure.
+        _lic = [e for e in filtered if e['is_license']]
+        _lic_committed, _lic_ceiling, _n_lic_committed, _n_lic_ceiling = contractkind.split_amounts(
+            _lic, amount=lambda e: e['current_amount'] or e['award_amount'])
         summary = {
             'count': len(filtered),
             'total_value': sum(e['value'] for e in filtered),
@@ -4440,16 +5327,17 @@ async def get_digital_reform_all(
             'vendor_lock_in': sum(1 for e in filtered if 'vendor_lock_in' in e['flag_keys']),
             'underused': sum(1 for e in filtered if 'underused' in e['flag_keys']),
             'renewal_chain': sum(1 for e in filtered if 'renewal_chain' in e['flag_keys']),
-            'licenses': sum(1 for e in filtered if e['is_license']),
-            # ⚠ current-else-award, the LICENCES-PAGE money rule, so the two pages'
-            # expiring-licence value is comparable figure-for-figure. `total_value`
-            # above stays award_amount because the tile beside it says "Total
-            # awarded"; mixing the two rules under one label is how a page ends up
-            # with two numbers for one thing.
-            'licenses_value': sum((e['current_amount'] or e['award_amount'])
-                                  for e in filtered if e['is_license']),
+            'licenses': len(_lic),
+            # Committed money and the masters' registered amount, apart: never one total.
+            'licenses_committed': _lic_committed, 'licenses_committed_count': _n_lic_committed,
+            'licenses_ceiling': _lic_ceiling, 'licenses_ceiling_count': _n_lic_ceiling,
             'nontech_excluded': 0 if show_nontech else nontech_total,
         }
+        # 6b. The same filtered set, by agency and by vendor (2026-10-02: the civic-AI
+        # test set asked "which agency / vendor has the most contracts in the queue"
+        # and no consumer could answer). One owner: computed HERE, over the rows the
+        # summary above counts, with the same committed/limit split.
+        summary.update(await queuebreakdown.breakdowns(filtered, PostgresModelAsync, logger))
 
         # 7. Sort. 'priority' = most flags first (then value); else date / amount.
         rev = (expiring_order == 'desc')
@@ -4560,8 +5448,8 @@ async def get_digital_reform_all(
                        {sc.value('c')} AS value,
                        ({contractkind.sql_is_master('c.contract_id')}) AS is_ceiling,
                        ({licensewindow.sql_clause('c')}) AS in_queue_window,
-                       (c.end_date IS NOT NULL AND LENGTH(c.end_date) = 10
-                        AND TO_DATE(c.end_date, 'MM/DD/YYYY') >= CURRENT_DATE) AS is_future
+                       ({licensewindow.sql_renewal_pending('c')}) AS renewal_pending,
+                       ({licensewindow.sql_ended('c')}) AS ended
                 FROM {sc.table()} c
                 WHERE {sc.where('c')}{sc.exclude_nontech('c')}
             """) or []
@@ -4570,27 +5458,43 @@ async def get_digital_reform_all(
             # than an error — the page's whole subject is what renews when.
             logger.error(f"[oce] renewal calendar unavailable: {exc_str(exc)}")
             return {"available": False, "years": [], "no_end_date": 0,
-                    "ended": {"contracts": 0, "value": 0.0}, "total_contracts": 0}
+                    "ended": {"contracts": 0, "value": 0.0},
+                    "renewal_pending": {"contracts": 0, "committed": 0.0, "ceiling": 0.0},
+                    "total_contracts": 0}
 
         acc, missing = {}, 0
         ended_c, ended_v = 0, 0.0
         queue_c, queue_v, queue_ceil = 0, 0.0, 0.0
+        pend = {"contracts": 0, "committed": 0.0, "ceiling": 0.0}
         for r in rows:
             ed = str(r.get("end_date") or "").strip()
             y = ed[-4:] if len(ed) == 10 and ed[-4:].isdigit() else ""
             val = float(r.get("value") or 0)
-            if not y or not ("1900" < y < "2100"):
-                missing += 1
+            # ⚠ RENEWAL PENDING is its own bucket (owner, 2026-10-05): its registered
+            # term has ended or is unknown, so it is neither a future year nor
+            # "ended", and it IS in the queue. Counted into the queue-window total
+            # here, or the calendar's total and the queue's headline split.
+            if r.get("renewal_pending"):
+                key = "ceiling" if r.get("is_ceiling") else "committed"
+                pend["contracts"] += 1
+                pend[key] += val
+                queue_c += 1
+                if r.get("is_ceiling"):
+                    queue_ceil += val
+                else:
+                    queue_v += val
                 continue
-            # ⚠ ENDED vs FUTURE IS A FULL-DATE TEST, NOT A YEAR TEST. Splitting on
-            # the year alone put contracts that ended earlier THIS year into the
-            # future bucket and made the calendar disagree with the queue by ~500
-            # rows — a second answer to "what renews before 2030", which is the
-            # defect this move exists to prevent. Postgres does the comparison
-            # with the same expression the queue uses.
-            if not r.get("is_future"):
+            # ⚠ ENDED vs FUTURE IS A FULL-DATE TEST, NOT A YEAR TEST, and it is the
+            # ONE rule (licensewindow.sql_ended) that `stats` counts with too, so the
+            # tile and this calendar state one figure (C9: 3,735 vs 3,706 when the
+            # tile counted renewal-pending contracts as ended). Tested BEFORE the
+            # year check, so a row the rule calls ended is ended here as well.
+            if r.get("ended"):
                 ended_c += 1
                 ended_v += val   # ended: blending is harmless, nothing renews
+                continue
+            if not y or not ("1900" < y < "2100"):
+                missing += 1
                 continue
             a = acc.setdefault(y, {"year": y, "contracts": 0,
                                    "committed": 0.0, "ceiling": 0.0, "in_queue": 0})
@@ -4619,9 +5523,10 @@ async def get_digital_reform_all(
             "years": years,
             "no_end_date": missing,
             "ended": {"contracts": ended_c, "value": ended_v},
-            # The denominator the three buckets must add up to, served so the page
+            "renewal_pending": pend,
+            # The denominator the four buckets must add up to, served so the page
             # can state it rather than a reader assuming the table is everything.
-            "total_contracts": sum(a["contracts"] for a in years) + missing + ended_c,
+            "total_contracts": sum(a["contracts"] for a in years) + missing + ended_c + pend["contracts"],
             # ⚠ The queue's own window, counted with licensewindow.sql_clause —
             # the SAME predicate the queue itself uses, so the calendar's
             # "renews before the horizon" total and the queue's headline are one
@@ -4635,10 +5540,11 @@ async def get_digital_reform_all(
         """Distinct procurement methods and agencies across all digital contracts —
         feeds the contracts index's Method and Agency dropdowns.
 
-        ⚠ Agencies are the PUBLISHED strings, because the filter matches
-        `c.agency` exactly. Two organisations publish under two strings each
-        (DCAS, MOCJ — see agencyalias.group_by_org), so they appear twice here,
-        exactly as they do in the table rows.
+        ⚠ `agencies` stays the PUBLISHED strings: `_ds_agency_spellings` reads it to
+        slice an agency tab, and needs every spelling. The DROPDOWN reads
+        `agency_options`, one per organisation (agencyalias.options), and the filter
+        expands an option to all of its spellings (audit C12: DCAS was listed twice
+        and either entry showed part of its contracts).
         """
         rows = await PostgresModelAsync.select_safe(
             f"""SELECT DISTINCT c.procurement_method AS m FROM {sc.table()} c
@@ -4650,8 +5556,11 @@ async def get_digital_reform_all(
                 WHERE {sc.where('c')}
                   AND c.agency IS NOT NULL AND c.agency <> ''
                 ORDER BY 1""")
+        names = [r['a'] for r in (ag or [])]
+        ident = await agencyalias.identities(PostgresModelAsync, names, logger)
         return {"methods": [r['m'] for r in (rows or [])],
-                "agencies": [r['a'] for r in (ag or [])]}
+                "agencies": names,
+                "agency_options": agencyalias.options(ident)}
 
     async def _vendor_methods():
         """Vendors classified by the procurement route that carries most of
@@ -4676,27 +5585,35 @@ async def get_digital_reform_all(
         ⚠ An unrecorded method is its OWN bucket, never folded into a real route
         — "we do not know how this was bought" is not a procurement type.
         """
+        # ⚠⚠ COMMITTED MONEY, with ceilings apart (2026-10-05). `v` used to add a
+        # master agreement's registered amount to the value, so "Intergovernmental
+        # GSA" read $6,989.2M and a vendor's dominant route could be decided by a
+        # ceiling. Dominance is now by committed value, falling back to the
+        # ceiling only for a vendor that holds masters and nothing else.
+        m = contractkind.sql_is_master('c.contract_id')
         rows = await PostgresModelAsync.select_safe(f"""
             WITH v AS (
                 SELECT c.vendor_name,
                        COALESCE(NULLIF(TRIM(c.procurement_method), ''), '{_METHOD_UNRECORDED}') AS pm,
-                       SUM({sc.value('c')}) AS v
+                       COALESCE(SUM({sc.value('c')}) FILTER (WHERE NOT ({m})), 0) AS v,
+                       COALESCE(SUM({sc.value('c')}) FILTER (WHERE {m}), 0) AS ceil
                 FROM {sc.table()} c
                 WHERE {sc.where('c')} AND c.vendor_name IS NOT NULL AND c.vendor_name <> ''
                 GROUP BY 1, 2
             ), dom AS (
                 SELECT DISTINCT ON (vendor_name) vendor_name, pm
-                FROM v ORDER BY vendor_name, v DESC NULLS LAST, pm
+                FROM v ORDER BY vendor_name, v DESC, ceil DESC, pm
             ), tot AS (
-                SELECT vendor_name, SUM(v) AS tv FROM v GROUP BY 1
+                SELECT vendor_name, SUM(v) AS tv, SUM(ceil) AS tc FROM v GROUP BY 1
             )
             SELECT d.pm AS method, COUNT(*) AS vendors,
-                   COALESCE(SUM(t.tv), 0) AS value
+                   COALESCE(SUM(t.tv), 0) AS value, COALESCE(SUM(t.tc), 0) AS ceiling
             FROM dom d JOIN tot t USING (vendor_name)
             GROUP BY 1 ORDER BY 2 DESC, 1
         """)
         items = [{"method": r["method"], "vendors": int(r["vendors"] or 0),
-                  "value": float(r["value"] or 0)} for r in (rows or [])]
+                  "value": float(r["value"] or 0), "ceiling": float(r["ceiling"] or 0)}
+                 for r in (rows or [])]
         return {"items": items,
                 "vendors": sum(i["vendors"] for i in items),
                 "value": sum(i["value"] for i in items)}
@@ -4712,7 +5629,7 @@ async def get_digital_reform_all(
     # wildly different parameter sets), and pinned by
     # api/tests/test_digital_reform_shared_blocks.py. Adding a block here that
     # DOES vary with a parameter would serve one reader another's filtered view.
-    shared_key = f"{digitalscope.mode()}:{digitalscope.queue_mode()}"
+    shared_key = f"{digitalscope.mode()}:{digitalscope.queue_mode()}" + (f":org{org}" if org else "")
     shared = _dr_shared_get(shared_key)
     if shared is None:
         # ⚠ Composition runs FIRST, not in the gather: _contracts resolves its
@@ -4721,7 +5638,10 @@ async def get_digital_reform_all(
         composition = await _composition()
         (stats, charts, contract_options, pipeline, calendar,
          award_by_start_year, vendor_methods) = await asyncio.gather(
-            _stats(), _charts(), _contract_options(), _pipeline(), _calendar(),
+            _stats(), _charts(), _contract_options(),
+            # ⚠ Not in an agency slice: vehicles are keyed by VENDOR, so scoping
+            # them by the agency's vendors would read as the agency's own pipeline.
+            (_pipeline() if not org else _suppressed_pipeline()), _calendar(),
             _award_by_start_year(), _vendor_methods()
         )
         shared = {"stats": stats, "charts": charts, "composition": composition,
@@ -4774,8 +5694,12 @@ async def get_digital_reform_all(
         # What "digital" means for this payload, so the page states its scope from
         # the data rather than from copy.
         "scope": {"mode": sc.mode, "positive": sc.mode == "derived",
-                  "vendor_count": sc.vendor_count},
+                  "vendor_count": sc.vendor_count,
+                  # The classifier's measured accuracy, only where the classifier is the scope.
+                  "accuracy": digitalscope.CLASSIFIER_ACCURACY if sc.mode == "derived" else None},
     }
+    if org:
+        result["agency"] = {"org_id": org, "in_scope": True, "spellings": list(agencies)}
 
     # Cache result
     _dr_cache_set(cache_key, result)
@@ -4833,6 +5757,7 @@ async def list_agencies(
     order: str = 'desc'
 ):
     """Get paginated list of agencies with contract counts, total spending, and top vendor."""
+    limit = _clamp_limit(limit)
     offset = (max(page, 1) - 1) * limit
 
     # ⚠⚠ org_id IS NO LONGER RESOLVED HERE. This query carried its OWN inline
@@ -4843,12 +5768,22 @@ async def list_agencies(
     # master-agreement rows resolving, and none of the large agencies.
     # `_resolve_org_ids` applies the same two tiers as `_resolve_org_id`, so this
     # listing and an agency's own profile cannot disagree about which org it is.
-    base_query = """
+    # ⚠⚠ EACH CONTRACT ONCE, COMMITTED MONEY APART (audit B2, 2026-10-20). This
+    # counted `DISTINCT ctr_id` (one per AMENDMENT) and summed every amendment row's
+    # award, masters' registered amounts included, under "Total Spending". Now over
+    # `contractgrain.current_sql()`, registered contracts only: `total_value` and
+    # `contract_count` are COMMITTED money and the count of the contracts it covers;
+    # masters' registered amounts ride apart (`registered_amount`, `registered_count`).
+    master = contractkind.sql_is_master('contract_id')
+    reg, val = contractgrain.REGISTERED, contractgrain.VALUE
+    base_query = f"""
         SELECT
             c.agency as name,
-            COUNT(DISTINCT c.ctr_id) as contract_count,
-            COALESCE(SUM(c.award_amount), 0) as total_value
-        FROM contracts c
+            COUNT(*) FILTER (WHERE {reg} AND NOT {master}) as contract_count,
+            COALESCE(SUM({val}) FILTER (WHERE {reg} AND NOT {master}), 0) as total_value,
+            COUNT(*) FILTER (WHERE {reg} AND {master}) as registered_count,
+            COALESCE(SUM({val}) FILTER (WHERE {reg} AND {master}), 0) as registered_amount
+        FROM ({contractgrain.current_sql()}) c
         WHERE c.agency IS NOT NULL AND c.agency != ''
     """
 
@@ -4874,7 +5809,8 @@ async def list_agencies(
     # read; see `agencyalias.group_by_org` for why the merge adds no new claim.
     rows = await PostgresModelAsync.select_safe(base_query, params) or []
     rows = await agencyalias.group_by_org(
-        PostgresModelAsync, rows, 'name', ['contract_count', 'total_value'],
+        PostgresModelAsync, rows, 'name',
+        ['contract_count', 'total_value', 'registered_count', 'registered_amount'],
         logger, label_key='total_value')
     total = len(rows)
 
@@ -4893,9 +5829,12 @@ async def list_agencies(
         # would answer for one half of DCAS and report it as DCAS's.
         agency_names = sorted({sp for r in rows for sp in (r.get('spellings') or [])})
         placeholders = ', '.join(f'${i+1}' for i in range(len(agency_names)))
+        # Committed money, each contract once (audit B2): a master's registered
+        # amount no longer crowns its reseller the agency's "top vendor".
         top_vendor_query = f"""
-            SELECT agency, vendor_name, SUM(award_amount) as total
-            FROM contracts
+            SELECT agency, vendor_name,
+                   SUM({val}) FILTER (WHERE {reg} AND NOT {master}) as total
+            FROM ({contractgrain.current_sql()}) c
             WHERE agency IN ({placeholders})
               AND vendor_name IS NOT NULL AND vendor_name != ''
             GROUP BY agency, vendor_name
@@ -4908,12 +5847,15 @@ async def list_agencies(
             cand = {}
             for sp in (row.get('spellings') or []):
                 for r in by_spelling.get(sp, []):
-                    cand[r['vendor_name']] = cand.get(r['vendor_name'], 0.0) + float(r['total'] or 0)
+                    if float(r['total'] or 0) > 0:
+                        cand[r['vendor_name']] = cand.get(r['vendor_name'], 0.0) + float(r['total'])
             tv = max(cand.items(), key=lambda kv: kv[1]) if cand else None
             row['top_vendor'] = tv[0] if tv else None
             row['top_vendor_amount'] = tv[1] if tv else 0
             row['contract_count'] = int(row.get('contract_count') or 0)
             row['total_value'] = float(row.get('total_value') or 0)
+            row['registered_count'] = int(row.get('registered_count') or 0)
+            row['registered_amount'] = float(row.get('registered_amount') or 0)
 
     return {
         "agencies": rows,
@@ -4926,7 +5868,8 @@ async def list_agencies(
 
 
 @router.get("/org/vendor-activity")
-async def get_org_vendor_activity(org_id: int = Query(..., description="wegov_orgs.id")):
+async def get_org_vendor_activity(
+        org_id: Annotated[int, Query(ge=1, le=INT4_MAX, description="wegov_orgs.id")]):
     """Does this org also hold City contracts, as a PASSPort vendor? (Track B.)
 
     Deliberately a SEPARATE endpoint rather than extra joins on
@@ -4956,12 +5899,14 @@ async def get_org_vendor_activity(org_id: int = Query(..., description="wegov_or
         return {"available": True, "linked": False}
 
     row = link[0]
+    # ⚠ One row per contract, registered, ceilings apart (contractgrain.money_columns).
+    # It counted AMENDMENT rows and summed every award; and `max(end_date)` over the
+    # MM/DD/YYYY text ordered by MONTH (contractterm.sql_date orders by the date).
     stats = await PostgresModelAsync.select_safe(
-        "SELECT count(*) AS n, "
-        "       sum(COALESCE(award_amount, 0)) AS awarded, "
-        "       sum(COALESCE(current_amount, 0)) AS current_total, "
-        "       max(end_date) AS latest_end "
-        "FROM contracts WHERE vendor_name = $1", [row["vendor_name"]])
+        f"SELECT * "
+        f"FROM (SELECT {contractgrain.money_columns(contractkind.sql_is_master('contract_id'))}, "
+        f"             to_char(max({contractterm.sql_date('end_date')}), 'MM/DD/YYYY') AS latest_end "
+        f"      FROM ({contractgrain.current_sql('WHERE vendor_name = $1')}) g) t", [row["vendor_name"]])
     st = (stats or [{}])[0]
     return {
         "available": True,
@@ -4973,9 +5918,12 @@ async def get_org_vendor_activity(org_id: int = Query(..., description="wegov_or
         "match": {"tier": row["match_tier"],
                   "score": float(row["match_score"]) if row["match_score"] is not None else None,
                   "matched_on": row["matched_variant"]},
-        "contracts": int(st.get("n") or 0),
-        "awarded": float(st.get("awarded") or 0),
-        "current_amount": float(st.get("current_total") or 0),
+        "contracts": int(st.get("contract_count") or 0),
+        # COMMITTED money (current-else-award, contractgrain.VALUE), not master limits.
+        "awarded": float(st.get("committed") or 0),
+        "current_amount": float(st.get("committed") or 0),
+        "ceiling": float(st.get("ceiling") or 0),
+        "ceiling_count": int(st.get("ceiling_count") or 0),
         "latest_end": st.get("latest_end"),
     }
 
@@ -4988,12 +5936,19 @@ async def get_agency_summary(name: str = Query(..., description="Agency name")):
     
     # Contracts stats — parameterized ($1) so agency names with apostrophes
     # (e.g. "Administration for Children's Services") don't break the SQL.
-    contracts_query = """
-        SELECT
-            COUNT(*) as contracts_count,
-            COALESCE(SUM(award_amount), 0) as total_awarded,
-            COUNT(CASE WHEN LOWER(status) LIKE '%progress%' OR LOWER(status) LIKE '%active%' THEN 1 END) as active_contracts
-        FROM contracts WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
+    # ⚠ One row per contract, registered, ceilings apart (contractgrain.money_columns).
+    # It counted AMENDMENT rows, summed every award with master ceilings in, and
+    # called "active" any row whose status said "In Progress", which is PASSPort's
+    # word for an amendment NOT yet registered. Active = a registered contract whose
+    # current term (#606) is not known to have ended (licensewindow.sql_ended, the
+    # one rule: renewal pending is not ended).
+    contracts_query = f"""
+        SELECT contract_count AS contracts_count, committed AS total_awarded,
+               ceiling AS total_ceiling, ceiling_count, active_contracts
+        FROM (SELECT {contractgrain.money_columns(contractkind.sql_is_master('contract_id'))},
+                     COUNT(*) FILTER (WHERE {contractgrain.REGISTERED}
+                         AND NOT {licensewindow.sql_ended('g')}) AS active_contracts
+              FROM ({contractgrain.current_sql("WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))")}) g) t
     """
     contracts_stats = await PostgresModelAsync.select_safe(contracts_query, [agency_name])
 
@@ -5011,113 +5966,162 @@ async def get_agency_summary(name: str = Query(..., description="Agency name")):
         "agency_name": agency_name,
         "contracts_count": c.get('contracts_count', 0),
         "total_awarded": float(c.get('total_awarded', 0) or 0),
+        "total_ceiling": float(c.get('total_ceiling', 0) or 0),
+        "ceiling_count": c.get('ceiling_count', 0),
         "active_contracts": c.get('active_contracts', 0),
         "solicitations_count": s.get('solicitations_count', 0)
     }
 
 
+async def _agency_spellings(name: str):
+    """(org id or None, [every `contracts.agency` string naming the same agency]).
+
+    ⚠⚠ ONE AGENCY, EVERY SPELLING (CLAUDE.md, agencies). The City files DCAS under
+    two strings and MOCJ under two more, and an org page asks by the ORG's name,
+    which for 11 agencies is no string PASSPort uses at all (OTI's contracts sit
+    under "DEPARTMENT OF INFORMATION TECHNOLOGY AND TELECOMMUNICATIONS"). Exact
+    matching on the name read half of DCAS, and none of OTI. The spellings come
+    from `_resolve_org_ids` (agencyalias, the one owner): every stored string
+    resolving to the name's org is this agency. A name that resolves to no org keeps its own
+    exact string (folded), and two unresolved strings are never merged.
+    """
+    stored = [r["agency"] for r in (await PostgresModelAsync.select_safe(
+        "SELECT DISTINCT agency FROM contracts WHERE agency IS NOT NULL AND trim(agency) <> ''") or [])]
+    omap = await _resolve_org_ids(stored + [name])
+    oid = omap.get((name or "").strip())
+    if oid is not None:
+        spell = [s for s in stored if omap.get(s.strip()) == oid]
+    else:
+        spell = [s for s in stored if agencyalias.key(s) == agencyalias.key(name)]
+    return oid, sorted(spell)
+
+
 @router.get("/agency/procurement")
 async def get_agency_procurement(name: str = Query(..., description="Agency name")):
-    """Get procurement profile for an agency by name. Cached 24h."""
+    """An agency's procurement profile (the org profile's Procurement tab, and the
+    chat's get_contract_stats for one agency). Cached 24h.
 
-    # Check cache first
+    ⚠⚠ CONTRACT GRAIN, THREE KINDS APART (CLAUDE.md data rules). Until 2026-10-08
+    this counted AMENDMENT rows as contracts and summed every row's award, master
+    registered amounts and unregistered rows included, under "Total Value". Measured
+    on the local copy (55,806 rows) that day: SMALL BUSINESS SERVICES read
+    $12,462.8M where it has $2,112.4M committed and $11,183.9M of master limits;
+    DCASDIVISION read $7,414.7M against $110.8M committed. Now:
+      - one row per contract (modules/contractgrain), valued current-else-award;
+      - `committed` = registered ordinary contracts; `ceiling` = registered
+        masters' registered amounts; `in_approval` = vehicles with no contract id.
+        Never added together. `total_value` is kept, and is the committed figure.
+    """
     cache_key = f"agency_procurement:{name.lower().strip()}"
     cached = _dr_cache_get(cache_key)
     if cached is not None:
         return cached
-    
+
     agency_name = name
-    
-    # Check if agency exists in contracts (parameterized)
-    check_query = "SELECT COUNT(*) as c FROM contracts WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))"
-    check_result = await PostgresModelAsync.select_safe(check_query, [agency_name])
-    if not check_result or check_result[0]['c'] == 0:
+    org_id, spellings = await _agency_spellings(agency_name)
+    if not spellings:
         raise HTTPException(status_code=404, detail="Agency not found")
-    
-    # Stats (parameterized)
-    contracts_query = """
-        SELECT COUNT(*) as count, COALESCE(SUM(award_amount), 0) as total
-        FROM contracts WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
+    # Solicitations share PASSPort's vocabulary (agencyalias); the asked name is
+    # kept too, as the exact match this endpoint always made.
+    sol_keys = sorted({agencyalias.key(s) for s in spellings} | {agencyalias.key(agency_name)})
+
+    is_master = contractkind.sql_is_master('c.contract_id')
+    registered = contractgrain.REGISTERED.replace('contract_id', 'c.contract_id')
+    # ⚠ The contracts are those with ANY row filed under the agency; the agency is
+    # then read off each contract's CURRENT row (an amendment can change a field,
+    # contractgrain.current_sql), so a contract is never half in.
+    agency_contracts = f"""
+        SELECT c.*, {contractgrain.VALUE} AS value, ({is_master}) AS is_master,
+               NOT ({registered}) AS in_approval
+        FROM ({contractgrain.current_sql(
+            "WHERE contract_id IN (SELECT contract_id FROM contracts WHERE agency = ANY($1) "
+            "AND contract_id IS NOT NULL) OR (contract_id IS NULL AND agency = ANY($1))")}) c
+        WHERE c.agency = ANY($1)
     """
-    contracts_stats = await PostgresModelAsync.select_safe(contracts_query, [agency_name])
-    
+
+    contracts_stats = await PostgresModelAsync.select_safe(f"""
+        SELECT count(*) FILTER (WHERE NOT in_approval) AS count,
+               count(*) FILTER (WHERE NOT in_approval AND NOT is_master) AS committed_count,
+               COALESCE(sum(value) FILTER (WHERE NOT in_approval AND NOT is_master), 0) AS committed,
+               count(*) FILTER (WHERE NOT in_approval AND is_master) AS ceiling_count,
+               COALESCE(sum(value) FILTER (WHERE NOT in_approval AND is_master), 0) AS ceiling,
+               count(*) FILTER (WHERE in_approval) AS in_approval_count,
+               COALESCE(sum(value) FILTER (WHERE in_approval), 0) AS in_approval
+        FROM ({agency_contracts}) a
+    """, [spellings])
+
     solicitations_query = """
-        SELECT COUNT(*) as count FROM solicitations 
-        WHERE LOWER(TRIM("Agency")) = LOWER(TRIM($1))
+        SELECT COUNT(*) as count FROM solicitations
+        WHERE UPPER(TRIM("Agency")) = ANY($1)
     """
-    solicitations_stats = await PostgresModelAsync.select_safe(solicitations_query, [agency_name])
-    
-    vendors_query = """
-        SELECT COUNT(DISTINCT vendor_name) as count FROM contracts 
-        WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
-        AND vendor_name IS NOT NULL AND vendor_name != ''
+    solicitations_stats = await PostgresModelAsync.select_safe(solicitations_query, [sol_keys])
+
+    vendors_query = f"""
+        SELECT COUNT(DISTINCT vendor_name) as count FROM ({agency_contracts}) a
+        WHERE NOT in_approval AND vendor_name IS NOT NULL AND vendor_name != ''
     """
-    vendors_stats = await PostgresModelAsync.select_safe(vendors_query, [agency_name])
-    
+    vendors_stats = await PostgresModelAsync.select_safe(vendors_query, [spellings])
+
+    cs = (contracts_stats or [{}])[0]
     stats = {
-        "contracts": contracts_stats[0]['count'] if contracts_stats else 0,
-        "total_value": float(contracts_stats[0]['total']) if contracts_stats and contracts_stats[0]['total'] else 0,
+        # Registered contracts (each once, amendments merged); masters included.
+        "contracts": int(cs.get('count') or 0),
+        # COMMITTED money: registered ordinary contracts. The key predates the split.
+        "total_value": float(cs.get('committed') or 0),
+        "committed": float(cs.get('committed') or 0),
+        "committed_count": int(cs.get('committed_count') or 0),
+        "ceiling": float(cs.get('ceiling') or 0),
+        "ceiling_count": int(cs.get('ceiling_count') or 0),
+        "in_approval": float(cs.get('in_approval') or 0),
+        "in_approval_count": int(cs.get('in_approval_count') or 0),
         "solicitations": solicitations_stats[0]['count'] if solicitations_stats else 0,
         "vendors": vendors_stats[0]['count'] if vendors_stats else 0
     }
-    
-    # Monthly activity - contracts by month (last 24 months)
-    monthly_activity_query = """
-        SELECT 
-            TO_CHAR(TO_DATE(start_date, 'MM/DD/YYYY'), 'YYYY-MM') as month,
-            COUNT(*) as contract_count,
-            COALESCE(SUM(award_amount), 0) as total_value
-        FROM contracts 
-        WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
-        AND start_date IS NOT NULL AND start_date != ''
-        GROUP BY TO_CHAR(TO_DATE(start_date, 'MM/DD/YYYY'), 'YYYY-MM')
-        ORDER BY month DESC
-        LIMIT 24
-    """
-    try:
-        monthly_activity = await PostgresModelAsync.select_safe(monthly_activity_query, [agency_name])
-        monthly_activity = list(reversed(monthly_activity)) if monthly_activity else []
-    except:
-        monthly_activity = []
-    
-    # Spending by year
-    yearly_spending_query = """
-        SELECT 
-            EXTRACT(YEAR FROM TO_DATE(start_date, 'MM/DD/YYYY'))::INTEGER as year,
-            COALESCE(SUM(award_amount), 0) as total_value,
-            COUNT(*) as contract_count
-        FROM contracts 
-        WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
-        AND start_date IS NOT NULL AND start_date != ''
-        GROUP BY EXTRACT(YEAR FROM TO_DATE(start_date, 'MM/DD/YYYY'))
-        ORDER BY year DESC
-        LIMIT 10
-    """
-    try:
-        yearly_spending = await PostgresModelAsync.select_safe(yearly_spending_query, [agency_name])
-        yearly_spending = list(reversed(yearly_spending)) if yearly_spending else []
-    except:
-        yearly_spending = []
-    
-    # All contracts for table (client-side pagination)
+
+    # Committed contracts by start month / year (registered, ordinary: a master's
+    # limit is not money committed). Term dates are MM/DD/YYYY text.
+    start = contractterm.sql_date('start_date')
+    monthly_activity = await PostgresModelAsync.select_safe(f"""
+        SELECT to_char({start}, 'YYYY-MM') AS month, count(*) AS contract_count,
+               COALESCE(sum(value), 0) AS total_value
+        FROM ({agency_contracts}) a
+        WHERE NOT in_approval AND NOT is_master AND {start} IS NOT NULL
+        GROUP BY 1 ORDER BY 1 DESC LIMIT 24
+    """, [spellings]) or []
+    monthly_activity = [{**dict(r), "total_value": float(r["total_value"] or 0)}
+                        for r in reversed(monthly_activity)]
+
+    yearly_spending = await PostgresModelAsync.select_safe(f"""
+        SELECT EXTRACT(YEAR FROM {start})::INTEGER AS year, COALESCE(sum(value), 0) AS total_value,
+               count(*) AS contract_count
+        FROM ({agency_contracts}) a
+        WHERE NOT in_approval AND NOT is_master AND {start} IS NOT NULL
+        GROUP BY 1 ORDER BY 1 DESC LIMIT 10
+    """, [spellings]) or []
+    yearly_spending = [{**dict(r), "total_value": float(r["total_value"] or 0)}
+                       for r in reversed(yearly_spending)]
+
+    # All contracts for table (client-side pagination): one row per contract.
     contracts_list_query = f"""
-        SELECT 
-            ctr_id, contract_id, vendor_name as vendor, award_amount, start_date, end_date, status
-        FROM contracts 
-        WHERE LOWER(TRIM(agency)) = LOWER(TRIM($1))
-        ORDER BY {contractterm.sql_date('start_date')} DESC NULLS LAST
+        SELECT ctr_id, contract_id, epin, contract_title, vendor_name as vendor, award_amount,
+               current_amount, value::float8 AS value,
+               CASE WHEN in_approval THEN 'in_approval' WHEN is_master THEN 'ceiling'
+                    ELSE 'committed' END AS amount_kind,
+               start_date, end_date, status
+        FROM ({agency_contracts}) a
+        ORDER BY {start} DESC NULLS LAST, contract_id, ctr_id
     """
-    contracts = await PostgresModelAsync.select_safe(contracts_list_query, [agency_name])
-    
+    contracts = await PostgresModelAsync.select_safe(contracts_list_query, [spellings])
+
     # All solicitations for table (client-side pagination)
-    solicitations_list_query = """
+    solicitations_list_query = f"""
         SELECT "EPIN" as epin, "Procurement Name" as title, "Release Date" as release_date, "Due Date" as due_date, "RFx Status" as status, "Procurement Method" as method
-        FROM solicitations 
-        WHERE LOWER(TRIM("Agency")) = LOWER(TRIM($1))
-        ORDER BY "Release Date" DESC
+        FROM solicitations
+        WHERE UPPER(TRIM("Agency")) = ANY($1)
+        ORDER BY {solicitationscope.sql_date('"Release Date"')} DESC NULLS LAST, "EPIN"
     """
-    solicitations = await PostgresModelAsync.select_safe(solicitations_list_query, [agency_name])
-    
+    solicitations = await PostgresModelAsync.select_safe(solicitations_list_query, [sol_keys])
+
     # All vendors for table (client-side pagination).
     # ⚠⚠ NO `LEFT JOIN vendors`, AND THIS IS WHY. Resolving the supplier id here
     # with `ON LOWER(TRIM(c.vendor_name)) = LOWER(TRIM(v."Vendor Name"))` and then
@@ -5133,53 +6137,48 @@ async def get_agency_procurement(name: str = Query(..., description="Agency name
     #
     # ⚠ The sharpest symptom was a page disagreeing with itself: `stats.vendors` is
     # COUNT(DISTINCT vendor_name) and was right, while the Vendors tab badge counts
-    # these rows and read 1-3 higher on those 12 agencies. Two vendor counts on one
-    # page, and no way for a reader to tell which was the measurement.
-    #
-    # ⚠ NOT a money error: the join multiplies rows evenly, so each duplicate
-    # carried the CORRECT contract count and total. Nothing was overstated — one
-    # relationship was simply presented as two.
+    # these rows and read 1-3 higher on those 12 agencies.
     #
     # Ids now come from modules/vendorids.unique_map, which accepts a name only
     # where it resolves to exactly ONE supplier id. A map cannot duplicate a row,
     # and an ambiguous name stays unlinked rather than sending a reader to an
-    # arbitrary one of two companies. The table's JS already renders an unlinked
-    # name when `vendor_id` is absent, so no template change is needed.
-    vendors_list_query = """
+    # arbitrary one of two companies.
+    # ⚠ Registered contracts only (as stats.vendors); `total_value` is COMMITTED,
+    # and a vendor's master-agreement limits are `ceiling`, never added in.
+    vendors_list_query = f"""
         SELECT
             c.vendor_name as name,
-            COUNT(*) as contract_count,
-            COALESCE(SUM(c.award_amount), 0) as total_value
-        FROM contracts c
-        WHERE LOWER(TRIM(c.agency)) = LOWER(TRIM($1))
+            count(*) as contract_count,
+            COALESCE(sum(c.value) FILTER (WHERE NOT c.is_master), 0) as total_value,
+            COALESCE(sum(c.value) FILTER (WHERE c.is_master), 0) as ceiling,
+            count(*) FILTER (WHERE c.is_master) as ceiling_count
+        FROM ({agency_contracts}) c
+        WHERE NOT c.in_approval
         AND c.vendor_name IS NOT NULL AND c.vendor_name != ''
         GROUP BY c.vendor_name
-        ORDER BY total_value DESC, c.vendor_name ASC
+        ORDER BY total_value DESC, ceiling DESC, c.vendor_name ASC
     """
     # ⚠ `c.vendor_name` is a TIEBREAK, and the ties here are large: at DYCD 115
-    # vendors share a total of $18,750, 69 share $0 and 66 share $5,000, in a
-    # client-paginated 2,010-row table. Ordering on the value alone leaves those
-    # groups in whatever order the plan produces, which can show one vendor twice
-    # across two page loads and never show another.
-    # ⚠ Stated precisely, because I could not reproduce it: two runs returned an
-    # IDENTICAL order, so today it is incidentally repeatable, not guaranteed. What
-    # is measured is that the order is unspecified by the query and that changing the
-    # query reorders tied rows — the Renewal Queue's tied end_date rows did exactly
-    # that when this same join was removed there. The tiebreak is free; relying on
-    # the planner is not.
-    vendor_rows = await PostgresModelAsync.select_safe(vendors_list_query, [agency_name])
+    # vendors share a total of $18,750 in a client-paginated 2,010-row table.
+    # Ordering on the value alone leaves those groups in whatever order the plan
+    # produces, which can show one vendor twice across two page loads.
+    vendor_rows = await PostgresModelAsync.select_safe(vendors_list_query, [spellings])
     agency_vendor_ids = await vendorids.unique_map(PostgresModelAsync, logger)
-    vendors = [{**dict(r), "vendor_id": agency_vendor_ids.get(vendorids.key(r["name"]))}
+    vendors = [{**dict(r), "total_value": float(r["total_value"] or 0), "ceiling": float(r["ceiling"] or 0),
+                "vendor_id": agency_vendor_ids.get(vendorids.key(r["name"]))}
                for r in (vendor_rows or [])]
-    
-    # Resolve the org profile this agency maps to (if any) so callers can deep-link
-    # / redirect into the unified org profile instead of the standalone page.
-    org_id = await _resolve_org_id(agency_name)
+
+    # The org profile this agency maps to (if any), so callers deep-link / redirect
+    # into the unified org profile instead of the standalone page.
+    org_name = (await agencyalias.org_names(PostgresModelAsync, [org_id], logger)).get(org_id) if org_id else None
 
     result = {
         "agency": {
             "name": agency_name,
-            "org_id": org_id
+            "org_id": org_id,
+            "org_name": org_name,
+            # Every published string this profile covers (DCAS is two).
+            "spellings": spellings,
         },
         "stats": stats,
         "monthly_activity": monthly_activity or [],
@@ -5239,7 +6238,7 @@ def _spending_columns() -> set:
     cols = set(_TRANSACTION_COLS) | {"fiscal_year"}
     try:
         con = _persistent_spending_connection().cursor()
-        newest = get_spending_files(2026).strip("[]").split(",")[0].strip()
+        newest = get_spending_files(default_spending_years()[0]).strip("[]").split(",")[0].strip()
         rows = con.execute(f"DESCRIBE SELECT * FROM read_parquet({newest})").fetchall()
         cols = {r[0] for r in rows}
         con.close()
@@ -5261,6 +6260,80 @@ def _spending_source(files: str) -> str:
     return f"read_parquet({files}, union_by_name=true)" if _mwbe_enabled() else f"read_parquet({files})"
 
 
+# The row's own position: `filename, file_row_number` is unique per payment row
+# (15,855,085 rows, 15,855,085 distinct pairs on prod, 2026-10-01). A payment row has
+# no key of its own, so this is the tie-break that keeps a page and the capped export
+# the same rows on every call. It is fixed until the weekly lake refresh rewrites the
+# files. Measured cost on a deep page: +0.4s (amount sort, 1.65 -> 2.1s), where
+# ordering by every selected column cost 3x (#539).
+_ROW_TIEBREAK = "filename, file_row_number"
+
+
+def _spending_source_with_row(files: str) -> str:
+    """_spending_source, plus DuckDB's `filename` and `file_row_number` columns."""
+    return _spending_source(files)[:-1] + ", filename=true, file_row_number=true)"
+
+
+_checkbook_agencies_cache: Dict[str, Any] = {}
+
+
+def _query_checkbook_agencies() -> list:
+    con = _persistent_spending_connection().cursor()
+    try:
+        files = get_spending_files(None)
+        return [r[0] for r in con.execute(
+            f"SELECT DISTINCT agency FROM read_parquet({files}) "
+            f"WHERE agency IS NOT NULL AND trim(agency) <> ''").fetchall()]
+    finally:
+        con.close()
+
+
+async def checkbook_agency_spellings(org_id: int) -> list:
+    """Every agency string CHECKBOOK publishes for this org, resolved through
+    modules/agencyalias (the one owner of agency identity).
+
+    ⚠ The agency tab asked the spending lens by the ORG's name as a substring, and
+    for DCWP that is no Checkbook string at all: Checkbook writes "Department of
+    Consumer & Worker Protection" and "DEPT OF CONSUMER & WORKER PROTECTION", the org
+    is "... Consumer and Worker Protection", so "Actual spending" read $0 against
+    $338.8M (prod, 2026-10-08). [] when none resolves: the caller keeps its name."""
+    c = _checkbook_agencies_cache
+    if not c.get("stored") or (time.time() - c.get("ts", 0)) > SPENDING_AGG_CACHE_TTL:
+        c["stored"] = await to_duckdb_thread(_query_checkbook_agencies)
+        c["ts"] = time.time()
+    stored = c["stored"]
+    omap = await _resolve_org_ids(stored)
+    return sorted(s for s in stored if omap.get(s.strip()) == int(org_id))
+
+
+async def _agency_scope(org_id: Optional[int], agency: Optional[str]):
+    """(spellings, agency): the org's exact Checkbook spellings when it has any,
+    else None and the name for the old substring match."""
+    if org_id:
+        try:
+            spell = await checkbook_agency_spellings(org_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[spending] agency spellings for org {org_id} failed: {exc_str(exc)}")
+            spell = []
+        if spell:
+            return spell, None
+    return None, agency
+
+
+def _agency_clause(spell, agency) -> tuple:
+    """(" AND …", params) for the lens queries: exact spellings, else ILIKE name."""
+    if spell:
+        return f" AND agency IN ({', '.join('?' for _ in spell)})", list(spell)
+    if agency:
+        return " AND agency ILIKE ?", [f"%{agency}%"]
+    return "", []
+
+
+def _in_clause(col: str, vals) -> str:
+    """`col IN (?, …)`, or FALSE for no values (an empty IN is a syntax error)."""
+    return f"{col} IN ({', '.join('?' for _ in vals)})" if vals else "FALSE"
+
+
 def _spending_where(filters: dict) -> tuple:
     """Build a parametrized WHERE clause + params list for the spending Parquet.
 
@@ -5270,10 +6343,30 @@ def _spending_where(filters: dict) -> tuple:
     """
     clauses: List[str] = []
     params: List[Any] = []
-    if filters.get("agency"):
+    if filters.get("agency_in") is not None:
+        # The org's own Checkbook spellings, EXACT (checkbook_agency_spellings), or the
+        # agency names a substring matched (_resolve_text_filters). Empty: nothing matches.
+        spell = list(filters["agency_in"])
+        clauses.append(_in_clause("agency", spell)); params += spell
+    elif filters.get("agency"):
         clauses.append("agency ILIKE ?"); params.append(f"%{filters['agency']}%")
+    if filters.get("vendor_exact"):
+        # The payee's exact name: no pattern match, so ~45x cheaper than ILIKE.
+        clauses.append("payee_name = ?"); params.append(filters["vendor_exact"])
+    if filters.get("vendor_in") is not None:
+        # The payee names a substring matched, found in the distinct names (_values_like).
+        names = list(filters["vendor_in"])
+        clauses.append(_in_clause("payee_name", names)); params += names
     if filters.get("vendor"):
         clauses.append("payee_name ILIKE ?"); params.append(f"%{filters['vendor']}%")
+    if filters.get("q_in") is not None:
+        # `q` resolved per column (_resolve_text_filters): a row matches when ANY of the
+        # four columns holds a value the substring matched, as the ILIKE below.
+        ors = []
+        for col, vals in filters["q_in"]:
+            if vals:
+                ors.append(_in_clause(col, vals)); params += list(vals)
+        clauses.append("(" + " OR ".join(ors) + ")" if ors else "FALSE")
     if filters.get("q"):
         like = f"%{filters['q']}%"
         clauses.append(
@@ -5287,8 +6380,10 @@ def _spending_where(filters: dict) -> tuple:
         clauses.append("spending_category = ?"); params.append(filters["spending_category"])
     if filters.get("industry"):
         clauses.append("industry = ?"); params.append(filters["industry"])
-    if filters.get("sub_vendor"):
-        clauses.append("sub_vendor = ?"); params.append(filters["sub_vendor"])
+    # ⚠⚠ ALWAYS one kind of row (modules/spendgrain): City payments by default, the
+    # prime-reported sub-vendor rows only when asked for (`sub_vendor=Yes`). Mixing them
+    # counted the subs' money twice in every total, count, facet and ranking built here.
+    clauses.append(spendgrain.payment_type(filters.get("sub_vendor")))
     # M/WBE filters — only wired in when the v2 columns are present (otherwise the
     # clause would reference a non-existent column and fail the whole query).
     if _mwbe_enabled():
@@ -5310,15 +6405,109 @@ def _spending_where(filters: dict) -> tuple:
     return where, params
 
 
+# ⭐ The vendor widget's substring FALLBACK (#1142). An exact name that finds no payment
+# fell back to `payee_name ILIKE '%name%'` over every payment row: 2.5-3.5s per call on prod
+# (2026-11-22), 42 of the day's 120 slow /oce/transactions calls, and each of the 4 timed
+# found nothing either. The lake holds few NAMES (59,271 in the default five years, built
+# in 0.33s), so the same ILIKE runs over the distinct names (~0.05s) and the rows are then
+# read by exact name: a row matches the pattern exactly when its name does, so the answer
+# is the same. Rebuilt when the lake's files change (count, newest mtime, total size).
+_PAYEE_NAMES: Dict[str, Any] = {}
+_PAYEE_NAMES_LOCK = threading.Lock()
+_PAYEE_NAMES_MAX = 128     # (file set, column) lists kept: four columns × the default window and single years
+_PAYEE_IN_MAX = 500        # more matches than this: the row scan, not a long IN list
+# The columns a substring filter reads; `q` matches any of them (_spending_where).
+_TEXT_COLS = ("payee_name", "agency", "spending_category", "expense_category")
+
+
+def _files_signature(files: str) -> tuple:
+    paths = [p for pat in re.findall(r"'([^']+)'", files) for p in glob.glob(pat)]
+    stats = [os.stat(p) for p in paths]
+    return (len(stats), max((st.st_mtime_ns for st in stats), default=0), sum(st.st_size for st in stats))
+
+
+def _values_like(files: str, column: str, text: str) -> Optional[list]:
+    """The distinct values of `column` in `files` that `column ILIKE '%text%'` matches,
+    read from the distinct values, not the payment rows. None when the answer must come
+    from the row scan instead: a lake not on local disk, a value holding a newline, or
+    more than _PAYEE_IN_MAX matches."""
+    if column not in _TEXT_COLS:
+        raise ValueError(column)
+    if not _spending_base_is_local():
+        return None
+    sig = _files_signature(files)
+    key = (files, column)
+    with _PAYEE_NAMES_LOCK:
+        ent = _PAYEE_NAMES.get(key)
+        if not ent or ent[0] != sig:
+            con = _persistent_spending_connection().cursor()
+            try:
+                names = [r[0] for r in con.execute(
+                    f"SELECT DISTINCT {column} FROM {_spending_source(files)} "
+                    f"WHERE {column} IS NOT NULL").fetchall()]
+            finally:
+                con.close()
+            blob = None if any("\n" in n for n in names) else "\n".join(names)
+            if len(_PAYEE_NAMES) >= _PAYEE_NAMES_MAX:
+                _PAYEE_NAMES.clear()
+            ent = _PAYEE_NAMES[key] = (sig, blob)
+    if ent[1] is None:
+        return None
+    con = _persistent_spending_connection().cursor()
+    try:
+        # ONE newline-joined string, never a list parameter (CLAUDE.md, API code rules).
+        found = [r[0] for r in con.execute(
+            "SELECT DISTINCT n FROM (SELECT unnest(string_split(?, chr(10))) AS n) WHERE n ILIKE ?",
+            [ent[1], f"%{text}%"]).fetchall()]
+    finally:
+        con.close()
+    return None if len(found) > _PAYEE_IN_MAX else sorted(found)
+
+
+def _payees_like(files: str, name: str) -> Optional[list]:
+    """The payee names `payee_name ILIKE '%name%'` matches (_values_like)."""
+    return _values_like(files, "payee_name", name)
+
+
+def _resolve_text_filters(files: str, filters: dict) -> dict:
+    """The substring filters (`vendor`, `agency`, `q`) as exact value lists, found in
+    each column's distinct values (_values_like), so the rows are read by `IN` rather
+    than ILIKE over every payment row. A row matches a substring exactly when its value
+    does, so the answer is the same. A filter whose list cannot be built keeps its ILIKE.
+
+    ⭐ Measured on prod 2026-12-02 over the default five years (15.9M rows), alone:
+    `q=Kaplan` 4.66 → 0.93s, `q=Magoosh` 4.71 → 0.11s, `vendor=<a full name>` 2.4 →
+    0.09s; under load one client's ~40 concurrent `q=` searches each hit the 25s cap
+    (503) on 12-01. A term matching millions of rows (`q=Education`, 7M) is bound by
+    the rows it reads and stays ~4s; one matching more than _PAYEE_IN_MAX values
+    (`q=Inc`) keeps its ILIKE."""
+    f = dict(filters)
+    if f.get("vendor") and f.get("vendor_in") is None:
+        names = _payees_like(files, f["vendor"])
+        if names is not None:
+            f["vendor_in"], f["vendor"] = tuple(names), None
+    if f.get("agency") and f.get("agency_in") is None:
+        names = _values_like(files, "agency", f["agency"])
+        if names is not None:
+            f["agency_in"], f["agency"] = tuple(names), None
+    if f.get("q"):
+        found = [(c, _values_like(files, c, f["q"])) for c in _TEXT_COLS]
+        if all(v is not None for _, v in found):
+            f["q_in"], f["q"] = tuple((c, tuple(v)) for c, v in found), None
+    return f
+
 def _query_transactions(filters: dict, sort: str, order: str, limit: int, offset: int) -> dict:
     """Run a synchronous DuckDB query against S3 Parquet spending data.
 
     Must be called via to_duckdb_thread to avoid blocking the event loop.
     """
+    limit = _clamp_limit(limit, _TRANSACTIONS_LIMIT_MAX)  # `offset // limit` below
     # Reuse the persistent connection (warm S3 metadata cache) via an independent
-    # cursor so it's safe to run inside to_duckdb_thread.
-    con = _persistent_spending_connection().cursor()
+    # cursor so it's safe to run inside to_duckdb_thread; interrupted after
+    # TRANSACTIONS_QUERY_SECONDS.
+    con = timed_cursor(_persistent_spending_connection().cursor(), TRANSACTIONS_QUERY_SECONDS)
     files = get_spending_files(filters.get("fiscal_year"))
+    filters = _resolve_text_filters(files, filters)
     where_str, params = _spending_where(filters)
 
     sort_map = {
@@ -5347,10 +6536,12 @@ def _query_transactions(filters: dict, sort: str, order: str, limit: int, offset
     cols = list(_TRANSACTION_COLS)
     if _mwbe_enabled():
         cols += [c for c in _MWBE_COLS if c in _spending_columns()]
+    # ⚠ The row's position breaks ties (_ROW_TIEBREAK): without it, three runs of the
+    # same deep page returned different rows (measured on prod 2026-10-01).
     data_sql = (
         f"SELECT {', '.join(cols)} "
-        f"FROM {source} {where_str} "
-        f"ORDER BY {sql_sort} {sql_order} NULLS LAST "
+        f"FROM {_spending_source_with_row(files)} {where_str} "
+        f"ORDER BY {sql_sort} {sql_order} NULLS LAST, {_ROW_TIEBREAK} "
         f"LIMIT {int(limit)} OFFSET {int(offset)}"
     )
     raw = con.execute(data_sql, params).fetchall()
@@ -5389,12 +6580,18 @@ async def list_transactions(
     date_to: Optional[str] = None,
     sort: str = "amount",
     order: str = "desc",
+    org_id: Optional[int] = None,
+    vendor_exact: Optional[str] = None,
+    vendor_fallback: bool = True,
 ):
-    """Query Checkbook NYC spending data from S3 Parquet via DuckDB."""
-    if limit > 100:
-        limit = 100
+    """Query Checkbook NYC spending data from S3 Parquet via DuckDB. `org_id` scopes
+    to every Checkbook spelling of that org (checkbook_agency_spellings), exactly.
+    `vendor_fallback=false` keeps a `vendor_exact` read exact when it finds nothing
+    (a fiscal year with no payments to a name already proven exact): the substring
+    fallback would rescan the lake by ILIKE for nothing (#1234)."""
+    limit = _clamp_limit(limit, _TRANSACTIONS_LIMIT_MAX)
     offset = (max(page, 1) - 1) * limit
-    fy = fiscal_year  # None = all recent years (2022-2026)
+    fy = fiscal_year  # None = the default window (default_spending_years)
     filters = {
         "fiscal_year": fy, "agency": agency, "vendor": vendor, "q": q,
         "expense_category": expense_category, "spending_category": spending_category,
@@ -5402,11 +6599,16 @@ async def list_transactions(
         "mwbe_category": mwbe_category, "woman_owned": woman_owned, "emerging": emerging,
         "min_amount": min_amount, "max_amount": max_amount,
         "date_from": date_from, "date_to": date_to,
+        "vendor_exact": vendor_exact,
     }
+    spell, filters["agency"] = await _agency_scope(org_id, agency)
+    filters["agency_in"] = tuple(spell) if spell else None
 
     # Serve from cache when fresh — the S3 Parquet scan is expensive and the data
     # only changes daily.
     cache_key = "|".join(str(filters[k]) for k in sorted(filters)) + f"|{sort}|{order}|{limit}|{offset}"
+    if not vendor_fallback:   # the same filters may answer differently without the fallback
+        cache_key += "|exact-only"
     cached = _transactions_cache.get(cache_key)
     if cached and (time.time() - cached["ts"]) < TRANSACTIONS_CACHE_TTL:
         return cached["data"]
@@ -5415,11 +6617,41 @@ async def list_transactions(
         result = await to_duckdb_thread(
             _query_transactions, filters, sort, order, limit, offset
         )
+        # ⭐ The vendor widget asks by the vendor's exact name (`vendor_exact`): an exact
+        # match reads the lake in ~0.05s where the ILIKE substring scan takes ~2.3s
+        # (measured on prod 2026-10-18), and it agreed with ILIKE for 118 of the 120
+        # most-asked vendors (the other 2: ILIKE also caught OTHER payees whose names
+        # contain this one). When the exact name finds nothing (a payee Checkbook spells
+        # differently), it falls back to the substring match, so no vendor shows fewer
+        # rows than "none" where it used to show some.
+        if filters.get("vendor_exact") and vendor_fallback and not result.get("total"):
+            # The substring match, found in the distinct payee names (_payees_like, #1142);
+            # None means that list cannot answer, so the rows are scanned by ILIKE as before.
+            like = await to_duckdb_thread(
+                _payees_like, get_spending_files(filters.get("fiscal_year")), filters["vendor_exact"])
+            if like is None:
+                filters = {**filters, "vendor": filters["vendor_exact"], "vendor_exact": None}
+            else:
+                filters = {**filters, "vendor_in": tuple(like), "vendor_exact": None}
+            if like != []:   # no payee name contains it: the empty answer already in hand stands
+                result = await to_duckdb_thread(
+                    _query_transactions, filters, sort, order, limit, offset
+                )
+            result["vendor_match"] = "contains"
+        elif filters.get("vendor_exact"):
+            result["vendor_match"] = "exact"
+    except duckdb.InterruptException:
+        raise HTTPException(status_code=503, detail=(
+            f"This search took longer than {int(TRANSACTIONS_QUERY_SECONDS)}s and was stopped; "
+            "narrow it with a fiscal year, agency or vendor."))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Spending query failed: {exc}")
 
     # Available fiscal years for the filter dropdown
-    result["fiscal_years"] = list(range(2026, 2009, -1))
+    # Every fiscal year in the lake, newest first (it was the literal 2026 … 2010, so
+    # the dropdown could not offer FY2027 once it was on disk).
+    result["fiscal_years"] = (_local_spending_years() if _spending_base_is_local() else []) \
+        or sorted(_CHUNKS_PER_YEAR.keys(), reverse=True)
     result["fiscal_year"] = fy
     # Tell the UI whether the M/WBE facet/columns are live yet (v2 re-ingest).
     result["mwbe_available"] = _mwbe_enabled()
@@ -5493,6 +6725,7 @@ def _query_spending_charts() -> dict:
         f"SELECT fiscal_year, "
         f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) as total "
         f"FROM read_parquet({all_files}, hive_partitioning=true) "
+        f"WHERE {spendgrain.CITY_PAYMENT} "
         f"GROUP BY fiscal_year ORDER BY fiscal_year"
     )
     by_year_raw = con.execute(by_year_sql).fetchall()
@@ -5507,7 +6740,7 @@ def _query_spending_charts() -> dict:
         f"SELECT strftime(TRY_CAST(issue_date AS DATE), '%Y-%m') as month, "
         f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) as total "
         f"FROM read_parquet({recent_files}, hive_partitioning=true) "
-        f"WHERE issue_date IS NOT NULL "
+        f"WHERE issue_date IS NOT NULL AND {spendgrain.CITY_PAYMENT} "
         f"AND TRY_CAST(issue_date AS DATE) >= CURRENT_DATE - INTERVAL '12 months' "
         f"GROUP BY month ORDER BY month"
     )
@@ -5562,8 +6795,9 @@ def _query_spending_facets(filters: dict) -> dict:
     expense-category dropdown still shows all of its options). One scan per dimension
     (4 total); results are cached per filter-set for 24h at the endpoint.
     """
-    con = _persistent_spending_connection().cursor()
+    con = timed_cursor(_persistent_spending_connection().cursor(), TRANSACTIONS_QUERY_SECONDS)
     files = get_spending_files(filters.get("fiscal_year"))
+    filters = _resolve_text_filters(files, filters)
     source = _spending_source(files)
     dims = list(_FACET_DIMS)
     if _mwbe_enabled():
@@ -5571,7 +6805,8 @@ def _query_spending_facets(filters: dict) -> dict:
     out: Dict[str, list] = {}
     for dim in dims:
         # Apply all active filters except this dimension's own selection.
-        sub = {k: v for k, v in filters.items() if k != dim}
+        sub = {k: v for k, v in filters.items()
+               if k != dim and not (dim == "agency" and k == "agency_in")}
         where_str, params = _spending_where(sub)
         sql = (
             f"SELECT {dim} AS v, COUNT(*) AS c, "
@@ -5583,7 +6818,9 @@ def _query_spending_facets(filters: dict) -> dict:
             {"value": str(v), "count": c, "amount": float(a)}
             for (v, c, a) in rows if v is not None and v != ""
         ]
-        items.sort(key=lambda r: r["amount"], reverse=True)
+        # The value breaks ties: GROUP BY returns rows in no fixed order, and a
+        # stable sort keeps that order among equal amounts, so the cap kept arbitrary ones.
+        items.sort(key=lambda r: (-r["amount"], r["value"]))
         out[dim] = items[: _FACET_CAPS.get(dim, 200)]
     con.close()
     return out
@@ -5606,6 +6843,7 @@ async def get_transactions_facets(
     max_amount: Optional[float] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    org_id: Optional[int] = None,
 ):
     """Filter-rail options: distinct agencies / spending & expense categories /
     industries (+ M/WBE category once re-ingested) with counts and totals,
@@ -5619,12 +6857,17 @@ async def get_transactions_facets(
         "min_amount": min_amount, "max_amount": max_amount,
         "date_from": date_from, "date_to": date_to,
     }
+    spell, filters["agency"] = await _agency_scope(org_id, agency)
+    filters["agency_in"] = tuple(spell) if spell else None
     cache_key = "|".join(str(filters[k]) for k in sorted(filters))
     cached = _spending_facets_cache.get(cache_key)
     if cached and (time.time() - cached["ts"]) < SPENDING_AGG_CACHE_TTL:
         return cached["data"]
     try:
         result = await to_duckdb_thread(_query_spending_facets, filters)
+    except duckdb.InterruptException:
+        raise HTTPException(status_code=503, detail=(
+            f"The filter lists took longer than {int(TRANSACTIONS_QUERY_SECONDS)}s and were stopped."))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Facet query failed: {exc}")
     if len(_spending_facets_cache) >= 200:
@@ -5648,7 +6891,7 @@ def _query_spending_top(fiscal_year: Optional[int], limit: int) -> dict:
     sql = (
         f"SELECT {', '.join(dims)}, COUNT(*) AS c, "
         f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS amt "
-        f"FROM read_parquet({files}) "
+        f"FROM read_parquet({files}) WHERE {spendgrain.CITY_PAYMENT} "
         f"GROUP BY GROUPING SETS ({sets})"
     )
     raw = con.execute(sql).fetchall()
@@ -5664,7 +6907,7 @@ def _query_spending_top(fiscal_year: Optional[int], limit: int) -> dict:
                 buckets[d].append({"value": str(v), "count": count, "amount": amt})
                 break
     for d in dims:
-        buckets[d].sort(key=lambda r: r["amount"], reverse=True)
+        buckets[d].sort(key=lambda r: (-r["amount"], r["value"]))  # value breaks ties
         buckets[d] = buckets[d][:limit]
     return {
         "agencies": buckets["agency"],
@@ -5733,36 +6976,46 @@ async def get_spending_top(fiscal_year: Optional[int] = None, limit: int = 5):
 
 
 # ----------------------------------------------------------------------------
-# Sub-vendor lens — payments the City made to sub-vendors (sub_vendor='Yes'),
-# with their prime, plus the primes routing the most sub-vendor spend.
+# Sub-vendor lens — payments PRIMES report making on to their sub-vendors
+# (spendgrain.SUB_REPORTED), with the prime, plus the primes reporting the most.
+# ⚠ Not City payments: that money is already inside the primes' own payments, so
+# this lens is stated beside paid and never added to it.
 # ----------------------------------------------------------------------------
 
-def _query_subvendors(fiscal_year: Optional[int], limit: int, agency: Optional[str] = None) -> dict:
+def _query_subvendors(fiscal_year: Optional[int], limit: int, agency: Optional[str] = None,
+                      spell=None) -> dict:
     con = _persistent_spending_connection().cursor()
     files = get_spending_files(fiscal_year)
-    # Optional agency scope — case-insensitive ILIKE, matching how /transactions
-    # scopes by agency (Checkbook's proper-case names vs MOCS uppercase).
-    ag = " AND agency ILIKE ?" if agency else ""
-    p = [f"%{agency}%"] if agency else []
+    # Optional agency scope: the org's exact Checkbook spellings, else the name as a
+    # case-insensitive substring (as /transactions does).
+    ag, p = _agency_clause(spell, agency)
     total = con.execute(
         f"SELECT COUNT(*) AS n, COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS amt, "
         f"COUNT(DISTINCT payee_name) AS subs, COUNT(DISTINCT associated_prime_vendor) AS primes "
-        f"FROM read_parquet({files}) WHERE sub_vendor = 'Yes'{ag}", p
+        f"FROM read_parquet({files}) WHERE {spendgrain.SUB_REPORTED}{ag}", p
     ).fetchone()
+    # ⚠ A sub-vendor paid under several primes shows the prime that routed it the
+    # MOST money (name breaks a tie). It was ANY_VALUE: an arbitrary prime, which
+    # DuckDB 1.4 and 1.5 picked differently for the same data (measured 2026-10-01:
+    # WELSBACH ELECTRIC showed two different primes on the two versions).
     top_subs = con.execute(
-        f"SELECT payee_name, ANY_VALUE(associated_prime_vendor) AS prime, "
+        f"WITH s AS (SELECT payee_name, associated_prime_vendor AS prime, "
         f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS amt, COUNT(*) AS n "
-        f"FROM read_parquet({files}) WHERE sub_vendor = 'Yes'{ag} "
-        f"GROUP BY payee_name ORDER BY amt DESC LIMIT {int(limit)}", p
+        f"FROM read_parquet({files}) WHERE {spendgrain.SUB_REPORTED}{ag} GROUP BY 1, 2) "
+        f"SELECT payee_name, FIRST(prime ORDER BY amt DESC, prime NULLS LAST) AS prime, "
+        f"SUM(amt) AS amt, SUM(n) AS n "
+        f"FROM s GROUP BY payee_name ORDER BY amt DESC, payee_name LIMIT {int(limit)}", p
     ).fetchall()
     top_primes = con.execute(
         f"SELECT associated_prime_vendor, COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS amt, COUNT(*) AS n "
-        f"FROM read_parquet({files}) WHERE sub_vendor = 'Yes'{ag} "
+        f"FROM read_parquet({files}) WHERE {spendgrain.SUB_REPORTED}{ag} "
         f"AND associated_prime_vendor IS NOT NULL AND associated_prime_vendor NOT IN ('', 'N/A') "
-        f"GROUP BY associated_prime_vendor ORDER BY amt DESC LIMIT {int(limit)}", p
+        f"GROUP BY associated_prime_vendor ORDER BY amt DESC, associated_prime_vendor LIMIT {int(limit)}", p
     ).fetchall()
     con.close()
     return {
+        # What this figure is, in the words every page and tool states it with.
+        "label": spendgrain.SUB_REPORTED_LABEL,
         "total_amount": float(total[1]) if total else 0.0,
         "payment_count": int(total[0]) if total else 0,
         "subvendor_count": int(total[2]) if total else 0,
@@ -5778,16 +7031,20 @@ def _query_subvendors(fiscal_year: Optional[int], limit: int, agency: Optional[s
 
 
 @router.get("/spending/subvendors")
-async def get_subvendors(fiscal_year: Optional[int] = None, limit: int = 8, agency: Optional[str] = None):
-    """Sub-vendor lens: total sub-vendor spend + top sub-vendors + top primes.
-    Pass `agency` to scope to a single agency (used by the agency profile)."""
+async def get_subvendors(fiscal_year: Optional[int] = None, limit: int = 8, agency: Optional[str] = None,
+                        org_id: Optional[int] = None):
+    """Sub-vendor lens: what primes report paying on to sub-vendors, top sub-vendors,
+    top primes. Part of the primes' City payments, never added to paid
+    (modules/spendgrain). Pass `org_id` (every Checkbook spelling of the org) or
+    `agency` (a name, as a substring) to scope to one agency (the agency profile)."""
     limit = max(1, min(limit, 25))
-    cache_key = f"{fiscal_year}|{limit}|{agency or ''}"
+    spell, agency = await _agency_scope(org_id, agency)
+    cache_key = f"{fiscal_year}|{limit}|{agency or ''}|{','.join(spell or [])}"
     cached = _subvendor_cache.get(cache_key)
     if cached and (time.time() - cached["ts"]) < SPENDING_AGG_CACHE_TTL:
         return cached["data"]
     try:
-        result = await to_duckdb_thread(_query_subvendors, fiscal_year, limit, agency)
+        result = await to_duckdb_thread(_query_subvendors, fiscal_year, limit, agency, spell)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Sub-vendor query failed: {exc}")
 
@@ -5834,26 +7091,46 @@ async def get_subvendors(fiscal_year: Optional[int] = None, limit: int = 8, agen
 _MWBE_NONCERTIFIED = {"Non-M/WBE", "Individuals and Others", "", "N/A"}
 
 
-def _query_mwbe(fiscal_year: Optional[int], limit: int, agency: Optional[str] = None) -> dict:
+def _query_mwbe(fiscal_year: Optional[int], limit: int, agency: Optional[str] = None,
+                spell=None) -> dict:
+    """M/WBE spend over City payments, and the M/WBE sub-vendor payments primes report,
+    as two separate blocks.
+
+    ⚠⚠ NEVER SUMMED. Sub rows carry the SUB's M/WBE category, and their money is
+    already inside the prime's City payment (modules/spendgrain). Summed, a prime's
+    payment counted once under its own category and again under its sub's: FY2026
+    certified M/WBE read $3,814.2M where City payments to certified firms were
+    $3,596.3M and primes reported a further $217.9M paid on to certified subs."""
     con = _persistent_spending_connection().cursor()
     files = get_spending_files(fiscal_year)
     src = _spending_source(files)
-    # Optional agency scope (case-insensitive ILIKE, as in /transactions).
-    ag = " AND agency ILIKE ?" if agency else ""
-    p = [f"%{agency}%"] if agency else []
+    # Optional agency scope: exact spellings, else the name as a substring.
+    ag, p = _agency_clause(spell, agency)
+    city = spendgrain.CITY_PAYMENT
     by_cat = con.execute(
         f"SELECT mwbe_category AS v, COUNT(*) AS n, "
         f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) AS amt "
-        f"FROM {src} WHERE mwbe_category IS NOT NULL AND mwbe_category <> ''{ag} "
-        f"GROUP BY mwbe_category ORDER BY amt DESC LIMIT {int(limit)}", p
+        f"FROM {src} WHERE {city} AND mwbe_category IS NOT NULL AND mwbe_category <> ''{ag} "
+        f"GROUP BY mwbe_category ORDER BY amt DESC, mwbe_category LIMIT {int(limit)}", p
     ).fetchall()
     wo = con.execute(
         f"SELECT COUNT(*), COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) "
-        f"FROM {src} WHERE woman_owned_business = 'Yes'{ag}", p
+        f"FROM {src} WHERE {city} AND woman_owned_business = 'Yes'{ag}", p
     ).fetchone()
     eb = con.execute(
         f"SELECT COUNT(*), COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)), 0) "
-        f"FROM {src} WHERE emerging_business = 'Yes'{ag}", p
+        f"FROM {src} WHERE {city} AND emerging_business = 'Yes'{ag}", p
+    ).fetchone()
+    # The sub-vendor side, in one scan of the (small) sub rows.
+    noncert = ", ".join("'" + c.replace("'", "''") + "'" for c in sorted(_MWBE_NONCERTIFIED))
+    sb = con.execute(
+        f"SELECT COUNT(*) FILTER (WHERE mwbe_category NOT IN ({noncert})), "
+        f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)) FILTER (WHERE mwbe_category NOT IN ({noncert})), 0), "
+        f"COUNT(*) FILTER (WHERE woman_owned_business = 'Yes'), "
+        f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)) FILTER (WHERE woman_owned_business = 'Yes'), 0), "
+        f"COUNT(*) FILTER (WHERE emerging_business = 'Yes'), "
+        f"COALESCE(SUM(TRY_CAST(check_amount AS DOUBLE)) FILTER (WHERE emerging_business = 'Yes'), 0) "
+        f"FROM {src} WHERE {spendgrain.SUB_REPORTED}{ag}", p
     ).fetchone()
     con.close()
 
@@ -5867,12 +7144,20 @@ def _query_mwbe(fiscal_year: Optional[int], limit: int, agency: Optional[str] = 
     certified_n = sum(
         c["payment_count"] for c in cats if c["category"] not in _MWBE_NONCERTIFIED
     )
+    sb = sb or (0, 0.0, 0, 0.0, 0, 0.0)
     return {
         "available": True,
         "by_category": cats,
         "certified_mwbe": {"payment_count": certified_n, "total_amount": certified},
         "woman_owned": {"payment_count": int(wo[0]), "total_amount": float(wo[1])},
         "emerging": {"payment_count": int(eb[0]), "total_amount": float(eb[1])},
+        # Stated beside the figures above, never added to them (spendgrain).
+        "sub_vendor_reported": {
+            "label": spendgrain.SUB_REPORTED_LABEL,
+            "certified_mwbe": {"payment_count": int(sb[0] or 0), "total_amount": float(sb[1] or 0)},
+            "woman_owned": {"payment_count": int(sb[2] or 0), "total_amount": float(sb[3] or 0)},
+            "emerging": {"payment_count": int(sb[4] or 0), "total_amount": float(sb[5] or 0)},
+        },
     }
 
 
@@ -5899,6 +7184,8 @@ async def get_capital_spending_by_year(years: int = 10):
             f"SUM(TRY_CAST(check_amount AS DOUBLE)) AS amt "
             f"FROM read_parquet({files}) "
             f"WHERE spending_category = 'Capital Contracts' AND fiscal_year IS NOT NULL "
+            # No sub row is ever 'Capital Contracts' (measured), so this changes no figure today.
+            f"AND {spendgrain.CITY_PAYMENT} "
             f"GROUP BY 1 ORDER BY 1"
         ).fetchall()
         con.close()
@@ -5917,7 +7204,8 @@ async def get_capital_spending_by_year(years: int = 10):
 
 
 @router.get("/spending/mwbe")
-async def get_spending_mwbe(fiscal_year: Optional[int] = None, limit: int = 15, agency: Optional[str] = None):
+async def get_spending_mwbe(fiscal_year: Optional[int] = None, limit: int = 15, agency: Optional[str] = None,
+                            org_id: Optional[int] = None):
     """M/WBE lens: spend by minority/women-owned business category + woman-owned /
     emerging totals. Pass `agency` to scope to a single agency (agency profile).
     Returns `available:false` (empty) until the v2 re-ingest lands the M/WBE
@@ -5930,12 +7218,13 @@ async def get_spending_mwbe(fiscal_year: Optional[int] = None, limit: int = 15, 
             "emerging": {"payment_count": 0, "total_amount": 0.0},
         }
     limit = max(1, min(limit, 40))
-    cache_key = f"{fiscal_year}|{limit}|{agency or ''}"
+    spell, agency = await _agency_scope(org_id, agency)
+    cache_key = f"{fiscal_year}|{limit}|{agency or ''}|{','.join(spell or [])}"
     cached = _mwbe_cache.get(cache_key)
     if cached and (time.time() - cached["ts"]) < SPENDING_AGG_CACHE_TTL:
         return cached["data"]
     try:
-        result = await to_duckdb_thread(_query_mwbe, fiscal_year, limit, agency)
+        result = await to_duckdb_thread(_query_mwbe, fiscal_year, limit, agency, spell)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"M/WBE query failed: {exc}")
     _mwbe_cache[cache_key] = {"data": result, "ts": time.time()}
@@ -5953,6 +7242,7 @@ def _query_transactions_export(filters: dict, sort: str, order: str) -> tuple:
     """Fetch up to _EXPORT_ROW_CAP filtered rows and render CSV. Returns (csv, n)."""
     con = _persistent_spending_connection().cursor()
     files = get_spending_files(filters.get("fiscal_year"))
+    filters = _resolve_text_filters(files, filters)
     where_str, params = _spending_where(filters)
     sort_map = {
         "amount": "TRY_CAST(check_amount AS DOUBLE)", "date": "TRY_CAST(issue_date AS DATE)",
@@ -5964,8 +7254,8 @@ def _query_transactions_export(filters: dict, sort: str, order: str) -> tuple:
     if _mwbe_enabled():
         cols += [c for c in _MWBE_COLS if c in _spending_columns()]
     sql = (
-        f"SELECT {', '.join(cols)} FROM {_spending_source(files)} {where_str} "
-        f"ORDER BY {sql_sort} {sql_order} NULLS LAST LIMIT {_EXPORT_ROW_CAP}"
+        f"SELECT {', '.join(cols)} FROM {_spending_source_with_row(files)} {where_str} "
+        f"ORDER BY {sql_sort} {sql_order} NULLS LAST, {_ROW_TIEBREAK} LIMIT {_EXPORT_ROW_CAP}"
     )
     raw = con.execute(sql, params).fetchall()
     con.close()
@@ -5997,6 +7287,7 @@ async def export_transactions(
     date_to: Optional[str] = None,
     sort: str = "amount",
     order: str = "desc",
+    org_id: Optional[int] = None,
 ):
     """Download the current filtered transaction set as CSV (capped at 50k rows)."""
     filters = {
@@ -6007,6 +7298,8 @@ async def export_transactions(
         "min_amount": min_amount, "max_amount": max_amount,
         "date_from": date_from, "date_to": date_to,
     }
+    spell, filters["agency"] = await _agency_scope(org_id, agency)
+    filters["agency_in"] = tuple(spell) if spell else None
     try:
         csv_text, n = await to_duckdb_thread(_query_transactions_export, filters, sort, order)
     except Exception as exc:
@@ -6019,3 +7312,483 @@ async def export_transactions(
     }
     return Response(content=csv_text, media_type="text/csv", headers=headers)
 
+
+
+# ── Digital Services agency overviews (the org profile tab) ─────────────────
+#
+# `/digital-reform/agency-orgs` is the scope that decides which org profiles get
+# a Digital Services tab: every org behind an agency string in the section's
+# contract scope, resolved through the one owner (`_resolve_org_ids`).
+#
+# ⚠⚠ `/digital-reform/agency/{org_id}/web-estate` reads the PUBLIC web-estate
+# tables only, column by column. It must never read web_estate_host_security:
+# that is the security posture, served behind a password (2026-09-24;
+# tests/test_web_estate_loader.py::test_no_public_route_reads_the_security_table).
+
+def _we_name_cols(rel):
+    """The reader-facing site name (webestate.site_name, set at load) and its source.
+    Read through to_jsonb so a table loaded before these columns existed answers
+    NULL instead of failing: the api deploys before the next load rebuilds it."""
+    tier = " ".join(f"WHEN '{k}' THEN '{v}'" for k, v in webestate.NAME_SOURCE_TIER.items())
+    return (", ".join(f"to_jsonb({rel}) ->> '{c}' AS {c}" for c in webestate.NAME_FIELDS)
+            + f", CASE to_jsonb({rel}) ->> 'name_source' {tier} END AS name_tier")
+
+
+_WEB_ESTATE_HOST_COLS = (
+    "host, host_kind, page_kind, http_status, title, discovered_via, family, "
+    "has_a11y_link, html_lang, has_viewport, has_skiplink, h1_count, imgs_no_alt")
+# ...and the site's name (web_estate_host's own name columns; no security field).
+_WEB_ESTATE_HOST_SELECT = _WEB_ESTATE_HOST_COLS + ", " + _we_name_cols("web_estate_host")
+
+
+@router.get("/digital-reform/agency-orgs")
+async def get_digital_reform_agency_orgs():
+    sp = await _ds_agency_spellings()
+    # ⚠ TWO SCOPES. `org_ids` is the contract scope: those tabs carry the
+    # section's bands. `estate_org_ids` is every org with a web-estate host and
+    # NO contract scope (owner, 2026-10-01): their Digital tab is the Web estate
+    # band alone, so each host has an org page to live under.
+    estate = []
+    try:
+        rows = await PostgresModelAsync.select_safe(
+            "SELECT DISTINCT org_id FROM web_estate_host WHERE org_id IS NOT NULL") or []
+        estate = sorted(int(r["org_id"]) for r in rows if int(r["org_id"]) not in sp)
+    except Exception as exc:  # noqa: BLE001 - the estate may not be loaded yet
+        logger.warning(f"[oce] agency orgs: web estate unavailable: {exc_str(exc)}")
+    # `spellings` are the PUBLISHED agency strings, exactly as the Contracts
+    # page's agency filter (contract_options.agencies) offers them.
+    return {"org_ids": sorted(sp), "estate_org_ids": estate,
+            "spellings": {str(k): v for k, v in sp.items()},
+            "agency_strings": sum(len(v) for v in sp.values())}
+
+
+async def _org_website(org_id):
+    """The org's own website (webestate.org_website over wegov_orgs.url), and the scan's
+    row for its host when the scan covers it: `estate` carries that host's org, so the
+    page links the host's own page. None when the record names no website."""
+    try:
+        o = await PostgresModelAsync.select_safe("SELECT url FROM wegov_orgs WHERE id = $1", [org_id])
+        site = webestate.org_website((o or [{}])[0].get("url"))
+        if not site:
+            return None
+        live = await _live_orgs("AND", "o")
+        h = await PostgresModelAsync.select_safe(
+            f"SELECT h.host, h.page_kind, h.org_id, {orgname.sql('o')} AS org_name "
+            f"FROM web_estate_host h LEFT JOIN wegov_orgs o ON o.id = h.org_id {live} "
+            "WHERE h.host = $1", [site["host"]])
+    except Exception as exc:  # noqa: BLE001 - the band still renders without it
+        logger.warning(f"[oce] agency web estate: org website unavailable: {exc_str(exc)}")
+        return None
+    r = (h or [None])[0]
+    site["estate"] = ({"host": r["host"], "page_kind": r.get("page_kind"),
+                       "org_id": r["org_id"] if r.get("org_name") else None,
+                       "org_name": r.get("org_name")} if r else None)
+    return site
+
+
+@router.get("/digital-reform/agency/{org_id}/web-estate")
+async def get_digital_reform_agency_web_estate(org_id: Int4Id):
+    try:
+        hosts = await PostgresModelAsync.select_safe(
+            f"SELECT {_WEB_ESTATE_HOST_SELECT} FROM web_estate_host "
+            "WHERE org_id = $1 ORDER BY host_kind, host", [org_id])
+        scan = await PostgresModelAsync.select_safe(
+            "SELECT scanned, loaded_at::text AS loaded_at, hosts, attributed FROM web_estate_scan")
+    except Exception as exc:  # noqa: BLE001 - tables absent until the first load
+        logger.warning(f"[oce] web estate unavailable: {exc_str(exc)}")
+        return {"available": False}
+    # ⚠ ONE ROW PER COMPONENT, at its strongest grade on this org's hosts, split
+    # on the ladder: `components` is what was seen RUNNING (hosts counts only the
+    # hosts with a publishable grade), `components_weak` is allowed or mentioned
+    # and nothing stronger. It once listed every (component, grade) pair as
+    # "seen running", CSP-only rows included (2026-10-01).
+    rank = webestate.EVIDENCE_RANK
+    rank_sql = " ".join(f"WHEN '{e}' THEN {i}" for i, e in enumerate(rank))
+    pub_sql = ", ".join(f"'{e}'" for e in webestate.PUBLISHED_EVIDENCE)
+    rows = await PostgresModelAsync.select_safe(
+        "SELECT c.component, min(c.component_kind) AS component_kind, "
+        f"min(CASE c.evidence {rank_sql} END) AS best, "
+        f"count(DISTINCT c.host) FILTER (WHERE c.evidence IN ({pub_sql})) AS hosts, "
+        "count(DISTINCT c.host) AS any_hosts "
+        "FROM web_estate_component c JOIN web_estate_host h ON h.host = c.host "
+        f"WHERE h.org_id = $1 AND c.evidence IN ({', '.join(repr(e) for e in rank)}) "
+        "GROUP BY 1", [org_id]) or []
+    comps, weak = [], []
+    for r in rows:
+        best = rank[int(r["best"])]
+        row = {"component": r["component"], "component_kind": r["component_kind"], "evidence": best}
+        if best in webestate.PUBLISHED_EVIDENCE:
+            comps.append({**row, "hosts": int(r["hosts"])})
+        else:
+            weak.append({**row, "hosts": int(r["any_hosts"])})
+    for lst in (comps, weak):
+        lst.sort(key=lambda c: (-c["hosts"], rank.index(c["evidence"]), c["component"]))
+    website = await _org_website(org_id)
+    rendered = [h for h in hosts if h.get("page_kind") == "rendered"]
+    kinds = {}
+    for h in hosts:
+        kinds[h.get("host_kind") or "unknown"] = kinds.get(h.get("host_kind") or "unknown", 0) + 1
+    pages = {}
+    for h in hosts:
+        pages[h.get("page_kind") or "unknown"] = pages.get(h.get("page_kind") or "unknown", 0) + 1
+    return {
+        "available": True,
+        "scan": (scan or [{}])[0],
+        "website": website,
+        "hosts": hosts,
+        "components": comps,
+        "components_weak": weak,
+        "summary": {
+            "hosts": len(hosts),
+            "by_kind": kinds,
+            "by_page_kind": pages,
+            "rendered": len(rendered),
+            "components": len({c["component"] for c in comps}),
+            "a11y": {
+                "rendered": len(rendered),
+                "no_skip_link": sum(1 for h in rendered if not h.get("has_skiplink")),
+                "no_h1": sum(1 for h in rendered if not h.get("h1_count")),
+                "no_lang": sum(1 for h in rendered if not h.get("html_lang")),
+                "imgs_no_alt": sum(1 for h in rendered if (h.get("imgs_no_alt") or 0) > 0),
+                "no_viewport": sum(1 for h in rendered if not h.get("has_viewport")),
+                "no_a11y_statement": sum(1 for h in hosts if h.get("has_a11y_link") is False),
+            },
+        },
+    }
+
+
+# ── Digital Services: one web-estate host (the host profile page) ───────────
+#
+# ⚠⚠ PUBLIC TABLES ONLY, like the agency endpoint above: never the security
+# table, so no version string and no raw Server header reaches this payload
+# (modules/webestate.split strips both before load). The page shows what a host
+# runs and how strongly that is evidenced; the posture stays behind a password.
+
+_WEB_ESTATE_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+
+
+@router.get("/digital-reform/web-estate/host/{host}")
+async def get_digital_reform_web_estate_host(host: str):
+    host = (host or "").strip().lower()
+    if not _WEB_ESTATE_HOST_RE.match(host):
+        return {"available": True, "found": False}
+    try:
+        rows = await PostgresModelAsync.select_safe(
+            f"SELECT {_WEB_ESTATE_HOST_SELECT}, agency, org_id FROM web_estate_host WHERE host = $1", [host])
+        scan = await PostgresModelAsync.select_safe(
+            "SELECT scanned, loaded_at::text AS loaded_at, hosts FROM web_estate_scan")
+    except Exception as exc:  # noqa: BLE001 - tables absent until the first load
+        logger.warning(f"[oce] web estate unavailable: {exc_str(exc)}")
+        return {"available": False}
+    if not rows:
+        return {"available": True, "found": False, "scan": (scan or [{}])[0]}
+    h = rows[0]
+    comps = await PostgresModelAsync.select_safe(
+        "SELECT component, component_kind, evidence, spdx, detail FROM web_estate_component "
+        "WHERE host = $1 ORDER BY component, evidence", [host]) or []
+    org, siblings = None, []
+    if h.get("org_id"):
+        o = await PostgresModelAsync.select_safe(
+            f"SELECT id, {orgname.sql()} AS name FROM wegov_orgs "
+            "WHERE id = $1", [h["org_id"]])
+        org = (o or [None])[0]
+        siblings = await PostgresModelAsync.select_safe(
+            "SELECT host, host_kind, page_kind, title, " + _we_name_cols("web_estate_host")
+            + " FROM web_estate_host WHERE org_id = $1 AND host <> $2 ORDER BY host",
+            [h["org_id"], host]) or []
+    return {"available": True, "found": True, "scan": (scan or [{}])[0],
+            "host": h, "org": org, "components": comps, "siblings": siblings}
+
+
+# ── Digital Services: every web-estate host (the Web estate index) ──────────
+#
+# ⚠⚠ PUBLIC TABLES ONLY, like the host page. One row per host, with its org (live
+# orgs only: a retired org's host reads as unmatched) and how many components were
+# seen RUNNING there (the four published grades; a CSP allowance is not counted).
+
+@router.get("/digital-reform/web-estate")
+async def get_digital_reform_web_estate():
+    pub = ", ".join(repr(e) for e in webestate.PUBLISHED_EVIDENCE)
+    try:
+        live = await _live_orgs("AND", "o")
+        hosts = await PostgresModelAsync.select_safe(
+            "SELECT h.host, h.host_kind, h.page_kind, h.title, h.org_id, "
+            + _we_name_cols("h") + ", "
+            f"{orgname.sql('o')} AS org_name, "
+            "count(DISTINCT c.component) FILTER (WHERE c.evidence IN (" + pub + ")) AS running, "
+            "count(DISTINCT c.component) FILTER (WHERE c.evidence IN (" + pub + ") "
+            "AND c.component_kind IN ('oss-platform', 'oss-library')) AS open_source "
+            "FROM web_estate_host h "
+            f"LEFT JOIN wegov_orgs o ON o.id = h.org_id {live} "
+            "LEFT JOIN web_estate_component c ON c.host = h.host "
+            "GROUP BY h.host, h.host_kind, h.page_kind, h.title, h.org_id, to_jsonb(h), o.display_name, o.name "
+            "ORDER BY h.host", []) or []
+        scan = await PostgresModelAsync.select_safe(
+            "SELECT scanned, loaded_at::text AS loaded_at, hosts FROM web_estate_scan")
+    except Exception as exc:  # noqa: BLE001 - tables absent until the first load
+        logger.error(f"[oce] web estate index: web estate unavailable: {exc_str(exc)}")
+        return {"available": False}
+    out = []
+    for r in hosts:
+        matched = bool(r.get("org_id") and r.get("org_name"))
+        out.append({"host": r["host"], "host_kind": r.get("host_kind"), "page_kind": r.get("page_kind"),
+                    "title": r.get("title"), **{c: r.get(c) for c in (*webestate.NAME_FIELDS, "name_tier")},
+                    "org_id": int(r["org_id"]) if matched else None,
+                    "org_name": r.get("org_name") if matched else None,
+                    "running": int(r.get("running") or 0), "open_source": int(r.get("open_source") or 0)})
+    return {
+        "available": True,
+        "scan": (scan or [{}])[0],
+        "hosts": out,
+        "summary": {
+            "hosts": len(out),
+            "matched": sum(1 for h in out if h["org_id"]),
+            "orgs": len({h["org_id"] for h in out if h["org_id"]}),
+            "rendered": sum(1 for h in out if h["page_kind"] == "rendered"),
+            "running": sum(1 for h in out if h["running"]),
+            "named": sum(1 for h in out if h["name"]),
+        },
+    }
+
+
+# ── Digital Services: open source the City runs ──────────────────────────────
+#
+# ⚠ DATABOOK'S OWN LIST, NOT govoss.cat's (owner, 2026-11-02). govoss.cat stays the
+# source for the ALTERNATIVES side (what could replace a licence); this is what the
+# City is seen RUNNING, so membership never waits on a catalogue entry.
+# ⚠ Only the four published grades count (webestate.PUBLISHED_EVIDENCE): a CSP
+# allowance or an inline mention says a site was set up for something, not that it
+# runs it. The version and raw header value never reach this table (the split in
+# modules/webestate), so naming a server here discloses nothing the Digital tab
+# does not already show.
+
+_OSS_PRODUCTS = None
+
+
+def _oss_products():
+    """component -> {licence, homepage}, from api/seed/oss_products.csv: Databook's own
+    facts about each product. ⚠ The licence is the PRODUCT's, never the scan's `spdx`
+    column (the licence named in a site's shipped code: it put "MIT" on nginx).
+    Degrades to {}: every licence then reads "not checked yet", never a guess."""
+    global _OSS_PRODUCTS
+    if _OSS_PRODUCTS is not None:
+        return _OSS_PRODUCTS
+    out = {}
+    try:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "seed", "oss_products.csv")
+        with open(path, newline="", encoding="utf-8") as fh:
+            lines = [ln for ln in fh if not ln.lstrip().startswith("#")]
+        for r in csv.DictReader(lines):
+            name = (r.get("component") or "").strip()
+            if name:
+                out[name] = {"licence": (r.get("licence") or "").strip() or None,
+                             "homepage": (r.get("homepage") or "").strip() or None}
+    except Exception as e:
+        logger.warning("[oce] oss products seed unreadable: %s", exc_str(e))
+        return {}
+    _OSS_PRODUCTS = out
+    return out
+
+
+@router.get("/digital-reform/open-source")
+async def get_digital_reform_open_source():
+    pub = webestate.PUBLISHED_EVIDENCE
+    try:
+        live = await _live_orgs("AND", "o")
+        rows = await PostgresModelAsync.select_safe(
+            "SELECT c.component, c.component_kind, c.evidence, c.host, h.org_id, "
+            f"{orgname.sql('o')} AS org_name "
+            "FROM web_estate_component c JOIN web_estate_host h ON h.host = c.host "
+            f"LEFT JOIN wegov_orgs o ON o.id = h.org_id {live} "
+            "WHERE c.component_kind IN ('oss-platform', 'oss-library') "
+            f"AND c.evidence IN ({', '.join(repr(e) for e in pub)})", []) or []
+        scan = await PostgresModelAsync.select_safe(
+            "SELECT scanned, loaded_at::text AS loaded_at, hosts FROM web_estate_scan")
+    except Exception as exc:  # noqa: BLE001 - tables absent until the first load
+        logger.error(f"[oce] open source in use: web estate unavailable: {exc_str(exc)}")
+        return {"available": False}
+    facts = _oss_products()
+    products = {}
+    for r in rows:
+        f = facts.get(r["component"], {})
+        p = products.setdefault(r["component"], {
+            "component": r["component"], "kind": r["component_kind"],
+            "licence": f.get("licence"), "homepage": f.get("homepage"),
+            "evidence": r["evidence"], "hosts": {}, "orgs": {}})
+        if pub.index(r["evidence"]) < pub.index(p["evidence"]):
+            p["evidence"] = r["evidence"]
+        # A host seen at two grades keeps its strongest.
+        prev = p["hosts"].get(r["host"])
+        if prev is None or pub.index(r["evidence"]) < pub.index(prev["evidence"]):
+            p["hosts"][r["host"]] = {"host": r["host"], "evidence": r["evidence"],
+                                     "org_id": r["org_id"] if r.get("org_name") else None,
+                                     "org_name": r.get("org_name")}
+        if r.get("org_id") and r.get("org_name"):
+            p["orgs"][r["org_id"]] = r["org_name"]
+    out = []
+    for p in products.values():
+        hosts = sorted(p["hosts"].values(), key=lambda h: h["host"])
+        orgs = sorted(({"id": k, "name": v} for k, v in p["orgs"].items()), key=lambda o: o["name"])
+        out.append({**p, "hosts": hosts, "orgs": orgs,
+                    "host_count": len(hosts), "org_count": len(orgs)})
+    out.sort(key=lambda p: (-p["host_count"], p["component"].lower()))
+    platforms = [p for p in out if p["kind"] == "oss-platform"]
+    libraries = [p for p in out if p["kind"] == "oss-library"]
+    return {
+        "available": True,
+        "scan": (scan or [{}])[0],
+        "platforms": platforms,
+        "libraries": libraries,
+        "summary": {
+            "products": len(out),
+            "platforms": len(platforms),
+            "libraries": len(libraries),
+            "hosts": len({h["host"] for p in out for h in p["hosts"]}),
+            "orgs": len({o["id"] for p in out for o in p["orgs"]}),
+        },
+    }
+
+
+# ── Digital Services: the Agencies index ─────────────────────────────────────
+#
+# ⚠⚠ EACH ROW IS THAT AGENCY'S OWN SLICE, NOT A NEW QUERY. The row's figures are
+# read from exactly the payload fields the agency's tab renders in its summary
+# tiles (/all?org= stats + expiring summary + vendors total; /licenses?org=
+# families; the public web-estate host table), so an index row and the tab it
+# links to cannot disagree (tests/test_agency_bands.py). The cost is one cached
+# slice per agency (~43), so a cold build runs in the BACKGROUND: a request
+# waits briefly, then gets `pending` and the page says so.
+
+_AGENCY_INDEX_TASK = None
+
+
+async def _build_agency_index(key):
+    from routers.licenses import licenses as _licenses   # licenses imports this module
+    sp = await _ds_agency_spellings()
+    names = {}
+    if sp:
+        rows = await PostgresModelAsync.select_safe(
+            f"SELECT id, {orgname.sql()} AS name FROM wegov_orgs "
+            "WHERE id = ANY($1::int[])", [sorted(sp)]) or []
+        names = {int(r["id"]): r["name"] for r in rows}
+    hosts = {}
+    try:
+        for r in await PostgresModelAsync.select_safe(
+                "SELECT org_id, count(*) AS n, count(*) FILTER (WHERE page_kind = 'rendered') AS rendered "
+                "FROM web_estate_host WHERE org_id IS NOT NULL GROUP BY org_id") or []:
+            hosts[int(r["org_id"])] = (int(r["n"]), int(r["rendered"]))
+    except Exception as exc:  # noqa: BLE001 - the estate may not be loaded yet
+        logger.warning(f"[oce] agency index: web estate unavailable: {exc_str(exc)}")
+    out = []
+    # ⚠ Sequential on purpose: ~43 cold slices in parallel would put the api at
+    # 100% CPU, which is the state CLAUDE.md warns makes every endpoint queue.
+    for oid in sorted(sp):
+        d = await get_digital_reform_all(org=oid)
+        lic = await _licenses(org=oid)
+        st = (d or {}).get("stats") or {}
+        qs = ((d or {}).get("expiring") or {}).get("summary") or {}
+        h = hosts.get(oid, (0, 0))
+        out.append({
+            "org_id": oid, "name": names.get(oid) or sp[oid][0], "spellings": sp[oid],
+            # ⚠⚠ COMMITTED MONEY, never `st.total`: that sums master-agreement
+            # CEILINGS into money the City agreed to pay (#294). Measured locally
+            # 2026-09-25: $3,199.7M of the $10,383.6M blended total is ceiling, and
+            # OTI's row read $4,933.9M. The ceiling travels in its OWN key and is
+            # never added. The contract COUNT still includes masters, as the
+            # Overview's does (#261: masters stay counted; only the summing stops).
+            # The blended keys are gone from this payload so nothing can pick
+            # them up by accident.
+            "contracts": int(st.get("count") or 0),
+            "committed_value": float(st.get("committed_total") or 0),
+            "ceiling_value": float(st.get("ceiling_total") or 0),
+            "masters": int(st.get("master_count") or 0),
+            "active_count": int(st.get("active_count") or 0),
+            "active_committed": float(st.get("committed_active_total") or 0),
+            # ⚠ The counts a committed figure is printed beside, from the SAME set
+            # (audit H7, 2026-10-20): ordinary contracts only.
+            "active_committed_count": int(st.get("committed_active_count") or 0),
+            "queue_count": int(qs.get("count") or 0),
+            "queue_committed_count": int(qs.get("committed_count") or 0),
+            # No blended fallback: a summary without the split yields 0, never total_value.
+            "queue_value": float(qs.get("committed_value") or 0),
+            "vendors": int(((d or {}).get("vendors") or {}).get("total") or 0),
+            "families": len((lic or {}).get("families") or []) if (lic or {}).get("available", True) else 0,
+            "hosts": h[0], "hosts_rendered": h[1],
+        })
+    out.sort(key=lambda r: -r["committed_value"])
+    result = {"available": True, "agencies": out, "count": len(out),
+              "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    _dr_cache_set(key, result)
+    return result
+
+
+@router.get("/digital-reform/agencies")
+async def get_digital_reform_agencies():
+    global _AGENCY_INDEX_TASK
+    key = f"dr_agencies:{digitalscope.mode()}"
+    hit = _dr_cache_get(key)
+    if hit is not None:
+        return hit
+    if _AGENCY_INDEX_TASK is None or _AGENCY_INDEX_TASK.done():
+        _AGENCY_INDEX_TASK = asyncio.create_task(_build_agency_index(key))
+    try:
+        return await asyncio.wait_for(asyncio.shield(_AGENCY_INDEX_TASK), timeout=2.0)
+    except asyncio.TimeoutError:
+        return {"available": True, "pending": True, "agencies": []}
+    except Exception as exc:  # noqa: BLE001 - a failed build is the whole page, so ERROR
+        logger.error(f"[oce] agency index build failed: {exc_str(exc)}")
+        return {"available": False}
+
+
+@router.get("/digital-reform/solicitations")
+async def get_upcoming_tech_solicitations(include: str = "tech"):
+    """Upcoming technology solicitations (owner, 2026-10-08;
+    docs/UPCOMING-SOLICITATIONS-PLAN.md): the list the Workspace's "Upcoming
+    solicitations" task starts from. What "upcoming", "technology" and "one
+    solicitation" mean is modules/solicitationscope's, shared with the classifier.
+
+    `include`: "tech" (default: classified technology), or "all" (every upcoming
+    one, with its classification or none). Facts and the classification only: the
+    AI briefs stay in the Workspace (owner), served elsewhere.
+
+    ⚠ An upcoming solicitation not yet classified is COUNTED (`unclassified`),
+    never silently dropped: a missing classification and "not technology" are
+    different answers.
+    """
+    cache_key = f"dr_solicitations:{include}"
+    cached = _dr_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    import datetime
+    if not (await PostgresModelAsync.select_safe(
+            "SELECT to_regclass('public.solicitation_enrichment') IS NOT NULL AS ok") or [{}])[0].get("ok"):
+        return {"available": False}
+    rows = await PostgresModelAsync.select_safe(
+        f"""SELECT u.epin, u.name, u.agency, u.status, u.release_date, u.due_date, u.commodity,
+                   u.industry, u.method, u.org_id, e.tech_relevant, e.is_license, e.license_product,
+                   e.function_category, e.rationale, e.model, e.curated
+              FROM ({solicitationscope.UPCOMING_SQL}) u
+              LEFT JOIN solicitation_enrichment e ON e.epin = u.epin
+             ORDER BY coalesce(u.due_date, u.release_date) NULLS LAST, u.epin""",
+        [datetime.date.today()]) or []
+    total = len(rows)
+    unclassified = sum(1 for r in rows if r.get("tech_relevant") is None)
+    tech = [r for r in rows if r.get("tech_relevant") is True]
+    shown = rows if include == "all" else tech
+    data = {
+        "available": True,
+        "counts": {"upcoming": total, "technology": len(tech), "unclassified": unclassified,
+                   "released": sum(1 for r in shown if r["status"] == "Released"),
+                   "planned": sum(1 for r in shown if r["status"] == "Planned")},
+        "rows": [{**{k: r.get(k) for k in ("epin", "name", "agency", "status", "commodity", "industry",
+                                           "method", "org_id", "tech_relevant", "is_license",
+                                           "license_product", "function_category", "rationale", "curated")},
+                  "release_date": r["release_date"].isoformat() if r.get("release_date") else None,
+                  "due_date": r["due_date"].isoformat() if r.get("due_date") else None}
+                 for r in shown],
+        "rules": {"planned_recent_days": solicitationscope.PLANNED_RECENT_DAYS,
+                  "model": solicitationscope.MODEL},
+    }
+    _dr_cache_set(cache_key, data)
+    return data

@@ -1,0 +1,24 @@
+# Databook's wording for Authentik's own server-side strings (English only).
+# Mounted over /locale/en/LC_MESSAGES/django.mo, which ships EMPTY (every
+# msgstr ""), so this catalog replaces nothing but these entries.
+# Build: python3 deploy/authentik/locale/build.py   (test_authentik_locale.py
+# fails if django.mo is out of step). msgids must match Authentik's exactly;
+# the harness check copy_and_wording.py proves they still do after an upgrade.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+# authentik/stages/identification/stage.py: the sign-in page's button. There
+# are no passwords; typing an address sends a sign-in link.
+msgid "Log in"
+msgstr "Email me a sign-in link"
+
+# authentik/stages/email/flow.py: the page an emailed link opens (sign-in and
+# sign-up). The emails say what this page is for and name its button.
+msgid "Continue to confirm this email address."
+msgstr "Press Continue to finish. Nothing happens until you do, so an email scanner opening your link cannot use it up."
+
+# authentik/stages/email/stage.py: shown after an emailed link is used.
+msgid "Successfully verified Email."
+msgstr "Email address confirmed."

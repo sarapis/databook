@@ -74,9 +74,31 @@ def _select_expr(available: set) -> str:
     return ", ".join(parts)
 
 
-def build(csv_path: str, out_dir: str, only_fy: int | None = None) -> dict:
+class BuildMismatch(RuntimeError):
+    """The written partition is not the source rows, exactly: do not swap it in."""
+
+
+def verify_partition(con, fy_dir: str, n: int) -> None:
+    """The chunks just written must hold exactly fy_rows' multiset: same count, and
+    nothing in one that is not in the other (EXCEPT ALL keeps repeated lines)."""
+    written = f"read_parquet('{fy_dir}/chunk_*.parquet', hive_partitioning=false)"
+    got = con.execute(f"SELECT count(*) FROM {written}").fetchone()[0]
+    extra = con.execute(f"SELECT count(*) FROM (SELECT * FROM {written} EXCEPT ALL "
+                        f"SELECT * EXCLUDE (_rn) FROM fy_rows)").fetchone()[0]
+    lost = con.execute(f"SELECT count(*) FROM (SELECT * EXCLUDE (_rn) FROM fy_rows EXCEPT ALL "
+                       f"SELECT * FROM {written})").fetchone()[0]
+    if got != n or extra or lost:
+        import shutil
+        shutil.rmtree(fy_dir, ignore_errors=True)    # never leave a wrong partition to swap
+        raise BuildMismatch(f"{fy_dir}: wrote {got:,} rows of {n:,} ({extra:,} extra, {lost:,} lost)")
+
+
+def build(csv_path: str, out_dir: str, only_fy: int | None = None,
+          expected_rows: int | None = None) -> dict:
     """Convert `csv_path` to partitioned Parquet under `out_dir`. Returns
-    {fiscal_year: chunk_count}."""
+    {fiscal_year: chunk_count}. Raises BuildMismatch if a partition does not hold
+    exactly the source rows (or, with `expected_rows`, the CSV does not read back
+    as the rows the download wrote: read_csv's ignore_errors would drop them)."""
     con = duckdb.connect()
     con.execute("INSTALL httpfs; LOAD httpfs;")
 
@@ -101,21 +123,37 @@ def build(csv_path: str, out_dir: str, only_fy: int | None = None) -> dict:
         return {}
 
     counts: dict[int, int] = {}
+    # payee first keeps the existing payee-ranged chunk layout; the other columns
+    # make the order total, so a rebuild of the same CSV writes the same files.
+    order = ", ".join(["payee_name"] + [c for c in ALL_COLS if c not in ("fiscal_year", "payee_name")])
     for fy in fys:
-        n = con.execute("SELECT COUNT(*) FROM rows WHERE fiscal_year = ?", [fy]).fetchone()[0]
+        # Number every row ONCE, then cut chunks by that number. The old build ran
+        # one `ORDER BY payee_name LIMIT/OFFSET` query per chunk: payee ties sort
+        # differently from query to query, so the rows of a payee straddling a
+        # chunk boundary (N/A (PRIVACY/SECURITY) holds ~1/3 of a year) were written
+        # twice or not at all. Measured on prod FY2011 (2026-10-09): 204,854 rows in
+        # 93,720 cross-chunk duplicate groups, ALL in the 11 boundary payees.
+        con.execute(
+            f"CREATE OR REPLACE TEMP TABLE fy_rows AS SELECT * EXCLUDE (fiscal_year), "
+            f"row_number() OVER (ORDER BY {order}) AS _rn FROM rows WHERE fiscal_year = ?",
+            [fy],
+        )
+        n = con.execute("SELECT COUNT(*) FROM fy_rows").fetchone()[0]
+        if expected_rows is not None and n != expected_rows:
+            raise BuildMismatch(f"FY{fy}: the CSV reads as {n:,} rows, the download wrote {expected_rows:,}")
         nchunks = max(1, -(-n // CHUNK_ROWS))  # ceil
         fy_dir = os.path.join(out_dir, f"fiscal_year={fy}")
         os.makedirs(fy_dir, exist_ok=True)
         for i in range(nchunks):
             path = os.path.join(fy_dir, f"chunk_{i + 1:04d}.parquet")
             con.execute(
-                f"COPY (SELECT * EXCLUDE (fiscal_year) FROM rows WHERE fiscal_year = ? "
-                f"ORDER BY payee_name LIMIT {CHUNK_ROWS} OFFSET {i * CHUNK_ROWS}) "
-                f"TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)",
-                [fy],
+                f"COPY (SELECT * EXCLUDE (_rn) FROM fy_rows WHERE _rn > {i * CHUNK_ROWS} "
+                f"AND _rn <= {(i + 1) * CHUNK_ROWS} ORDER BY _rn) "
+                f"TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)"
             )
+        verify_partition(con, fy_dir, n)
         counts[fy] = nchunks
-        print(f"[build] FY{fy}: {n:,} rows -> {nchunks} chunk(s)")
+        print(f"[build] FY{fy}: {n:,} rows -> {nchunks} chunk(s), verified")
     return counts
 
 
@@ -155,16 +193,26 @@ if __name__ == "__main__":
                     help="Upload the built tree to S3 (needs AWS creds)")
     args = ap.parse_args()
 
-    csv_path = args.csv
+    csv_path, n = args.csv, None
     if args.download:
         if not args.fiscal_year:
             print("--download requires --fiscal-year"); sys.exit(2)
-        from extractors.checkbook_spending import download_spending
-        csv_path, n = download_spending(year=str(args.fiscal_year))
+        from extractors.checkbook_spending import SpendingIncomplete, download_spending
+        try:
+            csv_path, n = download_spending(year=str(args.fiscal_year))
+        except SpendingIncomplete as e:
+            # The year does not reconcile with Checkbook: write nothing, exit non-zero,
+            # and oce-refresh.sh keeps the live partition for this FY.
+            print(f"download refused: {e}"); sys.exit(1)
         if not csv_path:
             print("download produced no rows"); sys.exit(1)
 
-    counts = build(csv_path, args.out, only_fy=args.fiscal_year)
+    try:
+        counts = build(csv_path, args.out, only_fy=args.fiscal_year, expected_rows=n)
+    except BuildMismatch as e:
+        print(f"build refused: {e}"); sys.exit(1)
+    from extractors import carry_manifest
+    carry_manifest(csv_path, args.out, counts)
     if args.upload:
         upload(args.out)
     _print_chunks_fragment(counts)

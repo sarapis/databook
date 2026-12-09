@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! $canonicalUrl !!}" />
 @endsection
 
 
@@ -22,7 +21,7 @@
 		{{-- ⚠ The map's scope, handed to the one owner in `script.js`. Built by the
 		     CONTROLLER from the same scope the list request uses, so the map and
 		     the table cannot answer one question two ways. --}}
-		capMap.init('{!! $capGeojsonUrl ?? '' !!}');
+		capMap.init({{ Js::from($capGeojsonUrl ?? '') }});
 
 		function details(r) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
@@ -74,7 +73,7 @@
 			$('#spine-stats').hide();
 			$('#union_stats').show();
 			$('#projects_no').text(unionRowCount.toLocaleString());
-			$.getJSON("{!! $unionStatsUrl !!}", function (p) {
+			$.getJSON({{ Js::from($unionStatsUrl) }}, function (p) {
 				var r = (p && p.rows && p.rows[0]) || null;
 				if (!r) { return; }
 				// ⚠ Money arrives in DOLLARS (converted once, server-side) so the
@@ -174,7 +173,7 @@
 		}
 
 		$(document).ready(function () {
-			$.getJSON("{!! $currentPlanUrl !!}", function (p) {
+			$.getJSON({{ Js::from($currentPlanUrl) }}, function (p) {
 				var rows = (p && p.rows) || [];
 				if (!rows.length) { return; }
 				var money = function (x) {
@@ -227,7 +226,7 @@
 			
 			datatable = $('#myTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $url !!}", function (payload) {
+					fapireq({{ Js::from($url) }}, function (payload) {
 						var rows = (payload && payload.data) || [];
 						// ⚠⚠ A FAILED REQUEST IS NOT AN EMPTY RESULT. fapireq returns
 						// {data: [], error, status} on failure, so without this check a
@@ -240,7 +239,7 @@
 
 						// Empty AND the request was fine. Does this organization have
 						// capital projects carried on ANOTHER agency's budget?
-						$.getJSON("{!! $altProjectsUrl !!}", function (alt) {
+						$.getJSON({{ Js::from($altProjectsUrl) }}, function (alt) {
 							var arows = (alt && alt.rows) || [];
 							if (arows.length) {
 								// ⚠ The count is len(rows) from the endpoint — ONE row per
@@ -277,7 +276,7 @@
 							// No alternative either — then say why the table is empty.
 							$('#section-scope-note').show();
 							$('#myTable_wrapper').hide();
-							$.getJSON("{!! $coverageUrl !!}", function (c) {
+							$.getJSON({{ Js::from($coverageUrl) }}, function (c) {
 								var n = c && c.rows && c.rows[0] && c.rows[0].orgs;
 								if (n) {
 									$('#section-scope-detail').text(
@@ -291,7 +290,7 @@
 					
 				/*	
 				ajax: {
-					url: '{!! $url !!}',
+					url: {{ Js::from($url) }},
 					dataSrc: 'rows'
 				},
 				*/
@@ -352,45 +351,19 @@
 				@if ($details['filters'])
 					,
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						var flt = DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
 						});
+						if (Object.keys(flt).length) { $('div.toolbar').insertAfter('#myTable_filter'); }
 						$("div.toolbar .row").append('<button id="map_button" class="btn map_btn col" style="margin:0 20px 0 10px; z-index: 10; max-width: 40px;" onclick="toggleMap();"><img src="/img/map_location.png" alt=""></button>');
 
 						@foreach ($details['filters'] as $i=>$v)
 							@if ($v)
 								setTimeout(function(){
-									$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+									$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 								}, 500 + 1000 * {{ $i }});
 							@endif
 						@endforeach
@@ -430,7 +403,7 @@
 						@if ($details['pubdate_filter'] ?? null)
 						/* custom pub_date filter on top-right */
 						this.api().columns([{{ array_keys($details['pubdate_filter'])[0] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
+							var delim = {{ Js::from($details['fltDelim']) }};
 							var column = this;
 							var select = $('<select class="filter mt-1" style="width:100%;" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
 								.appendTo($("#pub_date_filter"))
@@ -482,7 +455,7 @@
 
 				@if ($details['order'])
 					,
-					order: {!! json_encode($details['order']) !!}
+					order: {{ Js::from($details['order']) }}
 				@endif
 			});
 
@@ -598,7 +571,7 @@
 				// ⚠⚠ THIS REPLACES A BARE `setTimeout(…, 3000)`, which is a GUESS
 				// about the style load rather than a synchronisation with it. `load`
 				// may already have fired by the time this binds, so `loaded()`
-				// covers that; mapbox no-ops a late `on('load')` handler.
+				// covers that; MapLibre no-ops a late `on('load')` handler.
 				if (typeof map !== 'undefined') {
 					if (map.loaded && map.loaded()) capMap.ready();
 					map.on('load', function () { capMap.ready(); });
@@ -699,13 +672,7 @@
 						foreach (($oCap['money']['measures'] ?? []) as $om)
 							$oMoney[$om['key'] ?? ''] = $om;
 						$oFmtN = function ($v) { return is_numeric($v) ? number_format((float) $v) : '—'; };
-						$oFmtB = function ($v) {
-							if (!is_numeric($v)) return '—';
-							$v = (float) $v;
-							if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 1) . 'B';
-							if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-							return '$' . number_format($v);
-						};
+						$oFmtB = fn ($v) => \App\Custom\Money::short($v, '—');
 						// ⚠ Populations travel with the money, because no two of these
 						// measures are over the same set of projects (⚑ F). A total over
 						// 1,635 projects beside one over 2,149 reads as a leaking funnel
@@ -750,6 +717,13 @@
 						<div class="db-stat"><div class="db-stat-label">Capital programme</div><div class="db-stat-value">—</div><div class="db-stat-sub">no projects in Databook&rsquo;s capital spine under this organization</div></div>
 					@endif
 				</div>
+				{{-- ⚠ The not-a-funnel note, printed as served: the api serves the
+				     two-measure note for the tiles above (`capitalmoney.PANEL_NOTE`,
+				     Planned and Spent only), never the citywide sentence. Never typed here —
+				     test_capital_scoped_note.py. --}}
+				@if ($oCapOk && !empty($oCap['money']['panel_note']))
+					<p id="spine-money-note" class="small text-muted mt-2">{{ $oCap['money']['panel_note'] }}</p>
+				@endif
 
 				{{-- ⚠⚠ THE UNION PATH'S OWN TILES, and they are a DIFFERENT CLAIM from
 				     the grid above: these are the 2023 series' budget and schedule
@@ -846,7 +820,13 @@
 								@endforeach
 							</div>
 						</div>
-						<div id="map" class="map flex-fill d-flex" style="width:100%;height:100%;border:4px solid #112F4E; position:relative; min-height:800px;"></div>
+						{{-- Open in Maps: Capital Planning showing this organisation's projects only (owner, 2026-11-20;
+						     MapPage::orgCapitalHref, the same `org` scope this map reads). Its own host, so the button sits on the
+						     map, not at the foot of the coverage note below it. --}}
+						<div class="db-map-open-host">
+							<div id="map" class="map flex-fill d-flex" style="width:100%;height:100%;border:4px solid #112F4E; position:relative; min-height:800px;"></div>
+							<x-db.map-open :href="\App\Http\Controllers\MapPage::orgCapitalHref($id, $orgName ?? '')" />
+						</div>
 						<div id="location_coverage" class="" style="width:100%;border:1px solid #112F4E; margin-top:20px; padding: 32px;">
 							<h4>Why some projects are not on the map</h4>
 							{{-- ⚠⚠ THIS REPLACES A CLAIM THAT IS NO LONGER TRUE. The copy here
@@ -871,7 +851,7 @@
 							     this prints its `note`. Empty until the map is opened, which
 							     is when the fetch runs. --}}
 							<p id="mapCoverageNote" class="db-text-muted mb-2" style="font-size:var(--db-text-2xs)"></p>
-							<p><a href="{!! route('projects') !!}" class="learn_more">See every project, with the location coverage for each filter</a></p>
+							<p><a href="{{ route('projects') }}" class="learn_more">See every project, with the location coverage for each filter</a></p>
 						</div>
 					</div>
 				@endif

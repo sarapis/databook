@@ -1,0 +1,102 @@
+{
+  "_about": [
+    "The Workspace's PROJECTS: the menu's grouping of tasks AND a permission scope (owner, 2026-10-08).",
+    "ONE owner, read by the api (modules/workspaceprojects.py: which project a queue or an item is in, for grants scoped `project:<slug>`)",
+    "and by the app (App\\Custom\\WorkspaceProjects: the menu, the grant form). The app's image cannot read api/, so",
+    "app/resources/data/workspace_projects.json is a byte-identical copy: test_workspace_projects.py fails if they differ.",
+    "A task's `governs` lists the units its grants cover: a queue name, or `queue#target` for a queue whose items belong to",
+    "different tasks (contract-annotations: a contribution on a contract or on a solicitation). A `queue:X` task governs X",
+    "without saying so. `data-answers` follows each answer's own data queue. A queue or unit no project names belongs to",
+    "`unassigned` (menu AND permissions), so a new queue is never invisible and never outside every grant.",
+    "A MODERATION queue is listed under its project's Moderation task (docs/WORKSPACE-REGROUP-PLAN.md §2), unless the task",
+    "that governs it says `folds_moderation` (Ask Databook feedback): then it is that task's.",
+    "`purpose` (one sentence) and `first_task` (a task key) are what /my offers someone who has not started yet",
+    "(owner, 2026-10-08): the project's good first task, or its first active task open to them when that one is not.",
+    "`by_project` queues have one unit per project, `queue#<project slug>` (site-comments: the answers and comments on",
+    "that project's site, docs/PROJECT-SITES-PLAN.md), in the project its target names; nothing else lists them.",
+    "A DATA queue named in the `governs` of a task that is not `queue:` is FOLDED into that task: listed under it, never as its",
+    "own task, its waiting items counted on it (Open-source and AI-coding assessments; docs/OPPORTUNITIES-PLAN.md §4.4)."
+  ],
+  "unassigned": "ops",
+  "item_scoped": ["data-answers", "site-comments", "page-reports"],
+  "by_project": ["site-comments", "page-reports"],
+  "projects": [
+    {
+      "slug": "digital-services",
+      "label": "Digital Services",
+      "icon": "cpu",
+      "intro": "How the City buys and runs technology: the contracts up for renewal, what could replace licensed software, and where tech vendors are based.",
+      "purpose": "Research what the City is about to buy or renew in technology, and judge what could replace it: open source, or software a small City team could build with AI coding.",
+      "first_task": "opportunities",
+      "tasks": [
+        {"key": "opportunities", "label": "Opportunities", "status": "active",
+         "governs": ["contract-reviews", "contract-annotations#contract", "opinions",
+                     "contract-annotations#solicitation", "contract-annotations#opportunity"]},
+        {"key": "assessments", "label": "Open-source and AI-coding assessments", "status": "active",
+         "governs": ["license-replacements", "ai-coding", "assessment-rehome"]},
+        {"key": "queue:tech-scope-cases", "label": "Technology scope cases", "status": "active"},
+        {"key": "queue:publisher-cases", "label": "Publisher cases", "status": "active"},
+        {"key": "vendor-hq", "label": "Tech Vendor HQ map", "status": "active",
+         "governs": ["vendor-hq"]}
+      ]
+    },
+    {
+      "slug": "procurement-integrity",
+      "label": "Procurement Integrity",
+      "icon": "shield-check",
+      "intro": "Where NYC procurement data shows patterns worth a reviewer's look, measured, and what Databook cannot see. Private: members and admins only.",
+      "purpose": "Review measured procurement patterns, never as findings: Council discretionary awards beside doing-business contributions.",
+      "first_task": "integrity",
+      "tasks": [
+        {"key": "integrity", "label": "Discretionary & contributions", "status": "active",
+         "governs": ["contract-annotations#review"]}
+      ]
+    },
+    {
+      "slug": "civil-service-reform",
+      "label": "Civil Service Reform",
+      "icon": "person-badge",
+      "intro": "How New York City hires through civil service, and what data and software would make it faster and fairer.",
+      "purpose": "Answer the site's questions, record why exams never reached a list and whether missing title specifications exist, read the promotion lines Databook could not, and confirm what the AI read from exam notices.",
+      "first_task": "cs-questions",
+      "tasks": [
+        {"key": "cs-questions", "status": "active"},
+        {"key": "queue:exam-no-list", "status": "active"},
+        {"key": "queue:title-no-spec", "status": "active"},
+        {"key": "queue:title-ladder", "status": "active"},
+        {"key": "queue:exam-notices", "status": "active"},
+        {"key": "people-finding", "status": "active"}
+      ]
+    },
+    {
+      "slug": "ops",
+      "label": "Databook Ops",
+      "icon": "tools",
+      "intro": "Keeping Databook's own records right: the org register, matching the names the City's datasets use to its organizations, and naming programs.",
+      "purpose": "Keep Databook's own records right: name the programs contracts are filed under, and match organizations.",
+      "first_task": "queue:program-names",
+      "tasks": [
+        {"key": "queue:org-matching", "status": "done",
+         "governs": ["org-matching", "nycha-vendors", "org-vendors"]},
+        {"key": "queue:program-names", "status": "active"},
+        {"key": "queue:org-names", "status": "active"},
+        {"key": "orgs", "label": "Org register", "status": "active"},
+        {"key": "security", "label": "Security analysis", "status": "active"}
+      ]
+    },
+    {
+      "slug": "databook-ai",
+      "label": "Improve Databook AI",
+      "icon": "robot",
+      "intro": "Making the Ask Databook chat right: its test questions and eval runs, and what people tell us about its answers.",
+      "purpose": "Check how the chat scores on its test questions, judge its answers, and act on what people tell us about them.",
+      "first_task": "evals",
+      "tasks": [
+        {"key": "evals", "label": "Ask Databook evals", "status": "active", "governs": ["evals"]},
+        {"key": "ask-feedback", "label": "Ask Databook feedback", "status": "active",
+         "governs": ["ask-feedback", "ask-feedback-themes"], "folds_moderation": true},
+        {"key": "shared-artifacts", "label": "Shared artifacts", "status": "active"}
+      ]
+    }
+  ]
+}

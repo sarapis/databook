@@ -14,7 +14,7 @@
 		'organizations' => 'bi-building', 'people' => 'bi-person',
 		'titles' => 'bi-briefcase', 'contracts' => 'bi-file-earmark-text',
 		'solicitations' => 'bi-megaphone', 'projects' => 'bi-cone-striped',
-		'schools' => 'bi-mortarboard', 'notices' => 'bi-newspaper',
+		'schools' => 'bi-mortarboard', 'facilities' => 'bi-building', 'notices' => 'bi-newspaper',
 	];
 	$groups = $data['groups'] ?? [];
 @endphp
@@ -41,7 +41,14 @@
 			<div class="db-empty">
 				<div class="db-empty-icon"><i class="bi bi-search"></i></div>
 				<div class="db-empty-title">Search across NYC government</div>
-				<div class="db-empty-text">Organizations, people, civil-service titles, contracts, solicitations, capital projects, schools, and notices — type at least two characters.</div>
+				<div class="db-empty-text">Organizations, people, civil-service titles, contracts, solicitations, capital projects, schools, facilities, and notices — type at least two characters.</div>
+			</div>
+		@elseif (empty($groups) && !empty($failed))
+			{{-- A failed search is not "No results" (review M11): it says it could not run. --}}
+			<div class="db-empty" id="search-unavailable">
+				<div class="db-empty-icon"><i class="bi bi-exclamation-triangle"></i></div>
+				<div class="db-empty-title">Search could not run just now</div>
+				<div class="db-empty-text">Databook could not search for “{{ $q }}”, so this is not a “no results” answer. Try again in a minute.</div>
 			</div>
 		@elseif (empty($groups))
 			<div class="db-empty">
@@ -50,6 +57,9 @@
 				<div class="db-empty-text">Try a different spelling, an acronym (e.g. FDNY), or a broader term.</div>
 			</div>
 		@else
+			@if (!empty($failed))
+				<x-db.alert tone="warning" class="mb-3" id="search-incomplete">Some kinds of record could not be searched just now, so matches may be missing. Try again in a minute.</x-db.alert>
+			@endif
 			<div class="db-search-layout" style="display:grid; grid-template-columns:220px 1fr; gap:var(--db-space-3); align-items:start;">
 				{{-- Type-filter rail --}}
 				<div class="db-result-rail" id="search-rail">

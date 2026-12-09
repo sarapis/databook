@@ -16,12 +16,10 @@ year IS returned in that column.
 import csv
 import os
 import time
-import xml.etree.ElementTree as ET
 
-import requests
-
-from extractors import checkbook_post, clean_text, get_current_fiscal_year, upload_to_s3
-from modules.errfmt import exc_str
+from extractors import (
+    checkbook_page, checkbook_last_page, records_pages, removed_on_failure, clean_text, get_current_fiscal_year, upload_to_s3,
+)
 
 API_URL = "https://www.checkbooknyc.com/api"
 FILE_NAME = "nycha_revenue_data.csv"
@@ -36,6 +34,7 @@ COLUMNS = [
 ]
 
 
+@records_pages("nycha_revenue")
 def download_revenue_nycha(year: str = None, dry_run: bool = False) -> tuple[str | None, int]:
     """Download NYCHA revenue for a fiscal year. Returns (csv_path|None, count)."""
     if year is None:
@@ -45,7 +44,8 @@ def download_revenue_nycha(year: str = None, dry_run: bool = False) -> tuple[str
     output_file = f"/tmp/{FILE_NAME}"
     offset = 1
     total = 0
-    with open(output_file, "w", newline="", encoding="utf-8") as f:
+    # A failed page raises CheckbookIncomplete and removes the CSV (review 2026-11-14 M18).
+    with removed_on_failure(output_file), open(output_file, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=COLUMNS)
         writer.writeheader()
         while True:
@@ -57,12 +57,7 @@ def download_revenue_nycha(year: str = None, dry_run: bool = False) -> tuple[str
         <criteria><name>budget_fiscal_year</name><type>value</type><value>{year}</value></criteria>
     </search_criteria>
 </request>"""
-            try:
-                resp = checkbook_post(payload, label="nycha-revenue")
-                root = ET.fromstring(resp.content)
-            except (requests.exceptions.RequestException, ET.ParseError) as e:
-                print(f"[nycha-revenue] error at offset {offset}: {exc_str(e)}")
-                break
+            root = checkbook_page(payload, label="nycha-revenue", where=f"FY{year} offset {offset}")
 
             txns = root.findall(".//transaction")
             if not txns:
@@ -75,7 +70,7 @@ def download_revenue_nycha(year: str = None, dry_run: bool = False) -> tuple[str
                 writer.writerow(row)
                 total += 1
 
-            if dry_run or len(txns) < MAX_RECORDS_PER_REQUEST:
+            if dry_run or checkbook_last_page(root, offset, len(txns), MAX_RECORDS_PER_REQUEST):
                 break
             offset += MAX_RECORDS_PER_REQUEST
             time.sleep(1)
@@ -101,6 +96,8 @@ async def run(dry_run: bool = False) -> dict:
 
 if __name__ == "__main__":
     import argparse
+    from extractors import configure_cli_logging
+    configure_cli_logging()
     ap = argparse.ArgumentParser(description="Download Checkbook NYC NYCHA Revenue")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--year", type=str, default=None)

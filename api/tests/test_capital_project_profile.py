@@ -106,7 +106,7 @@ def test_the_real_modules_loaded():
 
 def _run(coro):
     _StubPG.seen = []
-    return asyncio.get_event_loop_policy().new_event_loop().run_until_complete(coro)
+    return asyncio.new_event_loop().run_until_complete(coro)
 
 
 def _spine_row(**kw):

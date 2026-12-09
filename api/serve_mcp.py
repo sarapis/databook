@@ -15,7 +15,12 @@ Usage:
 
 import secrets
 import csv
+import html
+from urllib.parse import urlencode, urlsplit
+import hashlib
 import io
+import os
+import time
 from contextlib import asynccontextmanager
 from typing import Dict
 
@@ -24,7 +29,50 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, HTMLResponse, Response
 from starlette.routing import Mount, Route
 
-from mcp_server import mcp, get_logs, clear_logs, set_session_id
+from mcp_server import mcp, get_logs, clear_logs, set_session_id, query_one
+
+
+# ============================================================================
+# Personal MCP keys (owner, 2026-10-06; api/routers/mcp_keys.py)
+# ============================================================================
+# The MCP is OPEN: no key is needed, and a claude.ai connector cannot send one.
+# A personal key (`Bearer dbk_...`, created in the Workspace) lifts the rate limit
+# nginx applies per address. Here it is CHECKED: an unknown or revoked key is
+# refused, never quietly served as anonymous (that would let anyone dodge the
+# per-address limit with a made-up key). Any other bearer token (the stub OAuth
+# below hands claude.ai one) is anonymous, as before.
+KEY_PREFIX = "dbk_"
+KEY_TTL_S, KEY_MISS_TTL_S = 60, 15
+_key_cache: Dict[str, tuple] = {}     # sha256 -> (shown or None, expires)
+
+KEY_REFUSED = ("This Databook key is not valid or was revoked. Create one in the Workspace "
+               "(https://databook.nyc/my/ai-tools), or connect without a key.")
+
+
+async def check_key(token: str):
+    """(ok, shown): ok is None when the key could not be checked (database down)."""
+    h = hashlib.sha256(token.encode()).hexdigest()
+    hit = _key_cache.get(h)
+    if hit and hit[1] > time.monotonic():
+        return hit[0] is not None, hit[0]
+    try:
+        row = await query_one("SELECT shown FROM mcp_key WHERE key_hash = $1 AND revoked_at IS NULL", h)
+    except Exception:    # noqa: BLE001 - a missing table or a down database: cannot vouch for the key
+        return None, None
+    shown = row["shown"] if row else None
+    _key_cache[h] = (shown, time.monotonic() + (KEY_TTL_S if shown else KEY_MISS_TTL_S))
+    if len(_key_cache) > 5000:
+        _key_cache.clear()
+    return shown is not None, shown
+
+
+def _admin_ok(request: Request) -> bool:
+    """The log endpoints need MCP_ADMIN_TOKEN (X-Admin-Token); unset = closed.
+    They were open to anyone reaching the MCP port (2026-10-06: the api host's
+    port-80 server block forwards /admin to this server)."""
+    want = os.environ.get("MCP_ADMIN_TOKEN", "")
+    got = request.headers.get("x-admin-token", "")
+    return bool(want) and secrets.compare_digest(want, got)
 
 # ============================================================================
 # OAuth 2.1 Discovery Endpoints (Required for Claude Online)
@@ -85,11 +133,28 @@ async def oauth_authorize(request: Request) -> HTMLResponse:
     redirect_uri = request.query_params.get("redirect_uri", "")
     state = request.query_params.get("state", "")
     code = secrets.token_urlsafe(32)
-    
-    # Auto-redirect with authorization code
+
+    # ⚠ Both values are the caller's: the redirect must be https (or http to this
+    # machine's loopback, which native MCP clients listen on), the query is encoded, and
+    # the page escapes it, never reflecting markup (review 2026-11-14 L9).
+    if not _redirect_uri_ok(redirect_uri):
+        return HTMLResponse("redirect_uri must be an https URL (or http on localhost).", status_code=400)
+    target = redirect_uri + ("&" if "?" in redirect_uri else "?") + urlencode({"code": code, "state": state})
     return HTMLResponse(
-        f'<html><head><meta http-equiv="refresh" content="0;url={redirect_uri}?code={code}&state={state}"></head></html>'
+        f'<html><head><meta http-equiv="refresh" content="0;url={html.escape(target, quote=True)}"></head></html>'
     )
+
+
+def _redirect_uri_ok(uri: str) -> bool:
+    try:
+        u = urlsplit(uri)
+    except ValueError:
+        return False
+    if not u.hostname or any(c in uri for c in "\r\n\t <>\"'`"):
+        return False
+    if u.scheme == "https":
+        return True
+    return u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1")
 
 
 async def oauth_token(request: Request) -> JSONResponse:
@@ -181,11 +246,16 @@ async def combined_app(scope, receive, send):
     path = scope.get("path", "")
     method = scope.get("method", "GET")
     
-    # Handle admin routes
+    # The container healthcheck (docker-compose.yml): alive, and says nothing else.
+    if path == "/health" and method == "GET":
+        await JSONResponse({"ok": True})(scope, receive, send)
+        return
+
+    # Handle admin routes (token-gated; a 404, not a 401, so nothing is advertised)
     for route_path, (route_method, handler) in admin_routes.items():
         if path == route_path and method == route_method:
             request = Request(scope, receive, send)
-            response = await handler(request)
+            response = await handler(request) if _admin_ok(request) else JSONResponse({"detail": "Not Found"}, status_code=404)
             await response(scope, receive, send)
             return
     
@@ -208,6 +278,17 @@ async def combined_app(scope, receive, send):
         # `initialize`'s clientInfo, which would mean buffering and replaying
         # this streaming transport's receive channel.
         user_agent = headers.get(b"user-agent", b"").decode("utf-8", "replace")
+        auth = headers.get(b"authorization", b"").decode("utf-8", "replace")
+        if auth[:7].lower() == "bearer " and auth[7:].startswith(KEY_PREFIX):
+            ok, shown = await check_key(auth[7:].strip())
+            if not ok:
+                # No WWW-Authenticate: a client must not start an OAuth flow over this.
+                msg = KEY_REFUSED if ok is False else "Databook keys cannot be checked right now. Try again shortly, or connect without a key."
+                response = JSONResponse({"error": "invalid_key" if ok is False else "key_check_unavailable",
+                                         "error_description": msg}, status_code=401 if ok is False else 503)
+                await response(scope, receive, send)
+                return
+            user_agent = f"{user_agent} [key:{shown}]"
         if session_id:
             set_session_id(session_id, user_agent)
     

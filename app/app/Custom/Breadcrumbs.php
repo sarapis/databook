@@ -3,6 +3,11 @@ Namespace App\Custom;
 use Illuminate\Support\Str;
 use App\Custom\CapitalSlug;
 
+/**
+ * Page trails. ⚠ The Capital chain is the nav's (SiteNav): the section is Capital Projects
+ * (/projects), and Capital (/projects/about) is one of its pages, never its parent.
+ * Whether a trail shows is SiteNav::showCrumbs; no view writes its own.
+ */
 class Breadcrumbs
 {
 	static public $root = [];
@@ -18,9 +23,15 @@ class Breadcrumbs
 		return array_merge(self::$root, [['', 'About']]);
 	}
 
+	static function orgsHome()
+	{
+		return array_merge(self::$root, [['', 'Organizations']]);
+	}
+
 	static function orgs()
 	{
-		return array_merge(self::$root, [[route('orgs'), 'Organizations'], [route('orgs'), 'Directory']]);
+		// Organizations › City Agencies (/organizations is the section's overview).
+		return array_merge(self::$root, [[route('orgs'), 'Organizations'], [route('orgsAgencies'), 'City Agencies']]);
 	}
 
 	static function orgsChart()
@@ -54,8 +65,7 @@ class Breadcrumbs
 	static function orgPrj($id, $name, $sect, $sectN, $prjId, $prjN)
 	{
 		return array_merge(self::$root, [
-				[route('capital'), 'Capital'], 												
-				[route('projects'), 'Projects'], 												
+				[route('projects'), 'Capital Projects'],
 				[route('orgProfile', ['id' => $id, 'orgslug' => Str::slug($name, '-')]), $name], 		//["/o/{$id}-" . Str::slug($name, '-'), $name], 
 				[route('project', ['prjId' => $prjId, 'prjslug' => Str::slug($prjN, '-')]), $prjId], 		//["/organization/{$id}/{$sect}/{$prjId}", $prjId]
 			]);
@@ -67,6 +77,14 @@ class Breadcrumbs
 				[route('projects'), 'Capital Projects'], 												//['/capitalprojects', 'Capital Projects'], 
 				[route('project', ['prjId' => $prjId, 'prjslug' => Str::slug($prjN, '-')]), $prjId], 		//["/organization/{$id}/{$sect}/{$prjId}", $prjId]
 			]);
+	}
+
+	/** A district type's list: Districts / its submenu label (SiteNav, one owner). */
+	static function districtType($type)
+	{
+		$href = route('districtsPresetType', ['type' => $type]);
+		$label = collect(SiteNav::sections()['districts']['items'])->firstWhere(1, $href)[0] ?? 'Districts';
+		return array_merge(self::$root, [[route('districts'), 'Districts'], [$href, $label]]);
 	}
 
 	static function districts()
@@ -101,33 +119,35 @@ class Breadcrumbs
 
 	static function capital()
 	{
-		return array_merge(self::$root, [[route('capital'), 'Capital']]);
+		// Its label is the Capital Projects submenu's ("Capital"; "Introduction" from #993).
+		$label = collect(SiteNav::sections()['projects']['items'])->firstWhere(1, route('capital'))[0] ?? 'Capital';
+		return array_merge(self::$root, [[route('projects'), 'Capital Projects'], [route('capital'), $label]]);
 	}
 
 	static function projects()
 	{
-		return array_merge(self::$root, [[route('capital'), 'Capital'], [route('projects'), 'Projects']]);
+		return array_merge(self::$root, [[route('projects'), 'Capital Projects']]);
 	}
 
 	static function mProjects()
 	{
-		return array_merge(self::$root, [[route('capital'), 'Capital'], [route('mProjects'), 'Minor Projects']]);
+		return array_merge(self::$root, [[route('projects'), 'Capital Projects'], [route('mProjects'), 'Minor Projects']]);
 	}
 
 	static function mProject($maprojid, $pName)
 	{
-		return array_merge(self::$root, [[route('capital'), 'Capital'], [route('mProjects'), 'Minor Projects'], [route('mProject', ['maprojid' => $maprojid]), "{$pName} ({$maprojid})"]]);
+		return array_merge(self::$root, [[route('projects'), 'Capital Projects'], [route('mProjects'), 'Minor Projects'], [route('mProject', ['maprojid' => $maprojid]), "{$pName} ({$maprojid})"]]);
 	}
 
 	static function prjTypes()
 	{
-		return array_merge(self::$root, [[route('projects'), 'Capital'], [route('prjTypes'), 'Project Types']]);
+		return array_merge(self::$root, [[route('projects'), 'Capital Projects'], [route('prjTypes'), 'Project Types']]);
 	}
 
 	static function prjType($tname)
 	{
 		return array_merge(self::$root, [
-				[route('capital'), 'Capital'], 
+				[route('projects'), 'Capital Projects'], 
 				[route('prjTypes'), 'Project Types'],
 				[route('prjType', ['tslug' => CapitalSlug::make($tname)]), $tname],
 			]);
@@ -136,7 +156,7 @@ class Breadcrumbs
 	static function categories()
 	{
 		return array_merge(self::$root, [	
-				[route('capital'), 'Capital'],
+				[route('projects'), 'Capital Projects'],
 				[route('prjCategories'), 'Project Categories'],
 			]);
 	}
@@ -144,7 +164,7 @@ class Breadcrumbs
 	static function category($cname)
 	{
 		return array_merge(self::$root, [
-				[route('capital'), 'Capital'],
+				[route('projects'), 'Capital Projects'],
 				[route('prjCategories'), 'Project Categories'],
 				[!empty($cname) ? route('prjStratCategory', ['cslug' => CapitalSlug::make($cname)]) : '#', $cname ?: 'Category'],
 			]);
@@ -153,7 +173,7 @@ class Breadcrumbs
 	static function budgetLines()
 	{
 		return array_merge(self::$root, [
-				[route('capital'), 'Capital'],
+				[route('projects'), 'Capital Projects'],
 				[route('budgetLines'), 'Budget Lines'],
 			]);
 	}
@@ -161,7 +181,7 @@ class Breadcrumbs
 	static function budgetLine($blcode, $bltitle)
 	{
 		return array_merge(self::$root, [
-				[route('capital'), 'Capital'],
+				[route('projects'), 'Capital Projects'],
 				[route('budgetLines'), 'Budget Lines'],
 				[route('budgetLine', ['blcode' => $blcode]), "{$blcode}-{$bltitle}"],
 			]);
@@ -170,7 +190,7 @@ class Breadcrumbs
 	static function prjCommitments()
 	{
 		return array_merge(self::$root, [
-				[route('capital'), 'Capital'],
+				[route('projects'), 'Capital Projects'],
 				[route('prjCommitments'), 'Commitments'],
 			]);
 	}
@@ -205,14 +225,16 @@ class Breadcrumbs
 	static function notices()
 	{
 		return array_merge(self::$root, [
-				[route('notices'), 'Notices']
+				[route('news'), 'News']
 			]);
 	}
 
 	static function noticesSect($sect, $sectN)
 	{
 		return array_merge(self::$root, [
-				[route('notices'), 'Notices'],
+				[route('news'), 'News'],
+				// Notices is a page of News (2026-12-08): its lists sit under it.
+				...($sect === 'all' ? [] : [[route('noticesSection', ['section' => 'all']), 'Notices']]),
 				[route('noticesSection', ['section' => $sect]), $sectN]
 			]);
 	}
@@ -290,6 +312,29 @@ class Breadcrumbs
 	static function procurementTransactions()
 	{
 		return array_merge(self::$root, [[route('procurement.index'), 'Procurement'], [route('procurement.transactions'), 'Transactions']]);
+	}
+
+	static function procurementAgencies()
+	{
+		return array_merge(self::$root, [[route('procurement.index'), 'Procurement'], [route('procurement.agencies'), 'Agencies']]);
+	}
+
+	// The Finances section (docs/FINANCES-SECTION-PLAN.md): Budget, Revenue and Payroll
+	// left Procurement on 2026-10-27; their old paths 301 here.
+	static function finances()
+	{
+		return array_merge(self::$root, [[route('finances.index'), 'Finances']]);
+	}
+
+	static function financesPage($route, $label)
+	{
+		return array_merge(self::finances(), [[route($route), $label]]);
+	}
+
+	static function financesAgency($orgId, $name)
+	{
+		return array_merge(self::financesPage('finances.budget', 'Expense budget'),
+			[[route('finances.budget.agency', ['id' => $orgId]), $name]]);
 	}
 
 }

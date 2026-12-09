@@ -4,6 +4,10 @@ import datetime
 from config import Config
 from postgrex import PostgresModel
 from fastapi_login import LoginManager
+try:
+    from modules import jwtsecret
+except ImportError:                     # run as a script from api/modules
+    import jwtsecret
 
 
 class User:
@@ -14,7 +18,7 @@ class User:
     
     def __init__(self):
         self.__model = PostgresModel()
-        self.__mng = LoginManager(Config.fastapi['key'], '/login')
+        self.__mng = LoginManager(jwtsecret.secret(Config.fastapi), '/login')
         
     def create(self):
         hint = 'Email: '
@@ -184,7 +188,7 @@ class User:
 # ==== _ in proc name makes it not callable via manager ========================================================================
        
     def get_user(self, id=None, email=None):
-        #with open(r'c:\OSPanel\domains\DevinBalkind\openReferral\hsds2.1\api\_docs\fastapi2\log', 'w') as f:
+        #with open(r'c:\OSPanel\domains\developer\openReferral\hsds2.1\api\_docs\fastapi2\log', 'w') as f:
         #    f.write('{} {}'.format(id, email))
         if id==None and email==None:
             return None
@@ -205,7 +209,7 @@ class User:
         return rows[0] if rows else {}
 
     def _exec(self, sql, *params):
-        return self.__model.db.prepare(sql)(*params)
+        return self.__model.execute(sql, *params)
         
     def gen_id(self):
         return os.urandom(10).hex()

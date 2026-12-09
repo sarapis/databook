@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="NYC Capital Projects taxonomy | {{ $data[0]['prjtypename'] }}" />
-	<meta rel="canonical" href="{!! route('prjType', ['tslug' => Str::slug($data[0]['prjtypename'], '-')]) !!}" />
 
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.8.0/chart.min.js" integrity="sha512-sW/w8s4RWTdFFSduOTGtk4isV1+190E/GghVffMA9XczdJ2MDzSzLEubKAs5h0wzgSJOQTRYyaz73L3d6RtJSg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 	<script>if(window.DBChart&&window.Chart)DBChart.apply(window.Chart);</script>
@@ -28,7 +27,7 @@
 		<div class="container">
 			<div class="row justify-content-center">
 				<div class="col-md-12 organization_data">
-					<p class="lead">The <a target="_blank" href="https://www.nyc.gov/assets/omb/downloads/pdf/typ4-21.pdf">Ten-Year Capital Strategy</a> explains the Mayor’s long-term vision for the city’s capital program. It’s updated every two years and is organized into <a href="{!! route('prjTypes') !!}">project types</a>, which are often agency specific, and thematic <a href="{!! route('prjCategories') !!}">categories</a>. Both project type and categories are used to classify each capital project.</p>
+					<p class="lead">The <a target="_blank" href="https://www.nyc.gov/assets/omb/downloads/pdf/typ4-21.pdf">Ten-Year Capital Strategy</a> explains the Mayor’s long-term vision for the city’s capital program. It’s updated every two years and is organized into <a href="{{ route('prjTypes') }}">project types</a>, which are often agency specific, and thematic <a href="{{ route('prjCategories') }}">categories</a>. Both project type and categories are used to classify each capital project.</p>
 				</div>
 			</div>
 			
@@ -180,12 +179,12 @@
 		var blTable = null
 		var commTable = null
 		var colors = ['#1f5673', '#759FBC', '#90C3C8', '#B9B8D3', '#463730']
-		var datasets = {!! json_encode(array_values($datasets)) !!}
+		var datasets = {{ Js::from(array_values($datasets)) }}
 
 		$(document).ready(function() {
 			
 			datatable = $('#project_type_data').DataTable({
-				data: {!! json_encode($data) !!},
+				data: {{ Js::from($data) }},
 				deferRender: true,
 				dom: '<"toolbar prjtype"<"row">>rtip',
 				columns: [
@@ -215,36 +214,21 @@
                 ],
 
 				initComplete: function () {
-					this.api().columns([0]).every(function (c,a,i) {
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- Published Date -</option></select>')
-							//.appendTo($('div.toolbar.prjtype'))
-							.appendTo($('#pub_date_filter'))
-							.on('change', function () {
-								var val = $(this).val()
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-
-						var tt = []
-						dd = column.data()
-
-						column.data().each(function (d, j) {
-							d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append('<option value="'+d+'">'+toDashDate(d)+'</option>')
-						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-						}, 700);
-
-					});
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+					// The publication date sits in its own cell (#pub_date_filter) beside a visible
+					// "Publication Date" heading, so the builder's label is for screen readers only.
+					var pub = DBTable.columnFilters(this.api(), {
+						columns: [0],
+						into: '#pub_date_filter',
+						ids: {0: 'filter-0'},
+						labels: {0: 'Publication date'},
+						format: {0: toDashDate},
+					})[0];
+					pub.css('width', '100%').siblings('label').addClass('visually-hidden');
+					// Open on the LATEST publication, as the page always has.
+					setTimeout(function(){
+						pub.val(pub.find('option').last().val()).trigger('change');
+					}, 700);
 					
 				}
 			});
@@ -327,7 +311,7 @@
 			
 			blTable = $('#budglines').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $budg_lines_url !!}", cb);
+					fapireq({{ Js::from($budg_lines_url) }}, cb);
 			    },
 				deferRender: true,
 				dom: '<"toolbar blines"><"blstats">rtip',
@@ -347,44 +331,29 @@
                 ],
 
 				initComplete: function () {
-					this.api().columns([0]).every(function (c,a,i) {
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- Published Date -</option></select>')
-							//.appendTo($('div.toolbar.blines'))
-							.appendTo($('#bl_pub_date_filter'))
-							.on('change', function () {
-								var val = $(this).val()
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-								var vv = blTable.column(6, {search: 'applied'}).data()
-								$('#bl-s1 span').text(vv.length)
-								$('#bl-s2 span').text(toFin(vv.reduce( function (a, b) {
-									return a + parseInt(b.replace(/[\$,]/gi, ''));
-								}, 0)))
-								
-								//console.log(vv, cc, ss);
-
-							});
-
-						var tt = []
-						dd = column.data()
-
-						column.data().each(function (d, j) {
-							d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append('<option value="'+d+'">'+toDashDate(d)+'</option>')
-						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-						}, 700);
-
-					});
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+					// The publication date sits in its own cell (#bl_pub_date_filter) beside a visible
+					// "Publication Date" heading, so the builder's label is for screen readers only.
+					var blPub = DBTable.columnFilters(this.api(), {
+						columns: [0],
+						into: '#bl_pub_date_filter',
+						ids: {0: 'bl-filter-0'},
+						labels: {0: 'Publication date'},
+						format: {0: toDashDate},
+						onChange: function () {
+						// The budget-line summary counts follow the filtered rows.
+						var vv = blTable.column(6, {search: 'applied'}).data()
+						$('#bl-s1 span').text(vv.length)
+						$('#bl-s2 span').text(toFin(vv.reduce(function (a, b) {
+							return a + parseInt(b.replace(/[\$,]/gi, ''));
+						}, 0)))
+					},
+					})[0];
+					blPub.css('width', '100%').siblings('label').addClass('visually-hidden');
+					// Open on the LATEST publication, as the page always has.
+					setTimeout(function(){
+						blPub.val(blPub.find('option').last().val()).trigger('change');
+					}, 700);
 					
 					var chartdd = this.api().columns([7]).data()[0].reduce(function (a, b) {
 						a[b['pubdate']] = a[b['pubdate']] ?? {'count': 0, 'sum': 0}
@@ -475,7 +444,7 @@
 			
 			commTable = $('#commitments').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $prj_commitments_url !!}", cb);
+					fapireq({{ Js::from($prj_commitments_url) }}, cb);
 			    },
 				deferRender: true,
 				dom: '<"toolbar comms"><"commstats">rtip',
@@ -499,44 +468,29 @@
                 ],
 
 				initComplete: function () {
-					this.api().columns([0]).every(function (c,a,i) {
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- Published Date -</option></select>')
-							//.appendTo($('div.toolbar.comms'))
-							.appendTo($('#comm_pub_date_filter'))
-							.on('change', function () {
-								var val = $(this).val()
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-								var vv = commTable.column(4, {search: 'applied'}).data()
-								$('#comm-s1 span').text(vv.length)
-								$('#comm-s2 span').text(toFin(vv.reduce( function (a, b) {
-									return a + parseInt(b.replace(/[\$,]/gi, ''));
-								}, 0)))
-								
-								//console.log(vv, cc, ss);
-
-							});
-
-						var tt = []
-						dd = column.data()
-
-						column.data().each(function (d, j) {
-							d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append('<option value="'+d+'">'+toDashDate(d)+'</option>')
-						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-						}, 700);
-
-					});
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+					// The publication date sits in its own cell (#comm_pub_date_filter) beside a visible
+					// "Publication Date" heading, so the builder's label is for screen readers only.
+					var commPub = DBTable.columnFilters(this.api(), {
+						columns: [0],
+						into: '#comm_pub_date_filter',
+						ids: {0: 'comm-filter-0'},
+						labels: {0: 'Publication date'},
+						format: {0: toDashDate},
+						onChange: function () {
+						// The commitment summary counts follow the filtered rows.
+						var vv = commTable.column(4, {search: 'applied'}).data()
+						$('#comm-s1 span').text(vv.length)
+						$('#comm-s2 span').text(toFin(vv.reduce(function (a, b) {
+							return a + parseInt(b.replace(/[\$,]/gi, ''));
+						}, 0)))
+					},
+					})[0];
+					commPub.css('width', '100%').siblings('label').addClass('visually-hidden');
+					// Open on the LATEST publication, as the page always has.
+					setTimeout(function(){
+						commPub.val(commPub.find('option').last().val()).trigger('change');
+					}, 700);
 					
 					var chartdd = this.api().columns([11]).data()[0].reduce(function (a, b) {
 						a[b['pubdate']] = a[b['pubdate']] ?? {'count': 0, 'sum': 0}
@@ -645,7 +599,7 @@
 
 
 	</script>
-	<script type="application/ld+json">{!! json_encode($schema ?? []) !!}</script>
+	<script type="application/ld+json">@json($schema ?? [])</script>
 <style>
 	#map_container #map {height: 800px !important;}
 </style>

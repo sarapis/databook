@@ -142,11 +142,22 @@ def load_exclusions():
     return out
 
 
+LINE_PUBLISHER: dict = {}      # product line -> publisher, filled by eligible_families
+
+
 async def eligible_families(conn, exclusions):
     """The families we will match on, plus the two skip counts, measured."""
+    # ⚠ MATCHED ON PRODUCT LINES, stored under the PUBLISHER (Group H, 2026-10-20). The
+    # family is now the company ("Esri"), and its name is not what a notice says; the
+    # line ("Esri ArcGIS") is, so matching keeps exactly the terms it had, and each hit
+    # files under the publisher the family page reads. Exclusions stay keyed on lines.
     rows = await conn.fetch(
-        "SELECT DISTINCT family FROM license_family WHERE family <> '' ")
-    all_fams = sorted({r["family"] for r in rows if r["family"]})
+        "SELECT DISTINCT coalesce(nullif(product_line, ''), family) AS line, family "
+        "FROM license_family WHERE family <> '' ")
+    LINE_PUBLISHER.clear()
+    LINE_PUBLISHER.update({(r.get("line") or r["family"]): r["family"] for r in rows
+                           if r.get("line") or r["family"]})
+    all_fams = sorted(LINE_PUBLISHER)
     too_short = [f for f in all_fams if len(f) < MIN_NAME_LEN]
     excluded = [f for f in all_fams if f in exclusions]
     keep = [f for f in all_fams
@@ -172,8 +183,13 @@ async def unqueryable(conn, families):
 async def build(conn, families, apply: bool):
     """Match and (optionally) swap. Returns (pairs, families_hit)."""
     await conn.execute("DROP TABLE IF EXISTS _staging_notice_product_links")
+    # ⚠ KEYED FROM THE START, so `ON CONFLICT DO NOTHING` below actually drops a
+    # duplicate. Since one family per publisher (group H, 2026-10-20) two product
+    # lines of one publisher can match the same notice: unkeyed, both rows landed and
+    # the swap's ADD PRIMARY KEY failed (Emphasys, 20170411004 — 2026-10-20 21:09 UTC).
     await conn.execute(
-        f"CREATE TABLE _staging_notice_product_links ({COLUMNS})")
+        f"CREATE TABLE _staging_notice_product_links ({COLUMNS}, "
+        f"PRIMARY KEY (family, request_id))")
     # ⚠ The tsvector expression must be textually what searchindexes.py declares,
     # or the planner cannot use idx_crol_body_fts and this becomes 774 sequential
     # scans of a 464 MB heap.
@@ -198,7 +214,7 @@ async def build(conn, families, apply: bool):
         INSERT INTO _staging_notice_product_links
               (family, request_id, title, agency, notice_type, start_date,
                vendor, amount, pin, ctr_id)
-        SELECT f.family, c."RequestID", c."ShortTitle", c."AgencyName",
+        SELECT f.publisher, c."RequestID", c."ShortTitle", c."AgencyName",
                c."TypeOfNoticeDescription", c.start_date_parsed,
                NULLIF(btrim(coalesce(c."VendorName", '')), ''),
                CASE WHEN c."ContractAmount"::text ~ '^[0-9]+(\.[0-9]+)?$'
@@ -206,7 +222,7 @@ async def build(conn, families, apply: bool):
                     THEN c."ContractAmount"::text::numeric END,
                NULLIF(btrim(coalesce(c."PIN", '')), ''),
                k.ctr_id
-        FROM unnest($1::text[]) AS f(family)
+        FROM unnest($1::text[], $2::text[]) AS f(family, publisher)
         JOIN crol c
           ON to_tsvector('simple', coalesce(c."AdditionalDescription1", ''))
              @@ phraseto_tsquery('simple', f.family)
@@ -218,7 +234,7 @@ async def build(conn, families, apply: bool):
         ) k ON true
         ON CONFLICT DO NOTHING
         """,
-        families,
+        families, [LINE_PUBLISHER.get(f, f) for f in families],
     )
     pairs = await conn.fetchval("SELECT count(*) FROM _staging_notice_product_links")
     fams_hit = await conn.fetchval(
@@ -245,9 +261,10 @@ async def build(conn, families, apply: bool):
         await conn.execute(
             "ALTER TABLE _staging_notice_product_links "
             "RENAME TO notice_product_links")
+        # The staging table carries its key already (see its CREATE); rename it to
+        # the name every other run's DDL expects.
         await conn.execute(
-            "ALTER TABLE notice_product_links "
-            "ADD PRIMARY KEY (family, request_id)")
+            "ALTER INDEX _staging_notice_product_links_pkey RENAME TO notice_product_links_pkey")
         await conn.execute(
             "CREATE INDEX idx_npl_family ON notice_product_links (family)")
     return pairs, fams_hit
@@ -323,8 +340,8 @@ async def derive_notice_product_links_hook(conn):
 
     ⚠ It depends on TWO tables with different cadences. `crol` reloads on source
     change (observed lagging up to 5 days — NOT daily); `license_family` is
-    rebuilt monthly by license-analysis-refresh.sh. Registering on crol is right
-    because crol is the side that moves, but a family added by the monthly run
+    rebuilt daily (Mon-Sat) by license-analysis-refresh.sh. Registering on crol is right
+    because crol is the side that moves, but a family added by that run
     gets no notices until the next crol ingest. `built_at` carries that vintage
     rather than a second trigger racing this one.
 

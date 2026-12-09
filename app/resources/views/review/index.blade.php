@@ -1,12 +1,8 @@
-@extends('layout')
-
-@section('menubar')
-    @include('sub.menubar', ['active' => 'about'])
-@endsection
+@extends('layouts.workspace')
 
 @section('content')
-<div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+<x-db.workspace section="review">
+
 
         {{-- ⚠ Every conditional phrase is precomputed: a Blade directive glued
              to a word character is not compiled and only its @endif is, which
@@ -21,10 +17,7 @@
         @endphp
 
         <div class="mb-4">
-            <div class="d-flex justify-content-between align-items-start">
-                <div class="db-eyebrow">Review queues</div>
-                <a href="{{ route('review.glossary') }}" style="font-size: var(--db-text-2xs);">Glossary</a>
-            </div>
+            <div class="db-eyebrow">Review queues</div>
             <h1 class="mb-1">{{ number_format($awaiting) }} decisions waiting</h1>
             <p class="db-page-lead">
                 Each queue counts only what is genuinely unreviewed &mdash; measured with that
@@ -84,6 +77,5 @@
             </div>
         @endforeach
 
-    </div>
-</div>
+</x-db.workspace>
 @endsection

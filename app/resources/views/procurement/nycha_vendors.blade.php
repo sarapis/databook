@@ -5,14 +5,10 @@
 @endsection
 
 @php
-    $compact = function ($n) {
-        $n = (float) $n;
-        if (abs($n) >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if (abs($n) >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if (abs($n) >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
     $available = $vendors['available'] ?? false;
+    // A failed read is not a missing dataset (owner, 2026-11-16): say so, and to try again.
+    $readFailed = !$available && ($vendors['read_failed'] ?? false);
     $rows   = $vendors['data'] ?? [];
     $total  = (int) ($vendors['total'] ?? count($rows));
     $page   = (int) ($vendors['page'] ?? 1);
@@ -33,7 +29,7 @@
     <div class="container" style="padding-top: var(--db-space-4); padding-bottom: 0;">
         <div class="db-eyebrow">Procurement · NYCHA</div>
         <h1 style="margin: 0 0 var(--db-space-2);">Vendors @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h1>
-        <p class="db-page-lead" style="max-width: 72ch;">Every vendor doing business with the New York City Housing Authority, by contract and payment activity. NYCHA is a separate authority — where a vendor also holds a City (PASSPort) record, its name links to the full City vendor profile; otherwise it opens a NYCHA vendor profile here. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
+        <p class="db-page-lead">Every vendor doing business with the New York City Housing Authority, by contract and payment activity. NYCHA is a separate authority — where a vendor also holds a City (PASSPort) record, its name links to the full City vendor profile; otherwise it opens a NYCHA vendor profile here. Sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.</p>
     </div>
 </div>
 
@@ -42,8 +38,13 @@
         @if(!$available)
         <div class="db-empty" style="margin-top: var(--db-space-4);">
             <div class="db-empty-icon"><i class="bi bi-people"></i></div>
+            @if($readFailed)
+            <div class="db-empty-title">NYCHA vendor data could not be loaded just now</div>
+            <div class="db-empty-text">Something went wrong reading it. Try again in a minute.</div>
+            @else
             <div class="db-empty-title">NYCHA vendor data not yet available</div>
             <div class="db-empty-text">The NYCHA vendor directory is being prepared. Check back soon.</div>
+            @endif
         </div>
         @else
 

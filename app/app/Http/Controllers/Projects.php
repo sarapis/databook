@@ -50,7 +50,7 @@ class Projects extends Controller
 					// shipped absent from a page whose every unit guard passed.
 					'capital' => DatabookAPI::reqOCE('/get/capital/overview') ?: null,
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					'map' => true,
 				]);
     }		
@@ -102,11 +102,11 @@ class Projects extends Controller
         };
 
         $capFilters = array_filter([
-            'agency'       => trim((string) $request->input('agency', '')),
-            'category'     => trim((string) $request->input('category', '')),
-            'phase'        => trim((string) $request->input('phase', '')),
-            'borough'      => trim((string) $request->input('borough', '')),
-            'q'            => trim((string) $request->input('q', '')),
+            'agency'       => trim($request->textInput('agency', '')),
+            'category'     => trim($request->textInput('category', '')),
+            'phase'        => trim($request->textInput('phase', '')),
+            'borough'      => trim($request->textInput('borough', '')),
+            'q'            => trim($request->textInput('q', '')),
             // ⚠⚠ THE ENDPOINT'S `budget_line` FILTER HAD NO CONSUMER. It was built,
             // normalised on both sides through `modules/budgetline`, and verified
             // across twelve list/map combinations — and `budget_line` appeared
@@ -116,7 +116,7 @@ class Projects extends Controller
             // ⚠ Deliberately NOT a new form control: there are 1,913 budget lines.
             // It is a URL parameter that the list, the map, the pager and the
             // filter form all carry, which is what a link into this page needs.
-            'budget_line'  => trim((string) $request->input('budget_line', '')),
+            'budget_line'  => trim($request->textInput('budget_line', '')),
             'in_plan'      => $flag('in_plan'),
             'has_schedule' => $flag('has_schedule'),
             'has_location' => $flag('has_location'),
@@ -181,7 +181,7 @@ class Projects extends Controller
                     ProjectsDatasets::rowCounts()
                 ),
            ####### seo ########
-            'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+            'pagetitle' => 'NYC capital projects',
             'map' => true,
         ]);
     }
@@ -236,7 +236,7 @@ class Projects extends Controller
 						),
 					'tblStatsUrl' => DatabookAPI::url('/get/pstats-records_no/tblname'),
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					#'map' => true,
 				]);
     }		
@@ -250,7 +250,7 @@ class Projects extends Controller
     public function prjType_a($tslug)
     {
 		$ds = new ProjectsDatasets();
-		$data = DatabookAPI::req('/get/pstats-categories_by_type/' . $tslug);
+		$data = DatabookAPI::req('/get/pstats-categories_by_type/' . rawurlencode((string) $tslug));
 		if (!$data || !is_array($data) || empty($data)) {
 			return abort(404);
 		}
@@ -259,16 +259,16 @@ class Projects extends Controller
         return view('prjTypeA', [
 					'breadcrumbs' => Breadcrumbs::prjType_a($data[0]['prjtypename']),
 					'data' => $data,
-					'budg_lines_url' => DatabookAPI::url('/get/budglines_by_prjtype/' . $tslug),
-					'prj_commitments_url' => DatabookAPI::url('/get/commitments_by_prjtype/' . $tslug),
+					'budg_lines_url' => DatabookAPI::url('/get/budglines_by_prjtype/' . rawurlencode((string) $tslug)),
+					'prj_commitments_url' => DatabookAPI::url('/get/commitments_by_prjtype/' . rawurlencode((string) $tslug)),
 					'datasets' => $ds->stats_data_sources(
 							DatabookAPI::req('/get/datasets/all'),
 							['capitalstrategy', 'capitalbudget', 'capitalcommitmentplan'],
 							ProjectsDatasets::rowCounts()
 						),
-					'tblStatsUrl' => DatabookAPI::url("/get/pstats-records_no-by_prjtype/tblname/{$tslug}"),
+					'tblStatsUrl' => DatabookAPI::url("/get/pstats-records_no-by_prjtype/tblname/" . rawurlencode((string) $tslug)),
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 				]);
     }		
 
@@ -295,7 +295,7 @@ class Projects extends Controller
 					'data' => $data,
 					'dataset' => DatabookAPI::req('/get/datasets/profile/' . rawurlencode('Ten-Year Capital Strategy'))[0] ?? null,
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					#'map' => true,
 				]);
     }		
@@ -317,8 +317,8 @@ class Projects extends Controller
 		// and 1,036 spine projects**, and 404'd.
 		// ⚠ The page 404s only when BOTH are empty — which is the honest test of
 		// whether the category exists at all.
-		$data = DatabookAPI::req("/get/capitalprojects/stratcategory/{$cslug}");
-		$spine = DatabookAPI::reqOCE("/get/capital/projects/by-category/{$cslug}", 12);
+		$data = DatabookAPI::req("/get/capitalprojects/stratcategory/" . rawurlencode((string) $cslug));
+		$spine = DatabookAPI::reqOCE("/get/capital/projects/by-category/" . rawurlencode((string) $cslug), 12);
 		$spineRows = is_array($spine) ? ($spine['rows'] ?? []) : [];
 		if (!$data && !$spineRows)
 			return abort(404);
@@ -348,7 +348,7 @@ class Projects extends Controller
 					// comma, so `large, major and regional park reconstruction` never
 					// matched and fell through to a loose `ILIKE '%…%'`. The new endpoint
 					// slugs BOTH SIDES the same way, so it is exact or nothing.
-					'prjsUrl' => DatabookAPI::url("/get/capital/projects/by-category/{$cslug}"),
+					'prjsUrl' => DatabookAPI::url("/get/capital/projects/by-category/" . rawurlencode((string) $cslug)),
 					// ⚠⚠ THE MAP'S OWN SOURCE, SCOPED THE SAME WAY. This page's table was
 					// repointed at the spine and its map was left reading `GEO_JSON` off
 					// that table — a column the spine does not serve — so it drew **0
@@ -398,9 +398,9 @@ class Projects extends Controller
 							 'capprojectsbudgetsandschedule'],
 							ProjectsDatasets::rowCounts()
 						),
-					'tblStatsUrl' => DatabookAPI::url("/get/pstats-records_no-by_category/tblname/{$cslug}"),
+					'tblStatsUrl' => DatabookAPI::url("/get/pstats-records_no-by_category/tblname/" . rawurlencode((string) $cslug)),
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					'map' => true,
 					'cslug' => $cslug,
 				]);
@@ -436,7 +436,7 @@ class Projects extends Controller
 					'dataUrl' => DatabookAPI::url('/get/capitalbudget/bydate/recent'),
 					'dataset' => DatabookAPI::req('/get/datasets/profile/' . rawurlencode('Capital Budget'))[0] ?? null,
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					#'map' => true,
 				]);
     }		
@@ -486,7 +486,7 @@ class Projects extends Controller
                             ProjectsDatasets::rowCounts()
                         ),
                    ####### seo ########
-                    'pagetitle' => ($d['family'] ?? $fslug) . ' | Budget-line family | NYC Databook',
+                    'pagetitle' => ($d['family'] ?? $fslug) . ' · Budget-line family',
                     'snippet' => 'Capital projects funded through the ' . ($d['family'] ?? $fslug) . ' budget-line family.',
                 ]);
     }
@@ -598,7 +598,7 @@ class Projects extends Controller
 						),
 					'tblStatsUrl' => DatabookAPI::url("/get/pstats-records_no-by_budgetline/tblname/{$enc}"),
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					'map' => true,				
 				]);
     }		
@@ -617,7 +617,7 @@ class Projects extends Controller
 					'data' => $data,
 					'dataset' => DatabookAPI::req('/get/datasets/profile/' . rawurlencode('Capital Commitment Plan'))[0] ?? null,
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'NYC capital projects',
 					#'map' => true,
 				]);
     }		
@@ -660,7 +660,7 @@ class Projects extends Controller
 						),
 					'data' => $data,
 				   ####### seo ########
-					'pagetitle' => 'NYC Capital Projects - Open Data Driven Profiles by NYC Databook',
+					'pagetitle' => 'Minor capital projects · Capital Projects',   // not /projects' "NYC capital projects" (SEO review: duplicate title)
 					'map' => false,
 				]);
     }		
@@ -688,7 +688,7 @@ class Projects extends Controller
 			? view('mProject', [
 					'id' => $prj[0]['wegov-org-id'],
 					'prjId' => $maprojid,
-					'pagetitle' => "{$prj[0]['description']} | {$maprojid}",
+					'pagetitle' => "{$prj[0]['description']} · Capital project {$maprojid}",
 					'org' => $org,
 					'section' => $section,
 					'slist' => $ds->list,
@@ -703,7 +703,7 @@ class Projects extends Controller
 					'map' => true,
 				   ####### seo ########
 					#'schema' => Schema::project($prj[0], $org),
-					'pagetitle' => "{$prj[0]['description']} | WeGovNYC Databook Capital Projects",
+					'pagetitle' => "{$prj[0]['description']} · Capital project",
 					'snippet' => preg_replace('~\s*[\r\n]+\s*~', ' ', "{$maprojid}"),
 					'canonicalUrl' => route('mProject', ['maprojid' => $maprojid]),
 				])

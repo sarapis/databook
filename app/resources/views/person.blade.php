@@ -2,8 +2,16 @@
 
 
 @section('head')
-	<meta name="description" content="The roles, positions and pay of NYC's civil servants" />
-	<meta rel="canonical" href="{!! route('peoplePerson', ['id' => $id, 'slug' => $slug]) !!}" />
+	@if ($indexable ?? false)
+		{{-- A public person (modules/personindex): the controller's metaDescription names them. --}}
+		@if (!empty($personLd))
+		<script type="application/ld+json">@json($personLd)</script>
+		@endif
+	@else
+		{{-- Everyone not in the Green Book and not elected: kept out of search results. --}}
+		<meta name="robots" content="noindex,follow">
+		<meta name="description" content="The roles, positions and pay of NYC's civil servants" />
+	@endif
 @endsection
 
 
@@ -29,7 +37,7 @@
 					order: [],
 					dom: '<"toolbar"<"row">>frtip',
 					ajax: function (url, cb) {
-						fapireq("{!! $url !!}", function (dd) {
+						fapireq({{ Js::from($url) }}, function (dd) {
 							var rr = []
 							console.log(dd)
 							dd.data.reduce(
@@ -58,39 +66,11 @@
 					],
 
 					initComplete: function () {
-						this.api().columns([1,2,3]).every(function (c,a,i) {
-							var delim = {};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? '^'+val+'$': '', true, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
-						});
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// ⚠ exact now ESCAPES the value: the old '^'+val+'$' read a value holding
+						// `(` or `.` as a regex, so such an option matched the wrong rows or none.
+						// The old insertAfter('#myTable_filter') is gone: this page has no #myTable.
+						DBTable.columnFilters(this.api(), { columns: [1, 2, 3], exact: true });
 
 						setTimeout(function(){
 							initPopovers();
@@ -138,14 +118,6 @@
 <div class="db-profile-header">
 	<div class="inner_container">
 		<div class="container">
-			<nav class="db-breadcrumb" aria-label="breadcrumb">
-				<a href="{{ route('root') }}">Home</a>
-				<span class="db-breadcrumb-sep">/</span>
-				<a href="{{ route('people') }}">People</a>
-				<span class="db-breadcrumb-sep">/</span>
-				<span class="is-current">{{ $personName }}</span>
-			</nav>
-
 			<div class="db-profile-header-top">
 				<div class="db-avatar db-avatar-lg" aria-hidden="true">{{ $initials }}</div>
 
@@ -198,7 +170,7 @@
 						@php
 							$agencySection = ['civillist' => 'civil-list', 'civillistactive' => 'candidates', 'nycgreenbook' => 'public-contacts', 'payrolldata' => 'public-contacts'][$tbl] ?? 'about';
 						@endphp
-						<a class="db-btn db-btn-outline db-btn-sm" href="{!! route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($agencyName), 'section' => $agencySection]) !!}">
+						<a class="db-btn db-btn-outline db-btn-sm" href="{{ route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($agencyName), 'section' => $agencySection]) }}">
 							<i class="bi bi-building"></i> View agency
 						</a>
 					</div>
@@ -228,17 +200,23 @@
 						<dt>Agency</dt>
 						<dd>
 							@if($person['wegov-org-id'])
-								<a href="{!! route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'civil-list']) !!}">{{ $person['wegov-org-name'] }}</a>
+								<a href="{{ route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'civil-list']) }}">{{ $person['wegov-org-name'] }}</a>
 							@endif
 						</dd>
 						<dt>Title</dt>
 						<dd>
 							@if($person['wegov-service-title-id'])
-								<a href="{!! route('title', ['id' => $person['wegov-service-title-id'], 'tslug' => Str::slug($person['wegov-service-title-desc'])]) !!}">{{ $person['wegov-service-title-desc'] }}</a>
+								<a href="{{ route('title', ['id' => $person['wegov-service-title-id'], 'tslug' => Str::slug($person['wegov-service-title-desc'])]) }}">{{ $person['wegov-service-title-desc'] }}</a>
 							@endif
 						</dd>
 						<dt>Pay Class</dt>
-						<dd>{{ $person['PAY CLASS'] }}</dd>
+						<dd>
+							{{ $person['PAY CLASS'] }}
+							@if ($payClassMeans = \App\Custom\PayClass::describe($person['PAY CLASS'] ?? null))
+								<span class="text-muted">· {{ $payClassMeans }}</span>
+								<a href="{{ \App\Custom\Glossary::href('pay-class') }}" class="ms-1"><x-db.provenance-mark tier="volunteer" compact /></a>
+							@endif
+						</dd>
 						<dt>Calendar Year</dt>
 						<dd>{{ $person['CALENDAR YEAR'] }}</dd>
 						<dt>Salary Rate</dt>
@@ -256,7 +234,7 @@
 						<dt>Agency</dt>
 						<dd>
 							@if($person['wegov-org-id'])
-								<a href="{!! route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'candidates']) !!}">{{ $person['wegov-org-name'] }}</a>
+								<a href="{{ route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'candidates']) }}">{{ $person['wegov-org-name'] }}</a>
 							@endif
 						</dd>
 						<dt>Published Date</dt>
@@ -264,7 +242,7 @@
 						<dt>Title</dt>
 						<dd>
 							@if($person['wegov-service-title-id'])
-								<a href="{!! route('title', ['id' => $person['wegov-service-title-id'], 'tslug' => Str::slug($person['wegov-service-title-desc'])]) !!}">{{ $person['wegov-service-title-desc'] }}</a>
+								<a href="{{ route('title', ['id' => $person['wegov-service-title-id'], 'tslug' => Str::slug($person['wegov-service-title-desc'])]) }}">{{ $person['wegov-service-title-desc'] }}</a>
 							@endif
 						</dd>
 						<dt>Exam No</dt>
@@ -305,7 +283,7 @@
 						<dt>Agency</dt>
 						<dd>
 							@if($person['wegov-org-id'])
-								<a href="{!! route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'public-contacts']) !!}">{{ $person['wegov-org-name'] }}</a>
+								<a href="{{ route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'public-contacts']) }}">{{ $person['wegov-org-name'] }}</a>
 							@endif
 						</dd>
 						<dt>Title</dt>
@@ -366,7 +344,7 @@
 						<dt>Agency</dt>
 						<dd>
 							@if($person['wegov-org-id'])
-								<a href="{!! route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'public-contacts']) !!}">{{ $person['wegov-org-name'] }}</a>
+								<a href="{{ route('orgSection', ['id' => $person['wegov-org-id'], 'orgslug' => Str::slug($person['wegov-org-name']), 'section' => 'public-contacts']) }}">{{ $person['wegov-org-name'] }}</a>
 							@endif
 						</dd>
 						<dt>Fiscal Year</dt>

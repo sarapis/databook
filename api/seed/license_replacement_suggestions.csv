@@ -1,0 +1,13 @@
+case,unit_kind,publisher,product_line,candidate,candidate_kind,confidence,licence,gov_adopters,url,why
+# PEOPLE'S SUGGESTED OPEN-SOURCE REPLACEMENTS, as reviewers decided them (owner rulings 3
+# and 5, docs/OPPORTUNITIES-PLAN.md). A signed-in person suggests a replacement on an entry
+# (modules/assessmentunit.suggest_candidate); it waits in the Workspace queue
+# license-replacements (moderated, or published at once for a person the project trusts,
+# and spot-checked); the decision lands here through the daily seed PR.
+#
+# case        "<unit>|<candidate>", the queue's item id (unit = the product line, or the
+#             publisher for a publisher with one line)
+# confidence  strong | partial | adjacent for an accepted suggestion (it renders, marked as
+#             reviewed); `rejected` for a NO, kept so the same suggestion is never asked
+#             again and rendered nowhere
+# The other columns are license_replacement_candidates.csv's.

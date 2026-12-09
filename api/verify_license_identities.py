@@ -27,6 +27,7 @@ where it becomes a diff -- the same rule as the replacement candidates.
     docker compose exec -T api python verify_license_identities.py --top 40
 """
 import argparse
+import io
 import asyncio
 import json
 import os
@@ -38,6 +39,7 @@ from google.genai import types
 
 from modules import autoload  # noqa: F401,E402
 from modules import dbcreds  # noqa: E402
+from modules import contractkind  # noqa: E402
 from modules.errfmt import exc_str  # noqa: E402
 from config import Config  # noqa: E402
 import asyncpg  # noqa: E402
@@ -46,6 +48,19 @@ import asyncpg  # noqa: E402
 MODEL = "gemini-3.5-flash"
 EXTRACT_MODEL = "gemini-3.1-flash-lite"  # parsing only; no search involved
 CONCURRENCY = 3
+# --dry-run: verify a few families and print the findings; write NOTHING (the report
+# file is the only thing this job writes, and it goes through _write_report, whose
+# first statement checks this -- test_gemini_dry_runs.py).
+DRY_RUN = False
+DRY_RUN_LIMIT = 3
+
+
+def _write_report(path, text):
+    if DRY_RUN:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
 USAGE = []
 EXTRACT_USAGE = []
 PRICES = {"gemini-3.5-flash": (1.50, 9.00), "gemini-3-flash-preview": (0.50, 3.00),
@@ -192,7 +207,7 @@ async def main():
     # ⚠ Must precede every mention of MODEL in this scope, including the
     # --model default below. Compile-time SyntaxError that ast.parse hides;
     # this is the second time in one session, hence the comment.
-    global MODEL
+    global MODEL, DRY_RUN
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=40)
@@ -204,12 +219,20 @@ async def main():
     ap.add_argument("--family", action="append", default=None,
                     help="verify these families by exact name (repeatable); "
                          "overrides --top")
+    ap.add_argument("--dry-run", action="store_true",
+                    help=f"verify {DRY_RUN_LIMIT} families (unless --family/--top is given), "
+                         "print the findings, write no report")
     args = ap.parse_args()
     MODEL = args.model
+    DRY_RUN = args.dry_run
+    if DRY_RUN and args.top == ap.get_default("top"):
+        args.top = DRY_RUN_LIMIT
 
     conn = await asyncpg.connect(**dbcreds.settings(Config.db))
     try:
-        rows = await conn.fetch("""
+        rows = await conn.fetch(f"""
+            -- Committed money only: a master agreement's registered amount is not
+            -- added to it (audit B2, test_committed_money_sums.py).
             WITH c AS (
                 SELECT DISTINCT ON (contract_id) contract_id, current_amount,
                        award_amount, agency, vendor_name
@@ -217,7 +240,8 @@ async def main():
                 ORDER BY contract_id, coalesce(current_amount,0) DESC
             )
             SELECT lf.family, max(lf.slug) AS slug,
-                   sum(coalesce(c.current_amount,c.award_amount,0)) AS value,
+                   sum(coalesce(c.current_amount,c.award_amount,0))
+                       FILTER (WHERE NOT {contractkind.sql_is_master('c.contract_id')}) AS value,
                    count(*) AS contracts,
                    (array_agg(c.vendor_name ORDER BY coalesce(c.current_amount,0) DESC))[1] AS vendor,
                    (array_agg(c.agency ORDER BY coalesce(c.current_amount,0) DESC))[1] AS agency,
@@ -230,7 +254,7 @@ async def main():
             WHERE e.is_license AND NOT lf.is_generic
               AND ($2::text[] IS NULL OR lf.family = ANY($2::text[]))
             GROUP BY lf.family
-            ORDER BY sum(coalesce(c.current_amount,c.award_amount,0)) DESC
+            ORDER BY value DESC NULLS LAST, lf.family
             LIMIT $1
         """, (len(args.family) if args.family else args.top), args.family)
 
@@ -283,8 +307,7 @@ async def main():
 
         out.sort(key=rank)
         path = os.path.join(os.getcwd(), "docs", "license-identity-review.md")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
+        with io.StringIO() as fh:
             fh.write("# Licence family identity review\n\n")
             fh.write("Web-verified with citations. **Nothing here renders on any "
                      "page.** Acting on a finding means editing a curated seed, "
@@ -318,9 +341,22 @@ async def main():
                 fh.write("- Sources: "
                          + "; ".join(f"[{s['title'] or 'source'}]({s['uri']})"
                                      for s in r["sources"][:4]) + "\n\n")
+            report = fh.getvalue()
+        report_spend(len(out))
+        # ⚠ A run that verified nothing must not report success: every call
+        # failing (spent credits, a retired model) wrote an empty report and
+        # exited 0 until 2026-10-01.
+        if fams and not out:
+            print(f"FAIL: none of {len(fams)} families came back verified "
+                  f"({len(ungrounded)} without sources, {len(unparsed)} unparseable)")
+            return 1
+        if DRY_RUN:
+            print(f"\nDry run: {len(out)} verified, {len(ungrounded)} discarded for no "
+                  f"sources, NOTHING written.")
+            return 0
+        _write_report(path, report)
         print(f"\nwrote docs/license-identity-review.md "
               f"({len(out)} verified, {len(ungrounded)} discarded for no sources)")
-        report_spend(len(out))
         return 0
     finally:
         await conn.close()

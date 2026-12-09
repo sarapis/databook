@@ -1,20 +1,27 @@
 @extends('layout')
 
 @section('menubar')
-    @include('sub.menubar', ['active' => 'about'])
+@include('sub.menubar')
 @endsection
 
 @section('content')
-<div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+{{-- Databook Ops › Data health (owner, 2026-11-04): a MEMBERS-ONLY page of the Ops site,
+     /sites/ops/data-health (`project-member:ops`), framed as the site's artifact.
+     /review/data-health and /about/data 301 here. Admin::dataHealth. --}}
+<div class="container py-4">
 
+        {{-- The two check buttons render ONLY for a signed-in admin ($canCheck,
+             Admin::dataHealth): the page is for anyone signed in, and they POST to
+             /admin/data-health/* (DataHealthAdmin, workspace:admin), which the api
+             checks again as that person (routers/pipeline_admin.py). --}}
         @php
+            $colCount = $canCheck ? 14 : 13;
             $checkedAt = $summary['checked_at'] ?? null;
             if ($checkedAt) {
                 try {
                     $checkedDt = new \DateTime($checkedAt);
                     $checkedDt->setTimezone(new \DateTimeZone('America/New_York'));
-                    $checkedLabel = $checkedDt->format('M j, g:ia');
+                    $checkedLabel = \App\Custom\DateText::dateTime($checkedDt);
                 } catch (\Exception $e) {
                     $checkedLabel = $checkedAt;
                 }
@@ -25,7 +32,7 @@
 
         <div class="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-4">
             <div>
-                <div class="db-eyebrow">Admin</div>
+                <div class="db-eyebrow"><i class="bi bi-lock me-1" aria-hidden="true"></i>Databook Ops · members only</div>
                 <h1>Data health</h1>
                 <p class="db-page-lead">Freshness and status of every dataset feeding Databook.</p>
             </div>
@@ -33,9 +40,11 @@
                 <div class="mb-2" style="font-size: var(--db-text-xs); color: var(--db-text-muted);">
                     <i class="bi bi-clock-history me-1"></i>Last checked {{ $checkedLabel }}
                 </div>
-                <button class="db-btn db-btn-outline db-btn-sm" id="refreshBtn" onclick="triggerCheck()">
-                    <i class="bi bi-arrow-repeat me-1"></i> Run Data Check
-                </button>
+                @if ($canCheck)
+                    <button class="db-btn db-btn-outline db-btn-sm" id="refreshBtn" onclick="triggerCheck()">
+                        <i class="bi bi-arrow-repeat me-1"></i> Run Data Check
+                    </button>
+                @endif
             </div>
         </div>
 
@@ -68,6 +77,22 @@
             <i class="bi bi-exclamation-triangle me-2"></i>
             <strong>{{ $summary['total_alerts'] }}</strong>&nbsp;normalizer alerts require attention
         </div>
+        @elseif(($summary['alerts_status'] ?? null) === 'unknown')
+        {{-- The normalizer did not answer: say so, never read it as "no alerts" (review 2026-11-14 L34). --}}
+        <div class="alert alert-warning d-flex align-items-center mb-4" role="alert">
+            <i class="bi bi-exclamation-triangle me-2"></i>
+            Normalizer alerts could not be read, so whether any need attention is unknown.
+        </div>
+        @endif
+
+        @if(!empty($summary['unregistered_tables']))
+        <div class="alert alert-warning mb-4" role="alert">
+            <i class="bi bi-exclamation-triangle me-2"></i>
+            <strong>{{ count($summary['unregistered_tables']) }}</strong>&nbsp;loaded {{ count($summary['unregistered_tables']) === 1 ? 'table is' : 'tables are' }} not in the dataset registry, so {{ count($summary['unregistered_tables']) === 1 ? 'it is' : 'they are' }} not listed below or checked for updates:
+            @foreach($summary['unregistered_tables'] as $u)
+                <code>{{ $u['table_name'] }}</code>{{ !empty($u['last_loaded']) ? ' (loaded '.$u['last_loaded'].')' : '' }}{{ $loop->last ? '' : ',' }}
+            @endforeach
+        </div>
         @endif
 
         {{-- Datasets Table --}}
@@ -99,7 +124,9 @@
                             <th class="db-num">Our Size</th>
                             <th>S3</th>
                             <th>Alerts</th>
-                            <th>Actions</th>
+                            @if ($canCheck)
+                                <th>Actions</th>
+                            @endif
                         </tr>
                     </thead>
                     <tbody>
@@ -149,6 +176,15 @@
                                            class="text-muted small"
                                            title="View on NYC Open Data">{{ $ds['socrata_id'] }} ↗</a>
                                 @endif
+                                {{-- Provenance: the City file this table was last loaded from, hashed as fetched. --}}
+                                @php $sf = $ds['source_file'] ?? null; @endphp
+                                @if($sf && !empty($sf['sha256']))
+                                    <br><a href="{{ $sf['source_url'] }}" target="_blank" rel="noopener"
+                                           class="text-muted small"
+                                           title="SHA-256 {{ $sf['sha256'] }} of the file exactly as the City served it{{ !empty($sf['fetched_at']) ? ', fetched '.\App\Custom\DateText::dateTime($sf['fetched_at']) : '' }}">City file <code>{{ substr($sf['sha256'], 0, 8) }}…</code>{{ isset($sf['bytes']) ? ' · '.number_format($sf['bytes'] / 1000000, 1).' MB' : '' }}{{ !empty($sf['fetched_at']) ? ' · '.\App\Custom\DateText::date($sf['fetched_at']) : '' }}</a>
+                                @else
+                                    <br><span class="text-muted small" title="No hash of the City file has been recorded for this table yet">no file hash recorded yet</span>
+                                @endif
                             </td>
                             <td><small>{{ $ds['source_updated_label'] ?? '—' }}</small></td>
                             <td class="db-num" data-socrata-id="{{ $ds['socrata_id'] ?? '' }}">
@@ -191,17 +227,19 @@
                                     <span class="text-muted">—</span>
                                 @endif
                             </td>
-                            <td>
-                                <button class="db-btn db-btn-ghost db-btn-sm"
-                                        onclick="checkDataset('{{ $ds['table_name'] ?? '' }}')"
-                                        title="Check for updates">
-                                    ↻ Check
-                                </button>
-                            </td>
+                            @if ($canCheck)
+                                <td>
+                                    <button class="db-btn db-btn-ghost db-btn-sm js-check-dataset"
+                                            data-table="{{ $ds['table_name'] ?? '' }}"
+                                            title="Check for updates">
+                                        ↻ Check
+                                    </button>
+                                </td>
+                            @endif
                         </tr>
                         @empty
                         <tr>
-                            <td colspan="14" class="text-center text-muted py-4">
+                            <td colspan="{{ $colCount }}" class="text-center text-muted py-4">
                                 <i class="bi bi-info-circle me-1"></i>
                                 No datasets in registry. Run <code>setup_data_pipeline.py --populate</code> to seed.
                             </td>
@@ -211,11 +249,10 @@
                 </table>
             </div>
             <div class="db-table-footer">
-                <span><i class="bi bi-clock-history me-1"></i>Checked at: {{ $summary['checked_at'] ?? 'N/A' }}</span>
+                <span><i class="bi bi-clock-history me-1"></i>Checked at: {{ \App\Custom\DateText::dateTime($summary['checked_at'] ?? null) ?? 'N/A' }}</span>
             </div>
         </div>
 
-    </div>
 </div>
 
 <script>
@@ -240,45 +277,59 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 /**
- * Trigger a data check for all datasets via the pipeline API.
- *
- * Why: Allows admins to manually trigger a full refresh cycle without
- * waiting for the scheduler background loop.
+ * The two check buttons (admins only; see the note at the top). Both POST to the
+ * app's /admin/data-health/* routes with the CSRF token; the api answers 409
+ * while a run they would collide with is going, and that message is shown.
  */
+@if ($canCheck)
+const dhCsrf = @json(csrf_token());
+
+function dhPost(url) {
+    return fetch(url, {
+        method: 'POST',
+        headers: { 'X-CSRF-TOKEN': dhCsrf, 'Accept': 'application/json' },
+        credentials: 'same-origin',
+    }).then(r => r.json().catch(() => ({})).then(body => ({ ok: r.ok, status: r.status, body })));
+}
+
+function dhError(res) {
+    return res.body.error || res.body.detail || res.body.message || ('HTTP ' + res.status);
+}
+
 function triggerCheck() {
+    if (!confirm('Check every active dataset now? Changed ones are re-ingested; this takes a while.')) return;
     const btn = document.getElementById('refreshBtn');
     btn.disabled = true;
-    btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i> Running...';
-
-    fetch('/api/pipeline/check', { method: 'POST' })
-        .then(r => r.json())
-        .then(data => {
-            btn.innerHTML = '<i class="bi bi-check2 me-1"></i> Started!';
-            setTimeout(() => location.reload(), 3000);
+    btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i> Starting...';
+    dhPost(@json(route('admin.data-health.check')))
+        .then(res => {
+            if (res.ok) {
+                btn.innerHTML = '<i class="bi bi-check2 me-1"></i> Started';
+                setTimeout(() => location.reload(), 3000);
+            } else {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i> Run Data Check';
+                alert('Not started: ' + dhError(res));
+            }
         })
-        .catch(err => {
-            btn.innerHTML = '<i class="bi bi-x me-1"></i> Error';
-            console.error(err);
-        });
+        .catch(err => { btn.disabled = false; alert('Not started: ' + err.message); });
 }
 
-/**
- * Trigger a data check for a single dataset.
- *
- * Why: Enables targeted refresh of individual datasets for debugging
- * or when a specific dataset is known to have been updated.
- */
 function checkDataset(tableName) {
-    if (!confirm(`Check "${tableName}" for updates?`)) return;
-
-    fetch(`/api/pipeline/check/${tableName}`, { method: 'POST' })
-        .then(r => r.json())
-        .then(data => {
-            alert(data.result === 'OK' ? 'Check complete!' : 'Error: ' + JSON.stringify(data));
-            location.reload();
+    if (!confirm('Check "' + tableName + '" for updates?')) return;
+    dhPost(@json(url('/admin/data-health/check')) + '/' + encodeURIComponent(tableName))
+        .then(res => {
+            alert(res.ok ? 'Started: ' + (res.body.message || 'the check is running')
+                         : 'Not started: ' + dhError(res));
+            if (res.ok) location.reload();
         })
-        .catch(err => alert('Error: ' + err.message));
+        .catch(err => alert('Not started: ' + err.message));
 }
+
+document.querySelectorAll('.js-check-dataset').forEach(b =>
+    b.addEventListener('click', () => checkDataset(b.dataset.table)));
+@endif
+
 /**
  * Fetch Socrata row counts for all datasets with socrata IDs.
  *

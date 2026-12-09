@@ -31,13 +31,39 @@ x-logging: &default-logging
 # nginx is deliberately given more headroom than the default: it is the highest
 # volume log on the box AND the one this repo actually reads for traffic
 # analysis (the crawler/ASN measurements in CLAUDE.md come from its access log).
-# At ~33 MB/day the default would retain barely four days. 100m x 5 keeps ~15
+# At ~33 MB/day (2026-10) the default would retain barely four days; by 11-28 it was ~500 MB/day. 100m x 15 keeps ~3
 # days while still bounding the file that caused this.
 x-logging-nginx: &nginx-logging
   driver: json-file
   options:
     max-size: "100m"
-    max-file: "5"          # => 500 MB ceiling
+    max-file: "15"         # => 1.5 GB ceiling. 5 (500 MB) held only ~20 h by 2026-11-28 (~600k lines
+                           # a day), so usage-rollup.sh refused 11-27, 11-28 and 11-29 as partial.
+
+# mcp logs to the systemd JOURNAL, not a json-file: scripts/usage-rollup.sh counts
+# the MCP's tool calls from this log, and a json-file log is DELETED with its
+# container. Every mcp deploy recreates it, so each one erased the day so far and the
+# rollup (rightly) refused the day: 2026-09-30 partial, 2026-10-01 empty, 2026-10-02
+# from 17:45. The journal keeps lines across a recreate (measured on the box
+# 2026-10-02: two containers of one name, both lines kept), `docker logs` still reads
+# it, and the box's journal is persistent (/var/log/journal), capped by journald.
+x-logging-mcp: &mcp-logging
+  driver: journald
+  options:
+    tag: databook-mcp
+
+# app and api log to the JOURNAL too (performance, 2026-10-31): scripts/timing-rollup.sh reads
+# php-fpm's per-request timing from the app's log, and every app rebuild (several a day) erased
+# it: on 2026-10-30 it reached back 3 hours. The api's log of the 10-30 incident was gone the
+# same way. ~150 MB/day between them, measured; with mcp the journal's 4 GiB cap keeps ~25 days.
+x-logging-app: &app-logging
+  driver: journald
+  options:
+    tag: databook-app
+x-logging-api: &api-logging
+  driver: journald
+  options:
+    tag: databook-api
 
 services:
   app:
@@ -46,7 +72,7 @@ services:
       dockerfile: Dockerfile
     image: databook-laravel
     container_name: databook-app
-    logging: *default-logging
+    logging: *app-logging
     restart: unless-stopped
     working_dir: /var/www
 
@@ -59,9 +85,40 @@ services:
       DB_HOST: mysql
       REDIS_HOST: redis
       FAPI_ENTRY: http://api:8000
+      # Cloudflare Turnstile's site key (public), for the contract pages' "Share more
+      # information" form; the api holds the secret (TURNSTILE_SECRET). Unset = no form.
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      # The project sites' public assistant: the same switch as the api's (off by default).
+      ASK_PUBLIC: ${ASK_PUBLIC:-off}
+      # AI helpers (docs/AI-HELPERS-PLAN.md): the same switches as the api's, off by default.
+      HELPERS: ${HELPERS:-off}
+      HELPERS_PUBLIC: ${HELPERS_PUBLIC:-off}
+      # The app's outgoing email (invitations, App\Identity\Invitations): the same Resend
+      # account and sender as Authentik's emails (authentik-server below). These override
+      # app/.env's old MAIL_* (container env wins over .env). The key is MAIL_PASSWORD in
+      # secrets/app-mail.env, OPTIONAL so a stack without it still starts: invitations then
+      # fail to send and the admin page says so. The same file may hold RESEND_API_KEY (FULL
+      # access), RESEND_SEGMENT_ID, RESEND_WEBHOOK_SECRET and SUBSCRIPTIONS_RECONCILE_HC for
+      # project updates (docs/PROJECT-UPDATES-PLAN.md): unset, Resend is not touched. Answering
+      # by reply (QUESTIONS-ANSWER-FLOW-PLAN §10) needs RESEND_REPLY_DOMAIN, RESEND_WEBHOOK_SECRET
+      # and its OWN key, RESEND_RECEIVING_KEY (full access): never RESEND_API_KEY, which also
+      # switches on the contact sync to the shared Sarapis account.
+      MAIL_MAILER: smtp
+      MAIL_HOST: smtp.resend.com
+      MAIL_PORT: "587"
+      MAIL_USERNAME: resend
+      MAIL_ENCRYPTION: tls
+      MAIL_FROM_ADDRESS: accounts@databook.nyc
+      MAIL_FROM_NAME: Databook
+    env_file:
+      - path: ./secrets/app-mail.env
+        required: false
     volumes:
       - shared_data:/var/shared
       - ./app/.env:/var/www/.env
+      # The /map's tile set, read-only: App\Custom\MapTiles reads current.json so the MapLibre pages know
+      # the basemap before their map exists (the same host folder nginx serves at /map-tiles/).
+      - ${DATA_LAKE_PATH:-./data-lake}/map-tiles:/srv/map-tiles:ro
 
   api:
     build:
@@ -69,7 +126,7 @@ services:
       dockerfile: Dockerfile
     image: databook-api
     container_name: databook-api
-    logging: *default-logging
+    logging: *api-logging
     restart: unless-stopped
     environment:
       POSTGRES_HOST: postgres
@@ -77,11 +134,17 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_api_password
       POSTGRES_DB: ${POSTGRES_DB:-databook}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
+      # Opens ONLY /review/seed-sync/* (the daily seed PR's workflow), so the
+      # repository secret need not be the machine key. Empty = machine key only.
+      SEED_SYNC_KEY: ${SEED_SYNC_KEY:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
       # Route via nginx reverse proxy (normalizer.conf) — API container
       # cannot reach Cloudflare-proxied normalize.databook.nyc directly.
       NORMALIZER_BASE_URL: ${NORMALIZER_BASE_URL:-http://databook-nginx/normalizer}
+      # Shared with the normalizer's NAMES_API_KEY: the org-names queue sends it to
+      # POST /names/orgs/resolve. Unset, that queue's answers are refused, loudly.
+      NORMALIZER_API_KEY: ${NORMALIZER_API_KEY:-}
       DATA_SCHEDULER_ENABLED: "1"
       # Dead-man's switch for the scheduler loop (data_scheduler._hc_ping).
       # ⚠ The api has no env_file, so a value in .env is only available for
@@ -90,11 +153,90 @@ services:
       # fail the container closed. Monitoring that can stop the service it
       # monitors is worse than no monitoring.
       HC_URL_API_SCHEDULER: ${HC_URL_API_SCHEDULER:-}
+      # NYC Open Data credentials for the district tabs (routers/districtdata.py,
+      # refresh_district_copies.py): an API key (ID + secret, sent as basic auth)
+      # or an app token. ⚠ Not interchangeable — a key ID sent as an app token is
+      # refused (403). Unset still works, on Socrata's shared per-IP throttle.
+      # Values live in the box's gitignored .env, never here.
+      SOCRATA_KEY_ID: ${SOCRATA_KEY_ID:-}
+      SOCRATA_KEY_SECRET: ${SOCRATA_KEY_SECRET:-}
+      SOCRATA_APP_TOKEN: ${SOCRATA_APP_TOKEN:-}
+      # Raw-file archive (modules/rawarchive): unset = off. The scheduler's Socrata
+      # loads and any `compose run api` Checkbook job archive what they fetch.
+      RAW_ARCHIVE_S3_URI: ${RAW_ARCHIVE_S3_URI:-}
+      RAW_ARCHIVE_S3_ENDPOINT: ${RAW_ARCHIVE_S3_ENDPOINT:-}
+      RAW_ARCHIVE_AWS_ACCESS_KEY_ID: ${RAW_ARCHIVE_AWS_ACCESS_KEY_ID:-}
+      RAW_ARCHIVE_AWS_SECRET_ACCESS_KEY: ${RAW_ARCHIVE_AWS_SECRET_ACCESS_KEY:-}
+      # PASSPort (contracts, solicitations, vendors): set on prod to the spool the
+      # host-side `passport-fetch` writes (/data/passport). PASSPort refuses the
+      # box's IPv4 address and this container has no IPv6 route. Unset = fetch
+      # directly (local, CI). extractors/passport_mocs.py SPOOL.
+      PASSPORT_SPOOL: ${PASSPORT_SPOOL:-}
+      # Answer records (routers/answers.py): a key of its own, accepted only there.
+      AGENT_RECORD_KEY: ${AGENT_RECORD_KEY:-}
+      # Project sites (routers/project_sites.py): the ONLY credential that stores a
+      # compiled version, held by CI as a repo secret. Unset = every store refused.
+      PROJECT_SITE_PUBLISH_KEY: ${PROJECT_SITE_PUBLISH_KEY:-}
+      # Answers filed from people's own AI tools (routers/answers.py /provenance/mcp-answers):
+      # the MCP server's key, accepted only there (unset = refuse); 100 a day per person (owner).
+      MCP_RECORD_KEY: ${MCP_RECORD_KEY:-}
+      MCP_DAILY_ANSWERS: ${MCP_DAILY_ANSWERS:-100}
+      # Ask Databook (routers/ask.py): the chat service's key, accepted only by
+      # /ask/redeem and /ask/settle; the limits (questions a day by tier, owner
+      # 2026-10-11; "unlimited" = no daily cap; the site's $/day ceiling binds all);
+      # who may ask is the `ai` grant (docs/ACCESS-MODEL-PLAN.md D3). Unset key = both refuse.
+      ASK_AGENT_KEY: ${ASK_AGENT_KEY:-}
+      ASK_DAILY_QUESTIONS_AI: ${ASK_DAILY_QUESTIONS_AI:-200}
+      ASK_DAILY_QUESTIONS_ADMIN: ${ASK_DAILY_QUESTIONS_ADMIN:-unlimited}
+      ASK_DAILY_CEILING_USD: ${ASK_DAILY_CEILING_USD:-10}
+      # Failed turns whose question is given back, a day per person (review 2026-11-14 M20,
+      # owner: 5); "off" lifts the cap. Past it a failure is costed and its question kept.
+      ASK_FAILED_REFUNDS_PER_DAY: ${ASK_FAILED_REFUNDS_PER_DAY:-5}
+      # The FRONT-END chat (/ask/public/*, docs/SITE-SHELL-AND-CHAT-PLAN.md §3 A1): off
+      # unless "on"; questions a day per signed-in person, per device and per IP (proposed,
+      # owner to decide); Cloudflare Turnstile's secret. No secret = no signed-out readers.
+      ASK_PUBLIC: ${ASK_PUBLIC:-off}
+      ASK_PUBLIC_QUESTIONS_PERSON: ${ASK_PUBLIC_QUESTIONS_PERSON:-20}
+      ASK_PUBLIC_QUESTIONS_DEVICE: ${ASK_PUBLIC_QUESTIONS_DEVICE:-5}
+      ASK_PUBLIC_QUESTIONS_IP: ${ASK_PUBLIC_QUESTIONS_IP:-30}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+      # AI helpers (docs/AI-HELPERS-PLAN.md, modules/helpers.py): HELPERS=on opens them to signed-in
+      # people (no `ai` grant), HELPERS_PUBLIC=on to signed-out readers behind Turnstile; their runs
+      # stop at HELPERS_CEILING_SHARE of ASK_DAILY_CEILING_USD so they cannot starve the chat.
+      HELPERS: ${HELPERS:-off}
+      HELPERS_PUBLIC: ${HELPERS_PUBLIC:-off}
+      HELPERS_CEILING_SHARE: ${HELPERS_CEILING_SHARE:-0.5}
+      # Following (routers/follows.py, docs/FOLLOWING-PLAN.md §5.1): the key for every follow's hashes
+      # and signed links, its own so rotating Turnstile breaks no stop link. Unset = following off.
+      FOLLOW_SECRET: ${FOLLOW_SECRET:-}
+      # Replies by email (modules/sitereplies.dmarc_pass): the receiving server's authserv-id the first
+      # Authentication-Results header must name. Unset = any first header counts (as before). It never
+      # reached this container until review 2026-11-22 S5; set it once a real received message's headers
+      # show Resend's own authserv-id.
+      REPLY_AUTHSERV_ID: ${REPLY_AUTHSERV_ID:-}
+      # Project chats (/ask, docs/SITE-SHELL-AND-CHAT-PLAN.md §8 F): who may start a chat
+      # about one of their projects. off | admin (the default: admins first, until the
+      # project eval questions are in) | on (every member of a project).
+      ASK_PROJECT_CHATS: ${ASK_PROJECT_CHATS:-admin}
+      # Web search in the chat (docs/CHAT-WEB-SEARCH-PLAN.md W1): off | admin (the default:
+      # admins first) | pro (everyone holding Pro). The agent needs EXA_API_KEY too.
+      ASK_WEB_SEARCH: ${ASK_WEB_SEARCH:-admin}
+      # Building profiles (routers/buildings.py, map convergence Phase 2): NYCDB's
+      # api2 is on this network. PLUTO and the footprints are Databook's own copies
+      # (refresh_building_copies.py) under /data/building-copies; absent (CI) = the
+      # page says the data is not loaded, never a 500.
+      NYCDB_API_URL: ${NYCDB_API_URL:-http://nycdb-api:8000}
       # Spending/budget/revenue data lake. Default = AWS S3 (public-read, over
       # HTTPS). Set these (+ DATA_LAKE_PATH below) in the env/.env to serve the
       # Parquet off the mounted local /data volume instead — no AWS creds needed.
       SPENDING_DATA_BASE: ${SPENDING_DATA_BASE:-https://nyc-databook-spending.s3.amazonaws.com}
       BUDGET_REVENUE_BASE: ${BUDGET_REVENUE_BASE:-https://nyc-databook-spending.s3.amazonaws.com}
+      # Verifying the signed-in person's token (modules/useridentity.py). Inert
+      # until the app forwards one, which it does only with IDENTITY_ENABLED.
+      OIDC_ISSUER: https://accounts.databook.nyc/
+      OIDC_AUDIENCE: databook-web
+      OIDC_JWKS_URL: http://authentik-server:9000/application/o/databook-web/jwks/
+      ACCOUNTS_DB: accounts
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
       interval: 30s
@@ -136,6 +278,8 @@ services:
       # Local data lake (spending/budget/revenue Parquet). Empty by default; on
       # prod DATA_LAKE_PATH points at the populated host dir. Only read when
       # SPENDING_DATA_BASE/BUDGET_REVENUE_BASE point at /data.
+      # ⚠ Also WRITTEN: the district-tab copies live in /data/district-copies
+      # (refresh_district_copies.py, modules/opendata.py "copies"), so not :ro.
       - ${DATA_LAKE_PATH:-./data-lake}:/data
     networks:
       - databook-network
@@ -149,21 +293,115 @@ services:
     secrets:
       - postgres_api_password
 
+  # One-off job, never started by `up` (profile): downloads PASSPort's exact bytes
+  # into /data/passport for the api to load (scripts/passport-fetch.sh, daily cron).
+  # ⚠ HOST network on purpose: PASSPort's CDN answers the box over IPv6 and refuses
+  # its IPv4 address (2026-10-04); Docker's bridge network here is IPv4-only. It
+  # publishes no port and talks to nothing but PASSPort. Same image as the api.
+  passport-fetch:
+    image: databook-api
+    profiles: ["jobs"]
+    network_mode: host
+    logging: *default-logging
+    working_dir: /app
+    volumes:
+      - ${DATA_LAKE_PATH:-./data-lake}:/data
+    command: ["python", "-m", "extractors.passport_mocs", "--spool", "/data/passport"]
+
+  # The /map's tile builder (api/modules/maptiles.py). Never started by `up` (profile).
+  # Its own small image (map-tiles/Dockerfile: tippecanoe from Debian, a pinned go-pmtiles).
+  # It fetches nothing from the City: build_map_tiles.py, in the api image, stages the
+  # City's GeoJSON under /data/map-tiles/.stage first. scripts/map-tiles-refresh.sh runs both.
+  #   docker compose run --rm --no-deps map-tiles --apply
+  map-tiles:
+    build:
+      context: ./map-tiles
+    image: databook-map-tiles
+    profiles: ["jobs"]
+    logging: *default-logging
+    environment:
+      MAP_TILES_DIR: /data/map-tiles
+    volumes:
+      - ${DATA_LAKE_PATH:-./data-lake}:/data
+
+  # Typed Standards signing job (docs/TYPED-STANDARDS.md, api/sign_typed_records.py).
+  # Never started by `up` (profile). Its own image: the api's code plus Node and the
+  # typedstandards wrapper, which the api does not carry. It signs with the seed in
+  # secrets/typed_signing_seed (scripts/typed-signing-key.sh), reads the queue from
+  # the api inside the network, writes typed_record as the api's role, and writes the
+  # public host into app/public/typed, which nginx serves at /typed/.
+  #   docker compose run --rm --no-deps typed-sign nightly --apply
+  typed-sign:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.typed
+    image: databook-typed
+    profiles: ["jobs"]
+    logging: *default-logging
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${API_POSTGRES_USER:?set API_POSTGRES_USER in .env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_api_password
+      POSTGRES_DB: ${POSTGRES_DB:-databook}
+      DATABOOK_API_URL: http://api:8000
+      TYPED_SEED_FILE: /run/secrets/typed_signing_seed
+      TYPED_HOST_DIR: /srv/typed
+    volumes:
+      - ./api/env.yaml:/app/env.yaml
+      - ./app/public/typed:/srv/typed
+    networks:
+      - databook-network
+    secrets:
+      - postgres_api_password
+      - typed_signing_seed
+
+  # pdf-ocr job (modules/pdftext, api/read_pdf_text.py). Never started by `up` (profile).
+  # Its own image, like typed-sign: the api's code plus pdf-ocr BUILT FROM A PINNED COMMIT
+  # of its source, pdfium and Tesseract (api/Dockerfile.pdfocr). It fetches nothing from
+  # the City: it reads PDFs from the raw-file archive by the SHA-256 the fetching job
+  # recorded, and writes pdf_text and exam_notice_check as the api's role.
+  #   docker compose run --rm --no-deps pdf-ocr python read_pdf_text.py exam-notices --apply
+  pdf-ocr:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.pdfocr
+    image: databook-pdfocr
+    profiles: ["jobs"]
+    logging: *default-logging
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: ${API_POSTGRES_USER:?set API_POSTGRES_USER in .env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_api_password
+      POSTGRES_DB: ${POSTGRES_DB:-databook}
+      RAW_ARCHIVE_S3_URI: ${RAW_ARCHIVE_S3_URI:-}
+      RAW_ARCHIVE_S3_ENDPOINT: ${RAW_ARCHIVE_S3_ENDPOINT:-}
+      RAW_ARCHIVE_AWS_ACCESS_KEY_ID: ${RAW_ARCHIVE_AWS_ACCESS_KEY_ID:-}
+      RAW_ARCHIVE_AWS_SECRET_ACCESS_KEY: ${RAW_ARCHIVE_AWS_SECRET_ACCESS_KEY:-}
+    volumes:
+      - ./api/env.yaml:/app/env.yaml
+    networks:
+      - databook-network
+    secrets:
+      - postgres_api_password
+
   mcp:
     build:
       context: ./api
       dockerfile: Dockerfile.mcp
     image: databook-mcp
     container_name: databook-mcp
-    logging: *default-logging
+    logging: *mcp-logging
     restart: unless-stopped
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_USER: ${MCP_POSTGRES_USER:?set MCP_POSTGRES_USER in .env}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_mcp_password
       POSTGRES_DB: ${POSTGRES_DB:-databook}
+      # file_answer posts to the api with this key (the same value as the api's);
+      # unset = the tool says filing is unavailable.
+      MCP_RECORD_KEY: ${MCP_RECORD_KEY:-}
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8082/admin/logs" ]
+      test: [ "CMD", "curl", "-f", "http://localhost:8082/health" ]   # /admin/logs is token-gated (serve_mcp)
       interval: 30s
       timeout: 10s
       retries: 3
@@ -183,6 +421,80 @@ services:
   # URL: https://sgkenm8rum.us-east-1.awsapprunner.com
     secrets:
       - postgres_mcp_password
+
+  # Ask Databook, the chat (docs/ASK-DATABOOK-PLAN.md). Under the `ask` profile, so a
+  # plain `up` never starts it: deploy with `docker compose --profile ask up -d --build
+  # --no-deps agent`. ⚠ NO PORT and NO nginx route until the sign-in gate exists
+  # (PR 2) — api/tests/test_ask_agent_deploy.py pins both. A separate container from
+  # the api so the 04:00 api restart and its warm-up do not cut off chats; it holds no
+  # DB credentials (data via MCP only), and model keys used by nothing else. Two
+  # engines side by side (owner, 2026-10-11): the default, DeepSeek V4 Flash through
+  # OpenRouter (ASK_PROVIDER/ASK_MODEL, OPENROUTER_API_KEY), and Gemini 3.8 Flash
+  # (ASK_GEMINI_MODEL, ASK_GEMINI_API_KEY) for people granted it on /admin/people;
+  # the Gemini key also runs the shadow router. Rollback to Gemini for everyone:
+  # ASK_PROVIDER=gemini ASK_MODEL=gemini-3.8-flash in .env, then recreate the agent.
+  agent:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    image: databook-agent
+    container_name: databook-agent
+    profiles: ["ask"]
+    logging: *default-logging
+    restart: unless-stopped
+    # Longer than agent/service.py's SHUTDOWN_DRAIN_S + SHUTDOWN_SETTLE_S (80 s): a turn in
+    # flight at a restart finishes and settles its ticket before docker's SIGKILL (the default
+    # 10 s cut a 60 s turn off, leaving it unsettled; review 2026-11-20 L25).
+    stop_grace_period: 90s
+    environment:
+      DATABOOK_MCP_URL: http://mcp:8082/mcp
+      GEMINI_API_KEY: ${ASK_GEMINI_API_KEY:-}
+      ASK_API_URL: http://api:8000
+      ASK_AGENT_KEY: ${ASK_AGENT_KEY:-}
+      ASK_PROVIDER: ${ASK_PROVIDER:-openrouter}
+      ASK_MODEL: ${ASK_MODEL:-deepseek/deepseek-v4-flash}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      ASK_GEMINI_MODEL: ${ASK_GEMINI_MODEL:-gemini-3.8-flash}
+      # The subject-area router (agent/router.py): off (default) | on. Off since 2026-10-12:
+      # every enabled tool is offered and the model picks (docs/ASK-DATABOOK-OPENROUTER-PLAN.md).
+      ASK_ROUTER: ${ASK_ROUTER:-off}
+      # A project site's assistant may look things up (agent/scope.py site_tools: Civil Service
+      # Reform's exam, title and posting tools). Off: every site answers from its text alone.
+      ASK_SITE_TOOLS: ${ASK_SITE_TOOLS:-off}
+      # Which MCP tools the chat offers is NOT set here (#1617): every tool, less the floor
+      # (agent/scope.py NEVER_IN_CHAT) and what an admin switches off at /admin/ask/tools
+      # (the api's chat_tool_off, read every 5 minutes). ASK_SCOPE and CHAT_EXTRA_TOOLS are retired.
+      # Web search (agent/web_tools.py, docs/CHAT-WEB-SEARCH-PLAN.md W1) through Exa. WHO may
+      # use it is the api's ASK_WEB_SEARCH; with no key here, no chat is offered it.
+      EXA_API_KEY: ${EXA_API_KEY:-}
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - databook-network
+
+  # The site compiler (docs/PROJECT-SITES-PLAN.md decision 37): the vendored project-site
+  # compiler behind POST /compile, called by the api when a site is built from its rows
+  # (api/modules/sitebuild.py). Stateless, no credentials, NO published port. Nothing
+  # depends_on it: a build with it down fails loudly ("site-compiler answered ...")
+  # and the live site keeps its current version.
+  site-compiler:
+    build:
+      context: ./project-site
+      dockerfile: Dockerfile
+    image: databook-site-compiler
+    container_name: databook-site-compiler
+    logging: *default-logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+          cpus: '0.5'
+    networks:
+      - databook-network
 
   # ⚠ NEWSLETTER RETIRED 2026-08-05. Stopped and commented out rather than
   # deleted, because the owner may revisit it. It was serving UNAUTHENTICATED on
@@ -221,6 +533,8 @@ services:
       - ./app:/var/www
       - ./nginx/conf.d:/etc/nginx/conf.d
       - /etc/letsencrypt:/etc/letsencrypt
+      # The /map's tiles (map-tiles job), served at /map-tiles/ read-only.
+      - ${DATA_LAKE_PATH:-./data-lake}/map-tiles:/srv/map-tiles:ro
     networks:
       - databook-network
     depends_on:
@@ -246,8 +560,19 @@ services:
       - databook-network
 
   postgres:
-    image: postgres:10-alpine
+    # ⚠ Postgres 17 on its OWN volume (docs/POSTGRES-17-UPGRADE.md). The Postgres 10
+    # rollback volume `postgres-data` and its dump were DELETED 2026-10-02 (owner), once
+    # nightly backups to R2 were live and a restore was proven (docs/DB-BACKUPS.md).
+    image: postgres:17-alpine
     container_name: databook-postgres
+    # 128MB was the untuned default; the box has ~12 GB available.
+    # pg_stat_statements records per-query timing (nothing did before).
+    # ⚠ random_page_cost = 1.1 (SSD) is set with ALTER SYSTEM, so it lives in the data
+    # volume's postgresql.auto.conf, not here: a new -c flag changes this service's config
+    # and the next `up` that touches postgres would RECREATE it (a restart). Measured
+    # 2026-11-30 (#1482): the payroll tab page 700 -> 87 ms, nothing else worse than +2 ms.
+    command: ["postgres", "-c", "shared_buffers=2GB", "-c", "effective_cache_size=6GB",
+              "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=top"]
     logging: *default-logging
     restart: unless-stopped
     environment:
@@ -260,12 +585,133 @@ services:
       timeout: 5s
       retries: 5
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres17-data:/var/lib/postgresql/data
       - tmp-data:/var/tmp
     networks:
       - databook-network
     secrets:
       - postgres_superuser_password
+
+  db-backup:
+    # Nightly encrypted, off-box backup of every Postgres database: host cron
+    # scripts/db-backup.sh runs it with `compose run --rm --no-deps` (runbook
+    # docs/DB-BACKUPS.md). Profile-gated, so no `up` ever starts or rebuilds it.
+    profiles: ["backup"]
+    build: ./docker/db-backup
+    image: databook-db-backup
+    logging: *default-logging
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      BACKUP_S3_URI: ${BACKUP_S3_URI:-}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_AGE_RECIPIENTS: ${BACKUP_AGE_RECIPIENTS:-}
+      BACKUP_MAX_AGE_DAYS: ${BACKUP_MAX_AGE_DAYS:-30}
+      BACKUP_RULE_CHECKED_OFFBOX: ${BACKUP_RULE_CHECKED_OFFBOX:-}
+      # R2 (and other S3-compatible stores) reject aws-cli 2's default extra
+      # checksums; integrity is the size check plus pg_restore reading each dump.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      AWS_ACCESS_KEY_ID: ${BACKUP_AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${BACKUP_AWS_REGION:-us-east-1}
+    networks:
+      - databook-network
+    secrets:
+      - postgres_superuser_password
+
+  # ── accounts.databook.nyc: Databook's identity provider (Authentik) ─────────
+  # docs/VOLUNTEER-ANNOTATION-PLAN.md §4.1, docs/IDENTITY-DEPLOY-RUNBOOK.md.
+  # ⚠ Behind the `identity` PROFILE: a plain `docker compose up -d` (and the
+  # routine deploy's `up -d --build app api`) never starts them. Start them with
+  #   docker compose --profile identity up -d authentik-server authentik-worker
+  # Configuration is ONLY the two blueprints (deploy/authentik/blueprints), which
+  # the harness proved rebuild the tested setup from nothing.
+  # Its own database and role on the existing Postgres 17 (created by
+  # scripts/identity-setup.sh); no Redis since Authentik 2025.10.
+  # ⚠ secrets/authentik.env holds every Authentik secret (0600, gitignored, made
+  # by the setup script). `required: false` so this file's absence cannot stop
+  # the rest of the stack from starting before identity is set up.
+  authentik-server:
+    image: ghcr.io/goauthentik/server:2026.8.3
+    container_name: databook-authentik-server
+    profiles: ["identity"]
+    command: server
+    logging: *default-logging
+    restart: unless-stopped
+    environment: &authentik-env
+      AUTHENTIK_POSTGRESQL__HOST: postgres
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+      AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
+      # Resend over SMTP (decision 6); the password (the Resend API key) is in
+      # secrets/authentik.env. Sender must be on a domain Resend has verified.
+      AUTHENTIK_EMAIL__HOST: smtp.resend.com
+      AUTHENTIK_EMAIL__PORT: "587"
+      AUTHENTIK_EMAIL__USERNAME: resend
+      AUTHENTIK_EMAIL__USE_TLS: "true"
+      AUTHENTIK_EMAIL__FROM: "Databook <accounts@databook.nyc>"
+      # The databook.nyc client (blueprint databook-signin.yaml).
+      DATABOOK_WEB_REDIRECT: https://databook.nyc/auth/callback
+      # ⚠ Sent by the WORKER over the Docker network: `nginx` resolves to the
+      # nginx container, and app.conf serves Host `nginx` as databook.nyc
+      # (added at go-live). A public URL would leave the box and pass Cloudflare.
+      DATABOOK_WEB_BACKCHANNEL: http://nginx/auth/backchannel-logout
+      # Where signing out lands (databook-branding.yaml's redirect).
+      DATABOOK_WEB_HOME: https://databook.nyc/
+    env_file:
+      - path: ./secrets/authentik.env
+        required: false
+    volumes:
+      - ./deploy/authentik/blueprints:/blueprints/custom:ro
+      # Databook's own emails, and the wordmark served as /static/dist/custom/.
+      - ./deploy/authentik/templates:/templates:ro
+      - ./deploy/authentik/branding:/web/dist/custom:ro
+      - ./deploy/authentik/locale/en/django.mo:/locale/en/LC_MESSAGES/django.mo:ro
+    networks:
+      - databook-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1536M       # 1024M OOM-killed 2026-11-26 at 912 MB, crawlers in the sign-in flow (security.conf $signin_crawler); measured ~560 MB after test flows
+    healthcheck:
+      test: ["CMD", "ak", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:2026.8.3
+    container_name: databook-authentik-worker
+    profiles: ["identity"]
+    command: worker
+    logging: *default-logging
+    restart: unless-stopped
+    environment: *authentik-env
+    env_file:
+      - path: ./secrets/authentik.env
+        required: false
+    volumes:
+      - ./deploy/authentik/blueprints:/blueprints/custom:ro
+      # Databook's own emails, and the wordmark served as /static/dist/custom/.
+      - ./deploy/authentik/templates:/templates:ro
+      - ./deploy/authentik/branding:/web/dist/custom:ro
+      - ./deploy/authentik/locale/en/django.mo:/locale/en/LC_MESSAGES/django.mo:ro
+    networks:
+      - databook-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M        # measured ~280 MB (IdP spike)
 
   redis:
     image: redis:alpine
@@ -283,7 +729,7 @@ networks:
 
 volumes:
   mysql-data:
-  postgres-data:
+  postgres17-data:
   redis-data:
   tmp-data:
   shared_data:
@@ -300,3 +746,5 @@ secrets:
     file: ./secrets/postgres_api_password
   postgres_mcp_password:
     file: ./secrets/postgres_mcp_password
+  typed_signing_seed:
+    file: ./secrets/typed_signing_seed

@@ -1,0 +1,212 @@
+{
+  "_about": [
+    "THE truth table for project access (docs/ACCESS-MODEL-PLAN.md \u00a74.2, owner 2026-11-23): Member, Manager, Project admin, each including the ones below; a Databook admin is all three everywhere; a Moderator, AI and Pro hold no project level.",
+    "The api's projectsites.project_access (modules/access) and the app's WorkspaceProjects::member/manager/projectAdmin (App\\\\Identity\\\\Access) must both answer every case for project `p`",
+    "(test_project_access.py, ProjectAccessTest). Legacy rows read as what identity:migrate-roles writes. app/resources/data/project_access_cases.json is a byte-identical copy: the app image cannot read api/."
+  ],
+  "project": "p",
+  "cases": [
+    {
+      "name": "signed out",
+      "grants": null,
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "signed in, no grant",
+      "grants": [],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "Databook admin",
+      "grants": [
+        {
+          "role": "admin",
+          "scope": null
+        }
+      ],
+      "member": true,
+      "manager": true,
+      "project_admin": true
+    },
+    {
+      "name": "member of the project",
+      "grants": [
+        {
+          "role": "member",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "manager of the project",
+      "grants": [
+        {
+          "role": "manager",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": true,
+      "project_admin": false
+    },
+    {
+      "name": "project admin of the project",
+      "grants": [
+        {
+          "role": "project-admin",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": true,
+      "project_admin": true
+    },
+    {
+      "name": "member and manager of the project",
+      "grants": [
+        {
+          "role": "member",
+          "scope": "project:p"
+        },
+        {
+          "role": "manager",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": true,
+      "project_admin": false
+    },
+    {
+      "name": "member here, manager elsewhere",
+      "grants": [
+        {
+          "role": "member",
+          "scope": "project:p"
+        },
+        {
+          "role": "manager",
+          "scope": "project:q"
+        }
+      ],
+      "member": true,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "manager of another project",
+      "grants": [
+        {
+          "role": "manager",
+          "scope": "project:q"
+        }
+      ],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "project admin of another project",
+      "grants": [
+        {
+          "role": "project-admin",
+          "scope": "project:q"
+        }
+      ],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "site moderator (content only, no project level)",
+      "grants": [
+        {
+          "role": "moderator",
+          "scope": null
+        }
+      ],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "ai",
+      "grants": [
+        {
+          "role": "ai",
+          "scope": null
+        }
+      ],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "Pro is never access",
+      "grants": [
+        {
+          "role": "pro",
+          "scope": null
+        }
+      ],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "legacy volunteer on the project = member",
+      "grants": [
+        {
+          "role": "volunteer",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": false,
+      "project_admin": false
+    },
+    {
+      "name": "legacy trusted on the project = manager (D8)",
+      "grants": [
+        {
+          "role": "trusted",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": true,
+      "project_admin": false
+    },
+    {
+      "name": "legacy reviewer on the project = manager",
+      "grants": [
+        {
+          "role": "reviewer",
+          "scope": "project:p"
+        }
+      ],
+      "member": true,
+      "manager": true,
+      "project_admin": false
+    },
+    {
+      "name": "legacy scope-less volunteer = no project level",
+      "grants": [
+        {
+          "role": "volunteer",
+          "scope": null
+        }
+      ],
+      "member": false,
+      "manager": false,
+      "project_admin": false
+    }
+  ]
+}

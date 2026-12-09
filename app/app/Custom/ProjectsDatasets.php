@@ -52,10 +52,10 @@ class ProjectsDatasets
 					// carried by more than one agency across 2,371 rows, so a link built
 					// from `fms_id` alone can land on a different agency's project — the
 					// defect `/p/110WLM` shipped.
-					'function (r) { return `<a href="/p/${r.id}_${slug(r.description)}">${r.id}</a>` }',
+					'function (r) { return `<a href="/p/${escHtml(r.id)}_${slug(r.description)}">${escHtml(r.id)}</a>` }',
 					// ⚠ 4,568 spine rows carry no `wegov_org_id`, so the agency is NOT
 					// always a link. Rendering one anyway produced `/o/-` .
-					'function (r) { return r["wegov_org_id"] ? `<a href="/o/${r["wegov_org_id"]}-${slug(r["agency_name"])}/projects">${r["agency_name"]}</a>` : (r["agency_name"] || r["agency_acro"] || "") }',
+					'function (r) { return r["wegov_org_id"] ? `<a href="/o/${r["wegov_org_id"]}-${slug(r["agency_name"])}/projects">${escHtml(r["agency_name"])}</a>` : escHtml(r["agency_name"] || r["agency_acro"]) }',
 					// ⚠⚠ EVERY CELL RETURNS A STRING, NEVER null. Measured on the spine:
 					// **4,095 rows carry no description or agency name, 5,152 no borough,
 					// 5,193 no asset category** — all legitimate ("NYC publishes none"),
@@ -67,12 +67,12 @@ class ProjectsDatasets
 					// ⚠ Empty string, not a dash: `—` in a sortable/searchable column
 					// sorts and matches as content. The dash belongs in a profile table,
 					// not here.
-					'function (r) { return r["description"] || "" }',
-					'function (r) { return r["type_category"] || "" }',
-					'function (r) { return r["borough"] || "" }',
+					'function (r) { return escHtml(r["description"]) }',
+					'function (r) { return escHtml(r["type_category"]) }',
+					'function (r) { return escHtml(r["borough"]) }',
 					// ⚠ A blank phase means NYC publishes no schedule for this project,
 					// which is not the same as "no phase".
-					'function (r) { return r["current_phase"] || "Not published" }',
+					'function (r) { return escHtml(r["current_phase"] || "Not published") }',
 					// ⚠ `data-content` is the SORT KEY (`$fmtM`-style columns are not
 					// monotonic in their visible text — `$100K` sorts above `$79.8M`).
 					// `toFin`/`toFinShortK` already return '' for null, so an unpublished

@@ -1,0 +1,76 @@
+{
+  "mode": "digest",
+  "readers": [
+    {
+      "cadence": "daily",
+      "email": "digest@example.org",
+      "email_hash": "395a79971df75faaf44e7a0399ae25ac4322c26b9b39c0bbf24e5cc6f64322fc",
+      "follows": [
+        {
+          "events": [
+            {
+              "event": "exam_window",
+              "id": 3,
+              "occurred_on": "2027-01-05",
+              "personal": null,
+              "record_url": "https://databook.nyc/t/53053/exams",
+              "sentence": "Emergency Medical Specialist-EMT: an application window opens January 5, 2027 and closes January 26, 2027.",
+              "source_url": "https://data.cityofnewyork.us/d/4ptz-hmtc"
+            },
+            {
+              "event": "certified",
+              "id": 6,
+              "occurred_on": "2026-11-20",
+              "personal": null,
+              "record_url": "https://databook.nyc/t/53053/candidates",
+              "sentence": "Emergency Medical Specialist-EMT, exam 4009: names were certified to Fire Department (FDNY) on November 20, 2026, up to list number 240.",
+              "source_url": "https://data.cityofnewyork.us/d/a9md-ynri"
+            }
+          ],
+          "group": "work",
+          "id": 1,
+          "kind": "title",
+          "label": "Emergency Medical Specialist-EMT",
+          "unsub_sig": "6a57aa387bd25c13d67d182c6a64bf25",
+          "url": "https://databook.nyc/t/53053"
+        }
+      ],
+      "manage": {
+        "h": "395a79971df75faaf44e7a0399ae25ac4322c26b9b39c0bbf24e5cc6f64322fc",
+        "sig": "a5a68c42db903a1f8822c942e7bbfe4d"
+      },
+      "notice": null
+    },
+    {
+      "cadence": "daily",
+      "email": "now@example.org",
+      "email_hash": "b4ddfed3d4e608c7974b4d363b3d08c89029df976832cc39d73b5e36dcef3389",
+      "follows": [
+        {
+          "events": [
+            {
+              "event": "exam_window",
+              "id": 4,
+              "occurred_on": "2027-01-05",
+              "personal": null,
+              "record_url": "https://databook.nyc/t/91232/exams",
+              "sentence": "Steam Fitter's Helper: an application window opens January 5, 2027 and closes January 26, 2027.",
+              "source_url": "https://data.cityofnewyork.us/d/4ptz-hmtc"
+            }
+          ],
+          "group": "work",
+          "id": 2,
+          "kind": "title",
+          "label": "Steam Fitter's Helper",
+          "unsub_sig": "2f310369ce922b7e37a7d825f73bff24",
+          "url": "https://databook.nyc/t/91232"
+        }
+      ],
+      "manage": {
+        "h": "b4ddfed3d4e608c7974b4d363b3d08c89029df976832cc39d73b5e36dcef3389",
+        "sig": "2d2ca1f7022c1f797e2fb36ad38d72f0"
+      },
+      "notice": null
+    }
+  ]
+}

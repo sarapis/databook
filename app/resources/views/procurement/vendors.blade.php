@@ -6,11 +6,9 @@
 
 @section('content')
 <div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
+    <div class="container" style="padding-bottom: var(--db-space-5);">
 
-        <div class="db-eyebrow">Procurement</div>
-        <h1>Vendors</h1>
-        <p class="db-page-lead">Search and filter vendors doing business with New York City.</p>
+        <x-db.page-head title="Vendors" tab="City vendors" description="Search and filter vendors doing business with New York City." />
 
         {{-- NYCHA is a separate authority (PASSPort-keyed City vendors don't include
              NYCHA-only vendors); point people to the dedicated NYCHA directory. --}}
@@ -94,7 +92,7 @@
                                 <a href="{{ sortUrl('contracts', $currentSort, $currentOrder, 'desc') }}">Contracts</a>
                             </th>
                             <th class="db-num {{ sortClass('amount', $currentSort, $currentOrder) }}">
-                                <a href="{{ sortUrl('amount', $currentSort, $currentOrder, 'desc') }}">Total Awarded</a>
+                                <a href="{{ sortUrl('amount', $currentSort, $currentOrder, 'desc') }}">Committed</a>
                             </th>
                         </tr>
                     </thead>
@@ -112,7 +110,7 @@
                             </td>
                             <td>{{ $vendor['Business Category'] ?? '-' }}</td>
                             <td class="db-num">{{ number_format($vendor['contract_count']) }}</td>
-                            <td class="db-num fw-semibold">{{ App\Custom\Utils::currency($vendor['total_awarded']) }}</td>
+                            <td class="db-num fw-semibold">{{ App\Custom\Utils::currency($vendor['total_awarded']) }}@if ((float) ($vendor['total_ceiling'] ?? 0) > 0)<div class="small text-muted fw-normal" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">+ {{ App\Custom\Utils::currency($vendor['total_ceiling']) }} registered amount</div>@endif</td>
                         </tr>
                         @empty
                         <tr>

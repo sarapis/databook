@@ -17,15 +17,30 @@ function unescape(t) {
 	return t.replace(/""/g, '"').replace(/''/g, "'")
 }
 
+// ⚠ READER DATES GO THROUGH DBDate (js/db-date.js; owner 2026-12-04: ONE format, "March 31, 2030").
+// These keep their names and signatures because views and app/Custom/*Datasets.php call them as table and chart
+// formatters (`function (r) { return usToDashDate(r["EventDate"]) }`, `format: {0: toDashDate}`). DataTables calls
+// those with the row only, so a formatter cannot hand it a sort key: the table sorts by reading the TEXT back
+// (dbDateSortKey, registered as the `db-date` type in db-tables.js); "April" never sorts before "March".
+// toDashDateNowrap and usToDashDateNowrap stay ISO: callers compare and sort their output (orgproject's phases,
+// sortUsDatesList), so they are machine values, never shown.
+function dbDateShown(v, withTime) {
+	if (v === null || v === undefined) return ''
+	var s = String(v).trim()
+	if (!s) return ''
+	if (!window.DBDate) return s
+	return (withTime ? DBDate.dateTime(s) : DBDate.date(s)) || ''
+}
+
+// YYYYMMDD (or any form DBDate reads) -> "March 31, 2030", kept on one line.
 function toDashDate(d) {
 	if (!d)
 		return ''
-	y = d.toString().substr(0, 4)
-	m = d.toString().substr(4, 2)
-	d = d.toString().substr(6, 2)
-	return '<span class="text-nowrap">' + y + '-' + m + '-' + d + '</span>';
+	// The value is source text: escaped (review 2026-11-20 M18).
+	return '<span class="text-nowrap">' + escHtml(dbDateShown(d)) + '</span>';
 }
 
+// YYYYMMDD -> YYYY-MM-DD: a MACHINE value (compared, sorted), never shown.
 function toDashDateNowrap(d) {
 	if (!d)
 		return ''
@@ -35,25 +50,35 @@ function toDashDateNowrap(d) {
 	return y + '-' + m + '-' + d;
 }
 
+// YYYYMMDD -> "March 31, 2030", plain text (no span).
 function toUsDateNowrap(d) {
 	if (!d)
 		return ''
-	y = d.toString().substr(0, 4)
-	m = d.toString().substr(4, 2)
-	dd = d.toString().substr(6, 2)
-	return m + '/' + dd + '/' + y;
+	return escHtml(dbDateShown(d));
 }
 
+// MM/DD/YYYY[ h:mm[:ss] AM] -> "March 31, 2030[, 11:00 am]", kept on one line. A midnight time is a date
+// with no time (the City writes 12:00:00 AM on a date-only notice), so it is not printed.
 function usToDashDate(d) {
 	if (!d)
 		return ''
-	m = d.toString().substr(0, 2)
-	dd = d.toString().substr(3, 2)
-	y = d.toString().substr(8, 2)
-	tt = d.toString().substr(10, 20)
-	return '<span class="text-nowrap">20' + y + '-' + m + '-' + dd + tt + '</span>';
+	var s = String(d).trim(), text = s
+	var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?![\d\/])\s*(.*)$/.exec(s)
+	if (m && window.DBDate) {
+		var day = m[1] + '/' + m[2] + '/' + (m[3].length === 2 ? '20' + m[3] : m[3])
+		var tail = m[4].trim()
+		text = DBDate.date(day)
+		if (tail && !/^(?:12:00(?::00)?\s*AM|0?0:00(?::00)?)$/i.test(tail)) {
+			var withTime = DBDate.dateTime(day + ' ' + tail)
+			if (withTime !== day + ' ' + tail) text = withTime
+		}
+	} else {
+		text = dbDateShown(s, true)
+	}
+	return '<span class="text-nowrap">' + escHtml(text || '') + '</span>';
 }
 
+// MM/DD/YYYY (or MM/DD/YY with shortYr) -> YYYY-MM-DD: a MACHINE value (compared, sorted), never shown.
 function usToDashDateNowrap(d, shortYr = false) {
 	if (!d)
 		return ''
@@ -65,13 +90,26 @@ function usToDashDateNowrap(d, shortYr = false) {
 	return y + '-' + m + '-' + dd;
 }
 
+// YYYY-MM-DD -> "March 31, 2030" (a chart's label).
 function dashToUsDate(d) {
 	if (!d)
 		return ''
-	m = d.toString().substr(5, 2)
-	dd = d.toString().substr(8, 2)
-	y = d.toString().substr(2, 2)
-	return m + '/' + dd + '/' + y;
+	return dbDateShown(d);
+}
+
+// The sort key of a date as DBDate wrote it ("March 31, 2030" or "March 31, 2030, 3:15 pm"), markup ignored:
+// "2030-03-31" or "2030-03-31 15:15". Anything else is null. db-tables.js sorts every such column by it.
+var DB_DATE_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
+	'October', 'November', 'December'];
+var DB_DATE_SHOWN = /^(January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2}), (\d{4})(?:, (\d{1,2}):(\d{2}) ([ap]m))?$/;
+function dbDateSortKey(v) {
+	if (v === null || v === undefined) return null
+	var m = DB_DATE_SHOWN.exec(String(v).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim())
+	if (!m) return null
+	var p2 = function (n) { n = +n; return (n < 10 ? '0' : '') + n }
+	var key = m[3] + '-' + p2(DB_DATE_MONTHS.indexOf(m[1]) + 1) + '-' + p2(m[2])
+	if (m[4] !== undefined) key += ' ' + p2(+m[4] % 12 + (m[6] === 'pm' ? 12 : 0)) + ':' + m[5]
+	return key
 }
 
 function toFin(d, m = 1) {
@@ -116,10 +154,11 @@ function toPerc(p, a) {
 }
 
 
+// A filter's dates in date order: a shown date ("March 31, 2030") by its key, an MM/DD/YYYY one as before.
 function sortUsDatesList(dd, shortYr = false) {
 	return dd.sort(function (a, b) {
-		aa = usToDashDateNowrap(a, shortYr)
-		bb = usToDashDateNowrap(b, shortYr)
+		aa = dbDateSortKey(a) || usToDashDateNowrap(a, shortYr)
+		bb = dbDateSortKey(b) || usToDashDateNowrap(b, shortYr)
 		if (aa < bb)
 			return -1
 		if (aa > bb)
@@ -137,13 +176,9 @@ function globStatView(dd) {
 			continue;
 		el = ee[0]
 		if (sel == 'latest_update') {
-			var d = new Date(val);
-			var options = {
-				year: 'numeric', month: 'numeric', day: 'numeric',
-				hour: 'numeric', minute: 'numeric',
-				timeZone: 'America/New_York'
-			};
-			$(el).text(d.toLocaleString('en-US', options));
+			// A timestamp with no offset is read by the browser as before; DBDate shows it in New York time.
+			var naive = typeof val === 'string' && /\d[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(val.trim());
+			$(el).text(val ? (DBDate.dateTime(naive ? new Date(val) : val) || '') : '');
 		}
 		else if ($(el).hasClass('gs_fin'))
 			$(el).text(toFin(val))
@@ -174,19 +209,64 @@ function topFunction() {
 	document.documentElement.scrollTop = 0; // For Chrome, Firefox, IE and Opera
 }
 
+// The newsletter's Cloudflare Turnstile (review 2026-11-14 L14): the slot is
+// sub/newsletter-turnstile.blade.php; the script loads on the email box's first focus
+// (explicit render), so no page pays for it up front. Its token is single-use: reset
+// after every attempt.
+var dbNewsTurnstile = { loading: false, id: null }
+
+function newsletterTurnstileRender() {
+	var el = document.getElementById('newsletter-turnstile')
+	if (!el || !window.turnstile || dbNewsTurnstile.id !== null) return
+	dbNewsTurnstile.id = window.turnstile.render(el, { sitekey: el.dataset.sitekey, action: el.dataset.action, size: 'flexible' })
+}
+window.dbNewsletterTurnstileLoaded = newsletterTurnstileRender
+
+function newsletterTurnstileLoad() {
+	if (!document.getElementById('newsletter-turnstile')) return
+	if (window.turnstile) return newsletterTurnstileRender()
+	if (dbNewsTurnstile.loading) return
+	dbNewsTurnstile.loading = true
+	var s = document.createElement('script')
+	s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=dbNewsletterTurnstileLoaded'
+	s.async = true
+	s.defer = true
+	document.head.appendChild(s)
+}
+$(document).on('focus', '#newsletter-email', newsletterTurnstileLoad)
+
 function subscribe_newsletter() {
+	// ⚠ POST, never GET: a query string puts the subscriber's address in every
+	// access log on the way (nginx, Cloudflare). A request body is not logged.
 	var email = $('#newsletter-email').val()
-	$.get(`/api/newsletter_subscription`, { 'key': 'as9s8d6d78as6f9sdf876', 'email': email }, function (data) {
-		var jj = JSON.parse(data)
+	var status = $('#newsletter-status')
+	if (!document.getElementById('newsletter-turnstile')) {
+		status.text('Signing up by email is not available right now. Please try again later.')
+		return
+	}
+	var token = (window.turnstile && dbNewsTurnstile.id !== null) ? window.turnstile.getResponse(dbNewsTurnstile.id) : ''
+	if (!token) {
+		newsletterTurnstileLoad()
+		status.text('Please confirm you are a person (the check under the box), then subscribe.')
+		return
+	}
+	$.post('/api/newsletter_subscription', { 'email': email, 'cf-turnstile-response': token }, function (data) {
+		var jj = typeof data === 'string' ? JSON.parse(data) : data
 		if (jj['success']) {
-			$('#newsletter-subs div.row').html('<div class="col-sm-12 col-form-label" style="color:#fff;">✓ Thank you for subscribing!</div>');
-			$('#newsletter-subs small').html('Your email address');
-			$('#newsletter-subs small').attr('style', 'color:white;');
+			// Analytics: a newsletter REQUEST (owner, 2026-12-01). Not sign_up: that key event is
+			// one per account Databook makes (App\Custom\AccountEvent), and this makes no account
+			// and is not yet confirmed.
+			if (window.gtag) gtag('event', 'newsletter_subscribe')
+			$('.db-newsletter').hide()
+			status.text(jj['message'] || 'Check your email: we sent a link to confirm.')
 		}
 		else {
-			$('#newsletter-subs small').html('Failed. Please try again');
-			$('#newsletter-subs small').attr('style', 'color:red;');
+			status.text(jj['error'] || 'That did not work. Please try again.')
 		}
+	}).fail(function () {
+		status.text('That did not work. Please try again.')
+	}).always(function () {
+		if (window.turnstile && dbNewsTurnstile.id !== null) window.turnstile.reset(dbNewsTurnstile.id)
 	})
 }
 
@@ -217,20 +297,18 @@ var zones = { 'cc': '#9abe0c', 'cd': '#bc2b32', 'nta': '#185892', 'ed': '#a881c2
 var filtFields = { 'cd': 'nameCol', 'cc': 'nameCol', 'nta': 'nameAlt', 'sd': 'nameCol' }
 
 function newMap() {
-	mapboxgl.accessToken = 'pk.REPLACE_WITH_YOUR_MAPBOX_TOKEN';
-
 	var center = (typeof center == 'undefined') ? [-73.957, 40.727] : center;
 	var zoom = (typeof zoom == 'undefined') ? 11 : zoom;
 
-	map = new mapboxgl.Map({
+	map = new maplibregl.Map({
 		container: 'map',
-		style: 'mapbox://styles/mapbox/light-v10',
+		style: DBBasemap.style(),
 		center: center,
 		zoom: zoom
 	});
 
 	// Zoom stepper bottom-right (no compass) so it clears the top-right overlay controls
-	map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'bottom-right');
+	map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 
 }
 
@@ -317,12 +395,34 @@ function orgSectionMapInit(filters, filterType) {
 
 }
 
+/**
+ * ⚠⚠ A BOUNDARY'S FILE LOADS WHEN IT IS FIRST SHOWN, NEVER AT MAP LOAD.
+ * `setBoundary` runs for all 14 `zones` on every map, and a geojson source given
+ * a URL is fetched the moment it is added, whether or not a layer on it is ever
+ * visible. Measured on prod 2026-09-29: every map view downloaded all 14 files
+ * (56 MB, uncompressed), 12.2 GB in 24 hours for ~250 map views, and the burst
+ * tripped the page rate limit (146 answered 429). Most views show one boundary.
+ *
+ * So a source starts EMPTY and `boundaryLoad(code)` swaps its file in once.
+ * ⚠ Anything that makes a layer on a boundary source visible (`code + 'L'`,
+ * 'S', 'FH', 'FHH', 'FL', 'FS') calls `boundaryLoad(code)` first, or the layer
+ * shows nothing — `test_boundary_geojson.py` holds every such call site to it.
+ */
+var boundaryPending = {}
+
+function boundaryLoad(code) {
+	if (!boundaryPending[code] || !map || !map.getSource(code)) return;
+	map.getSource(code).setData(boundaryPending[code]);
+	delete boundaryPending[code];
+}
+
 function setBoundary(code, lineClr, symbClr) {
 
 	map.addSource(code, {
 		type: "geojson",
-		data: `/data/${code}.geojson`
+		data: { type: "FeatureCollection", features: [] }
 	});
+	boundaryPending[code] = `/data/${code}.geojson`;
 
 	map.addLayer({
 		"id": code + 'L',
@@ -333,7 +433,7 @@ function setBoundary(code, lineClr, symbClr) {
 		},
 		"paint": {
 			"line-color": lineClr,
-			"line-width": 1
+			"line-width": DBMapTheme.boundary.line
 		}
 	});
 
@@ -343,25 +443,16 @@ function setBoundary(code, lineClr, symbClr) {
 		"source": code,
 		"layout": {
 			'text-field': '{nameCol}',
+			'text-font': DBBasemap.FONT,
 			'visibility': 'none',
-			'text-size': {
-				"base": 1,
-				"stops": [
-					[12, 12],
-					[16, 16]
-				]
-			},
+			'text-size': DBMapTheme.labelSize,
 		},
-		"paint": {
-			"text-color": symbClr,
-			"text-halo-color": "hsl(0, 0%, 100%)",
-			"text-halo-width": 0.5,
-			"text-halo-blur": 1
-		}
+		"paint": DBMapTheme.label(symbClr)
 	});
 
 	$(`#${code}-switch`).change(function () {
 		if ($(this).is(':checked')) {
+			boundaryLoad(code);
 			map.setLayoutProperty(code + 'L', 'visibility', 'visible');
 			map.setLayoutProperty(code + 'S', 'visibility', 'visible');
 		} else {
@@ -386,11 +477,11 @@ function setFilter(code, col) {
 		'paint': {
 			'fill-outline-color': clr,
 			'fill-color': clr,
-			'fill-opacity': 0.4
+			'fill-opacity': DBMapTheme.boundary.selected
 		},
 		'filter': ['in', filtField, '']
 	},
-		'settlement-label'
+		DBBasemap.beneathLabels(map)
 	);
 
 	var filter = ['has', 'nameCol']
@@ -423,11 +514,11 @@ function setFilter(code, col) {
 		},
 		'paint': {
 			'fill-color': clr,
-			'fill-opacity': 0.3
+			'fill-opacity': DBMapTheme.boundary.hover
 		},
 		'filter': filter
 	},
-		'settlement-label'
+		DBBasemap.beneathLabels(map)
 	);
 	map.addLayer({
 		"id": code + 'FL',
@@ -438,11 +529,11 @@ function setFilter(code, col) {
 		},
 		"paint": {
 			"line-color": clr,
-			"line-width": 1
+			"line-width": DBMapTheme.boundary.line
 		},
 		'filter': filter
 	},
-		'settlement-label'
+		DBBasemap.beneathLabels(map)
 	);
 	map.addLayer({
 		"id": code + 'FS',
@@ -450,24 +541,14 @@ function setFilter(code, col) {
 		"source": code,
 		"layout": {
 			'text-field': '{nameCol}',
+			'text-font': DBBasemap.FONT,
 			'visibility': 'none',
-			'text-size': {
-				"base": 1,
-				"stops": [
-					[12, 12],
-					[16, 16]
-				]
-			},
+			'text-size': DBMapTheme.labelSize,
 		},
-		"paint": {
-			"text-color": clr,
-			"text-halo-color": "hsl(0, 0%, 100%)",
-			"text-halo-width": 0.5,
-			"text-halo-blur": 1
-		},
+		"paint": DBMapTheme.label(clr),
 		'filter': filter
 	},
-		'settlement-label'
+		DBBasemap.beneathLabels(map)
 	);
 
 }
@@ -477,32 +558,127 @@ function setFilter(code, col) {
 
 /** projects map ******************************************/
 
+/**
+ * Capital project PHASE colours, legend and pin popup: the ONE owner.
+ *
+ * ⚠⚠ ONE COLOUR, ONE MEANING. /projects coloured its pins by phase while
+ * /districts coloured its by Ten-Year category (blue, amber, grey, out of
+ * api/enrich_geo_json.py), and the org capital tab, Ten-Year category and
+ * budget-line maps drew every pin grey: four meanings for one dot. Reviewer
+ * feedback (2026-10-22) could not tell what the Districts colours were. Every
+ * map of `/get/capital/geojson` features now colours, keys and pops up through
+ * these, so a dot means the same phase wherever it appears.
+ *
+ * Colour by the five standard phases the Dashboard publishes. Everything else it
+ * emits is a parenthesised status meaning "no schedule required", so it shares
+ * one neutral colour rather than being drawn as a phase.
+ */
+var CAP_PHASES = [
+	['pre-design', 'Pre-Design', '#ff7c7c'],
+	['design', 'Design', '#78c0a8'],
+	['construction procurement', 'Construction Procurement', '#beedb9'],
+	['construction', 'Construction', '#36c726'],
+	['close-out', 'Close-out', '#f2c45a'],
+];
+var CAP_PHASE_OTHER = ['No schedule published', '#53777a'];
+
+function capPhaseColor(phase) {
+	var p = String(phase || '').trim().toLowerCase();
+	for (var i = 0; i < CAP_PHASES.length; i++)
+		if (CAP_PHASES[i][0] === p) return CAP_PHASES[i][2];
+	return CAP_PHASE_OTHER[1];
+}
+
+// The key, drawn from the same table as the pins.
+function capPhaseLegendHTML() {
+	function key(label, colour) {
+		return '<span class="db-map-legend-row"><span class="db-map-legend-dot" style="background:' + colour + '"></span> ' + label + '</span>';
+	}
+	return CAP_PHASES.map(function (p) { return key(p[1], p[2]); }).join('')
+		+ key(CAP_PHASE_OTHER[0], CAP_PHASE_OTHER[1]);
+}
+
+// A served `/get/capital/geojson` collection, ready for projectsMapDrawFeatures:
+// `projectsMapDrawFeatures` fits the view from W/S/E/N, and a centroid is its own
+// bounding box; the colour is the phase's.
+function capSpineFeatures(fc) {
+	var ff = (fc && fc.features) ? fc.features : [];
+	ff.forEach(function (ft) {
+		var c = ft.geometry && ft.geometry.coordinates;
+		if (!ft.properties) ft.properties = {};
+		if (c && c.length === 2) {
+			ft.properties.W = ft.properties.E = parseFloat(c[0]);
+			ft.properties.S = ft.properties.N = parseFloat(c[1]);
+		}
+		ft.properties.custom_color = capPhaseColor(ft.properties.phase);
+	});
+	return ff;
+}
+
+// ⚠⚠ A SPINE FEATURE HAS NONE OF THE RETIRED SERIES' KEYS. The popup below read
+// `obj.PLANNEDCOST.replaceAll(…)`, which THROWS on a feature from
+// `/get/capital/geojson`: measured 2026-10-22 on /o/170010846-x/projects, a pin
+// click on the org capital tab (and the category and budget-line maps, same
+// module) opened nothing. Only /projects worked, because it defined its own.
+//
+// ⚠⚠ `planned_usd` IS DOLLARS and `toFinShortK` takes dollars. The /projects copy
+// divided by 1,000 first, so every pin read a thousandth of its figure: the BQE
+// rehabilitation (841HBKBQE, planned_usd 1,676,169,000) popped up "$1.68M" while
+// its own page says "Planned commitments $1.68B" (measured 2026-10-22).
+// ⚠ Every City field is ESCAPED (escHtml): setHTML parses the string, so a description
+// holding <img onerror=...> ran on the page (review 2026-11-14 M17).
+function capSpinePopupHTML(obj) {
+	var pid = (obj.agency_key || '') + (obj.fms_id || '');
+	var desc = obj.description || pid;
+	var money = (obj.planned_usd === null || obj.planned_usd === undefined || obj.planned_usd === '')
+		? 'Not published' : toFinShortK(parseFloat(obj.planned_usd), 1);
+	return `<table><tbody>
+		<tr><th scope="row">Project</th><td><a href="/p/${encodeURIComponent(pid)}_${encodeURIComponent(slug(desc))}">${escHtml(desc)}</a></td></tr>
+		<tr><th scope="row">Agency</th><td>${escHtml(obj.agency || '')}</td></tr>
+		<tr><th scope="row">Category</th><td>${escHtml(obj.category || 'Not published')}</td></tr>
+		<tr><th scope="row">Phase</th><td>${escHtml(obj.phase || 'Not published')}</td></tr>
+		<tr><th scope="row">Planned commitments</th><td>${escHtml(money)}</td></tr>
+		<tr><th scope="row">Pin</th><td>${obj.geometry_kind === 'polygon' ? 'Centroid of the published outline, not an address' : 'Published point'}</td></tr>
+	</tbody></table>`;
+}
+
 var popup = null
 function mapPopup(e) {
 	var obj = e.features[0].properties;
-	//console.log('mapPopup', obj);
+	if ('fms_id' in obj) {
+		var W = parseFloat(obj.W), S = parseFloat(obj.S), E = parseFloat(obj.E), N = parseFloat(obj.N);
+		if ([W, S, E, N].every(Number.isFinite) && (W || S || E || N))
+			map.fitBounds([[W, S], [E, N]], {padding: [50, 50], maxZoom: 16, duration: 1000, animate: true, essential: true});
+		else
+			map.easeTo({center: e.lngLat, zoom: Math.max(map.getZoom(), 14), duration: 1000, essential: true});
+		if (popup)
+			popup.remove();
+		popup = new maplibregl.Popup().setLngLat(e.lngLat).setHTML(capSpinePopupHTML(obj)).addTo(map);
+		initPopovers();
+		e.stopPropagation && e.stopPropagation();
+		return;
+	}
+	// Escaped as capSpinePopupHTML's are (review 2026-11-14 M17).
 	var description = ('SCHOOL_ID' in obj)
 
 		? `
 		<table><tbody>
-			<tr><th scope="row">Name</th><td><a href="/s/${obj.SCHOOL_ID}-${slug(obj.NAME)}">${obj.NAME}</a></td></tr>
+			<tr><th scope="row">Name</th><td><a href="/s/${encodeURIComponent(obj.SCHOOL_ID)}-${encodeURIComponent(slug(obj.NAME))}">${escHtml(obj.NAME)}</a></td></tr>
 			<tr>
 				<th scope="row">School District</th>
-				<td><a href="/d/sd-${obj.SCHOOL_DISTRICT}-${slug('COMMUNITY SCHOOL DISTRICT ' + obj.SCHOOL_DISTRICT)}/schools">${obj.SCHOOL_DISTRICT}</a></td>
+				<td><a href="/d/sd-${encodeURIComponent(obj.SCHOOL_DISTRICT)}-${encodeURIComponent(slug('COMMUNITY SCHOOL DISTRICT ' + obj.SCHOOL_DISTRICT))}/schools">${escHtml(obj.SCHOOL_DISTRICT)}</a></td>
 			</tr>
-			<tr><th scope="row">Type</th><td>${obj.TYPE}</td></tr>
-			<tr><th scope="row">Category</th><td>${obj.CATEGORY}</td></tr>
-			<tr><th scope="row">Principal Name</th><td>${obj.PRINCIPAL_NAME}</td></tr>
-			<tr><th scope="row">Phone</th><td>${obj.PRINCIPAL_PHONE}</td></tr>
+			<tr><th scope="row">Managed by</th><td>${escHtml(obj.TYPE)}</td></tr>
+			<tr><th scope="row">Level</th><td>${escHtml(obj.CATEGORY)}</td></tr>
 		</tbody></table>`
 
 		: `<table><tbody>
-		<tr><th scope="row">Name</th><td><a href="/p/${obj.PRJ_ID}_${slug(obj.NAME)}">${obj.NAME}</a></td></tr>
-		<tr><th scope="row">Agency</th><td>${obj.AGENCY}</td></tr>
-		<tr><th scope="row">Category</th><td>${obj.CATEGORY}</td></tr>
-		<tr><th scope="row" class="pr-2">Planned Cost</th><td data-content="${toFin(obj.PLANNEDCOST.replaceAll(',', ''), 1)}">${toFinShortK(obj.PLANNEDCOST.replaceAll(',', ''), 1)}</td></tr>
-		<tr><th scope="row">Start</th><td>${obj.START_CURR}</td></tr>
-		<tr><th scope="row">End</th><td>${obj.END_CURR}</td></tr>
+		<tr><th scope="row">Name</th><td><a href="/p/${encodeURIComponent(obj.PRJ_ID)}_${encodeURIComponent(slug(obj.NAME))}">${escHtml(obj.NAME)}</a></td></tr>
+		<tr><th scope="row">Agency</th><td>${escHtml(obj.AGENCY)}</td></tr>
+		<tr><th scope="row">Category</th><td>${escHtml(obj.CATEGORY)}</td></tr>
+		<tr><th scope="row" class="pr-2">Planned Cost</th><td data-content="${escHtml(toFin(obj.PLANNEDCOST.replaceAll(',', ''), 1))}">${escHtml(toFinShortK(obj.PLANNEDCOST.replaceAll(',', ''), 1))}</td></tr>
+		<tr><th scope="row">Start</th><td>${escHtml(obj.START_CURR)}</td></tr>
+		<tr><th scope="row">End</th><td>${escHtml(obj.END_CURR)}</td></tr>
 	</tbody></table>`;
 
 	map.fitBounds([
@@ -519,7 +695,7 @@ function mapPopup(e) {
 	if (popup)
 		popup.remove();
 
-	popup = new mapboxgl.Popup()
+	popup = new maplibregl.Popup()
 		.setLngLat(e.lngLat)
 		.setHTML(description)
 		.addTo(map);
@@ -573,8 +749,11 @@ function projectsMapInit(as_addon = false) {
 			'type': 'circle',
 			'source': 'route',
 			'paint': {
-				'circle-radius': 5,
-				'circle-color': ['get', 'custom_color']
+				'circle-radius': DBMapTheme.point.radius,
+				'circle-color': ['get', 'custom_color'],
+				'circle-stroke-color': DBMapTheme.white(),
+				'circle-stroke-width': DBMapTheme.point.stroke,
+				'circle-opacity': DBMapTheme.point.opacity
 			},
 			'filter': ['==', '$type', 'Point']
 		});
@@ -589,7 +768,7 @@ function projectsMapInit(as_addon = false) {
 			},
 			'paint': {
 				'line-color': ['get', 'custom_color'],
-				'line-width': 5
+				'line-width': DBMapTheme.feature.line
 			},
 			'filter': ['==', '$type', 'LineString']
 		});
@@ -600,20 +779,11 @@ function projectsMapInit(as_addon = false) {
 			'source': 'route',
 			'paint': {
 				'fill-color': ['get', 'custom_color'],
-				'fill-opacity': 0.75
+				'fill-opacity': DBMapTheme.feature.fill
 			},
 			'filter': ['==', '$type', 'Polygon']
 		});
-		map.on('zoom', () => {
-			var z = map.getZoom();
-			const zz = { 12: 6, 11: 5, 10: 4, 9: 3, 8: 2 }
-			for (const [l, r] of Object.entries(zz)) {
-				if (z > l) {
-					map.setPaintProperty('markers', 'circle-radius', r);
-					map.setPaintProperty('streets', 'line-width', r);
-				}
-			}
-		});
+		// Point sizes follow the zoom through DBMapTheme.point.radius (an interpolation), not a zoom handler.
 
 		map.on('click', 'areas', mapPopup);
 		map.on('click', 'streets', mapPopup);
@@ -755,9 +925,9 @@ var capMap = (function () {
 		url = geojsonUrl || null;
 	}
 
-	// ⚠ Called from the view's mapbox `load` handler. `load` may already have
+	// ⚠ Called from the view's MapLibre `load` handler. `load` may already have
 	// fired by the time a view binds, so each caller also checks `map.loaded()`;
-	// mapbox no-ops a late `on('load')`.
+	// MapLibre no-ops a late `on('load')`.
 	function ready() {
 		mapReady = true;
 		if (pending) { pending = false; draw('all'); }
@@ -795,7 +965,7 @@ var capMap = (function () {
 		// inline style, so an empty/absent style attribute means it is showing.
 		if (jQuery('#map_container').attr('style')) return;
 		// ⚠⚠ HOLD WHATEVER ARRIVES FIRST AND DRAW WHEN BOTH ARE READY. The `route`
-		// source is added inside mapbox's `load` handler while the fetch fires
+		// source is added inside MapLibre's `load` handler while the fetch fires
 		// independently; when the DATA wins, `map.getSource('route')` is undefined,
 		// `setData` throws inside the AJAX success handler and the map stays empty
 		// for ever. Measured against a local API the data wins every time — the old
@@ -838,18 +1008,13 @@ var capMap = (function () {
 			url: url,
 			dataType: 'json',
 			success: function (fc) {
-				var ff = (fc && fc.features) ? fc.features : [];
-				ff.forEach(function (ft) {
-					var c = ft.geometry && ft.geometry.coordinates;
-					if (!ft.properties) ft.properties = {};
-					// `projectsMapDrawFeatures` fits the view from W/S/E/N; a
-					// centroid is its own bounding box.
-					if (c && c.length === 2) {
-						ft.properties.W = ft.properties.E = parseFloat(c[0]);
-						ft.properties.S = ft.properties.N = parseFloat(c[1]);
-					}
-				});
+				var ff = capSpineFeatures(fc);
 				features = ff;
+				// The pins are coloured by phase, so the key goes under the
+				// coverage sentence, from the same table as the colours.
+				if (!jQuery('#capPhaseKey').length)
+					jQuery('#mapCoverageNote').after('<div id="capPhaseKey" class="db-map-key-row small mb-2">'
+						+ capPhaseLegendHTML() + '</div>');
 				located = new Set(ff.map(function (ft) { return idOf(ft.properties); }));
 				// ⚠ The note is the SERVED sentence, printed as it came: it carries
 				// the denominator for the scope actually applied. A map with no
@@ -953,7 +1118,9 @@ function fapireq(url, cb) {
 		// "the query matched nothing", which is this repo's oldest defect.
 		success: function (data) {
 			if (data && data['rows'])
-				cb({ 'data': data['rows'] })
+				// `meta` is the rest of the payload (a live tab's `total`, the
+				// census panel's `geography`). DataTables ignores the extra key.
+				cb({ 'data': data['rows'], 'meta': data })
 			else if (Array.isArray(data))
 				cb({ 'data': data })
 			else
@@ -971,6 +1138,110 @@ function fapireq(url, cb) {
 	})
 }
 /** /fapi requests ******************************************/
+
+
+/**
+ * ⚠ A PAGED TAB SAYS WHAT IT SHOWS. The api serves one page of rows and the total
+ * (`/get/orgs/section/…`, `/get/titles/{id}/{tbl}`: `total`, `limit`, `offset`,
+ * `order`); a page presented as the whole set is the silent truncation this repo has
+ * shipped before (test_org_notice_tabs_are_paged.py, test_title_tabs_are_paged.py).
+ * Fills #section-page-note and its Newer/Older links; says nothing when one page
+ * holds every row.
+ */
+function tabPageNote(payload) {
+	var el = document.getElementById('section-page-note');
+	var m = payload && payload.meta;
+	if (!el || !m || payload.error || typeof m.total !== 'number') { return; }
+	var offset = m.offset || 0, limit = m.limit || 0, total = m.total;
+	var shown = (payload.data || []).length;
+	if (offset === 0 && shown >= total) { return; }
+	var text = el.querySelector('.page-note-text');
+	text.textContent = shown
+		? 'Showing ' + (offset + 1).toLocaleString() + '–' + (offset + shown).toLocaleString() +
+		  ' of ' + total.toLocaleString() + ' (' + (m.order || 'newest first') + '). ' +
+		  'Search, filters and sorting apply to this page only.'
+		: 'No rows at this position: there are ' + total.toLocaleString() + ' in all.';
+	var link = function (sel, to) {
+		var a = el.querySelector(sel);
+		if (to === null) { a.style.display = 'none'; return; }
+		var u = new URL(window.location.href);
+		if (to > 0) { u.searchParams.set('offset', to); } else { u.searchParams.delete('offset'); }
+		a.href = u.toString();
+		a.style.display = '';
+	};
+	link('.page-note-newer', offset > 0
+		// past the last row, "Newer" is the last page, not another empty one
+		? Math.max(0, Math.min(offset - limit, Math.floor(Math.max(total - 1, 0) / limit) * limit))
+		: null);
+	link('.page-note-older', offset + limit < total ? offset + limit : null);
+	el.style.display = '';
+}
+
+/**
+ * Say what happened when a district section's table loaded.
+ *
+ * ⚠⚠ A FAILED REQUEST IS NOT AN EMPTY DISTRICT. fapireq reports a failure as
+ * `{data: [], error, status}` and an unreadable payload as `{unexpected}`;
+ * without this, DataTables showed both as "No data for this district". For the
+ * live sections (NYC Open Data, census) it also says how much of the source the
+ * table shows — the api returns the newest 1,000 of `total`.
+ */
+function sectionLoadNote(resp, source) {
+	var note = document.getElementById('sectionLoadNote');
+	var meta = document.getElementById('liveSectionMeta');
+	if (resp && (resp.error || resp.unexpected)) {
+		if (note) {
+			var why = resp.status === 504
+				? 'The source is slow to answer for this district. It is being fetched now: reload the page in a minute.'
+				: resp.status === 502
+				? 'The figures the source returned for this district failed a sanity check, so they are not shown.'
+				: (resp.unexpected
+					? 'The data came back in a form this page cannot read.'
+					: 'This data could not be loaded right now (the source did not answer). Please try again later.');
+			note.querySelector('.db-alert-body').textContent = why;
+			note.style.display = '';
+		}
+		return;
+	}
+	if (note) note.style.display = 'none';
+	var m = resp && resp.meta;
+	if (!meta || !m) return;
+	if (source === 'opendata' && (m.total === null || m.total === undefined)) {
+		// The api's count is best-effort (a district count on the largest sets can
+		// run for minutes); say what is shown without inventing a total.
+		meta.textContent = ' · showing the newest ' + (data_len(resp)).toLocaleString() + ' records';
+	} else if (source === 'opendata' && typeof m.total === 'number') {
+		var shown = Math.min(m.total, m.limit || m.total);
+		meta.textContent = ' · ' + (m.total > shown
+			? 'showing the newest ' + shown.toLocaleString() + ' of ' + m.total.toLocaleString() + ' records'
+			: m.total.toLocaleString() + ' records')
+			// A copied tab says how old its copy is; a live one needs no date.
+			+ (m.copy && m.as_of ? ' · copy as of ' + DBDate.date(String(m.as_of).slice(0, 10)) : '');
+	} else if (source === 'census' && m.geography) {
+		meta.textContent = ' · ' + m.survey + ', ' + m.geography
+			+ (m.method === 'tracts' ? ' (approximate)' : '')
+			+ (m.status === 'too_small' ? ' · too few residents for reliable estimates' : '');
+		if (m.source && m.source.url) {
+			var a = meta.parentNode.querySelector('a');
+			if (a) a.href = m.source.url;
+		}
+	}
+}
+
+function data_len(resp) { return (resp && resp.data && resp.data.length) || 0 }
+
+/**
+ * One census estimate as text: counts with their share, money, or a decimal.
+ * Estimates NYC Planning marks unreliable are greyed with an asterisk.
+ */
+function censusEstimate(r) {
+	if (r.estimate === null || r.estimate === undefined) return '—';
+	var v = r.format === 'money' ? '$' + Math.round(r.estimate).toLocaleString()
+		: r.format === 'decimal' ? Number(r.estimate).toFixed(1)
+		: Math.round(r.estimate).toLocaleString();
+	if (r.percent !== null && r.percent !== undefined) v += ' (' + (r.percent * 100).toFixed(1) + '%)';
+	return r.reliable ? v : '<span class="text-muted" title="NYC Planning marks this estimate unreliable">' + v + ' *</span>';
+}
 
 
 /** school stat tiles ******************************************/
@@ -1049,17 +1320,59 @@ function schoolStatTiles(resp, noteId, tiles) {
 		note.textContent = '';
 		note.style.display = 'none';
 	}
-	COUNT_TILES.forEach(function (id) { $('#' + id).text(commaThousands(row[id])); });
-	MONEY_TILES.forEach(function (id) { $('#' + id).text(toFinShortK(row[id])); });
+	// \u26a0 A NULL figure is "not available", never a blank or a 0: enrolment is
+	// NULL when the SCA report holds no row for this scope, and cost per
+	// student is NULL with it (it used to divide by a default of 1).
+	var fmt = function (f, v) { return v == null ? '\u2014' : f(v); };
+	COUNT_TILES.forEach(function (id) { $('#' + id).text(fmt(commaThousands, row[id])); });
+	MONEY_TILES.forEach(function (id) { $('#' + id).text(fmt(toFinShortK, row[id])); });
 	PLAIN_TILES.forEach(function (id) {
 		$('#' + id).text(row[id] != null ? row[id] : '\u2014');
 	});
+	// \u26a0\u26a0 EVERY FIGURE SAYS WHICH YEAR IT IS. The school list is the City's
+	// 2019-20 file (open schools only); enrolment is the newest SCA snapshot,
+	// dated by the api (modules/schoolfigures). Until 2026-10 these tiles showed
+	// the December 2019 snapshot as current, with nothing on the page to say so.
+	// A tile without a `<id>_sub` element simply gets no caption.
+	var sub = function (id, text) {
+		var el = document.getElementById(id + '_sub');
+		if (el) el.textContent = text || '';
+	};
+	sub('schools_no', row.schools_year
+		? 'Schools on DOE\'s ' + row.schools_year + ' list' : '');
+	sub('students_no', row.students_as_of
+		? 'Enrollment as of ' + row.students_as_of
+		: (row.students_no == null ? 'Not in the SCA enrollment report' : ''));
+	sub('pcosts_per_student', row.students_as_of
+		? 'All project costs \u00f7 enrollment as of ' + row.students_as_of : '');
+	// \u26a0 The project count and money are ONE set, the SCA schedules file
+	// (api modules/schoolfigures.projects_sql); these captions say what each covers.
+	// The under-construction figure is that set's stated subset, from the SCA's own list.
+	var n = function (v) { return v == null ? null : commaThousands(v); };
+	sub('prj_no', n(row.prj_active_no) != null ? n(row.prj_active_no) + ' under construction now' : '');
+	sub('prj_budget', n(row.prj_budgeted_no) != null && n(row.prj_no) != null
+		? 'Phase budgets of the ' + n(row.prj_budgeted_no) + ' of ' + n(row.prj_no) + ' with a dollar budget' : '');
+	sub('prj_costs', row.prj_no != null ? 'Spent to date, every phase' : '');
 	return true;
 }
 /** /school stat tiles ******************************************/
 
 
 /** slugged urls ******************************************/
+/** Text for an HTML string (setHTML, innerHTML, a template): & < > " ' escaped; null/undefined is ''. */
+function escHtml(v) {
+	return (v === null || v === undefined ? '' : String(v))
+		.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** A City-supplied link for an href: the address escaped when it is http(s), else '' (no
+ * javascript:, data: or relative address from a source row). review 2026-11-20 M18. */
+function httpHref(v) {
+	var u = (v === null || v === undefined ? '' : String(v)).trim();
+	return /^https?:\/\//i.test(u) ? escHtml(u) : '';
+}
+
 function slug(n) {
 	return n ? n.toString().toLowerCase().replace(/\s+/g, '-').replace(/[^-\w]/g, '') : ''
 }

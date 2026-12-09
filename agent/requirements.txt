@@ -1,0 +1,5 @@
+anthropic[mcp]>=0.120.2
+mcp>=1.23.3
+pydantic>=2
+google-genai>=1.57
+langfuse>=4.16

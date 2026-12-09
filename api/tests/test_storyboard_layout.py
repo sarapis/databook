@@ -105,18 +105,16 @@ def test_the_rail_is_placed_by_both_the_storyboards_rect_and_a_width_floor():
         'the rail width floor moved off the measured crossover of 768')
 
 
-def test_the_ways_in_panels_are_one_column_and_their_tables_are_reachable():
-    """⚠⚠ MEASURED AT 390: 27 elements of the four illustrative tables sat past
-    the right edge with NO scrollable ancestor — "Ceiling", "Paid under this
-    id", "Contracts", "Sells" and every value under them. The panels laid out
-    two desktop columns with a 76px indent on a 342px screen."""
-    css = _style_block()
-    panel = re.search(r'\[data-x7-panel\]\s*>\s*div\s*\{([^}]*)\}', css)
-    assert panel, 'the Ways-in panel no longer collapses to one column'
-    assert '1fr' in panel.group(1) and 'padding-left' in panel.group(1)
-    assert 'overflow-x: auto' in css, (
-        "the mini-tables' own `overflow: hidden` is what makes their far "
-        'columns unreachable rather than merely off-screen')
+def test_the_story_ends_on_links_not_an_animated_tour():
+    """Beat 10 was a 560vh animated tour of four pages ("Check Out These Tabs"),
+    which repeated the site's top menu and typed three figures; its narrow-width
+    rules went with it (2026-10-12). The ending is links now, and nothing sticky
+    is left for the site frame to break."""
+    mk = _markup()
+    assert 'data-x7' not in re.sub(r'\{\{--.*?--\}\}', '', mk, flags=re.S)
+    assert 'Where to go next' in mk
+    for name in ('contracts', 'products', 'data', 'agreements', 'agencies', 'vendors'):
+        assert "'research.digital-reform.%s'" % name in mk, name
 
 
 def test_the_bar_row_scrolls_rather_than_squeezing_its_money_labels():
@@ -143,18 +141,10 @@ def test_every_narrow_width_selector_has_something_to_match():
     a hook cannot quietly switch the whole block off."""
     mk = _markup()
     body = re.sub(r'<style>.*?</style>', '', mk, flags=re.S)
-    for hook in ('data-x7-panel', 'data-sb-bars', 'data-sb-bar'):
+    for hook in ('data-sb-bars', 'data-sb-bar'):
         assert hook in body, (
             'the narrow-width block styles [%s] and nothing in the markup '
             'carries it' % hook)
-    # The substring selectors are the fragile ones: they match on an inline
-    # style's own text, so a restyle silently un-targets them.
-    assert 'border-radius: 8px' in body, (
-        'the mini-table selector matches on an inline `border-radius: 8px` and '
-        'no element carries it any more')
-    assert 'border-radius: 999px' in body, (
-        'the pill selector matches on an inline `border-radius: 999px` and no '
-        'element carries it any more')
 
 
 def test_the_subtitle_measures_itself_instead_of_assuming_two_lines():

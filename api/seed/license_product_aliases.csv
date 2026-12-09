@@ -1,5 +1,5 @@
-family,catalogue_product,why
-# OUR family name -> the proprietary product key used by
+unit,catalogue_product,why
+# OUR product line (or, for a publisher with one line, publisher) name -> the proprietary product key used by
 # govoss-catalog.vercel.app/by-product.json
 #
 # ⚠⚠ THIS FILE EXISTS BECAUSE A NAME MATCH MISSED $13.3M. Our largest strong

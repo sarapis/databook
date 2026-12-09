@@ -118,11 +118,15 @@ def test_the_agency_chart_serves_full_names():
     # check still applies to it; the org_id check is for the charts.
     listing = src.index('async def list_agencies')
     listing_end = src.index('\n@router', listing)
+    # ⚠ The /procurement dashboard's "top agencies" bars merge by organisation too
+    # (2026-10-20), but no bar links anywhere, so there is no org id to carry.
+    dash = src.index('async def get_dashboard_stats')
+    dash_end = src.index('\n@router', dash)
     for i in sites:
         block = src[max(0, i - 900):i + 600]
         assert "[:40]" not in block, \
             'a linkable agency chart truncates its labels again — they cannot then resolve'
-        if listing < i < listing_end:
+        if listing < i < listing_end or dash < i < dash_end:
             continue
         assert 'org_id' in block, 'a linkable agency chart no longer carries org ids'
 

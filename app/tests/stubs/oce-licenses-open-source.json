@@ -1,0 +1,212 @@
+{
+ "available": true,
+ "summary": {
+  "contracts": 1601,
+  "total_value": 1042977569.1689453,
+  "money": {
+   "paid_own": 782047198.2500001,
+   "last_fy": 2026,
+   "paid_last_fy": 97370085.0,
+   "committed": 1042977569.1689453,
+   "authorized_limit": 727443230.3530273,
+   "masters": 29,
+   "paid_via_masters": 0.0,
+   "masters_measured": 0,
+   "masters_partial": 0,
+   "masters_missing": 29,
+   "paid_gap": 0.0,
+   "missing_limit": 727443230.3530273,
+   "cb_master_spent": 0.0,
+   "master_orders": 0,
+   "masters_cb_total": 0,
+   "masters_fy_untraced": 0,
+   "paid_complete": false,
+   "paid": 782047198.2500001,
+   "paid_contracts": 1372
+  },
+  "expiring": 196,
+  "expiring_value": 515580859.4296875,
+  "expiring_committed": 397985463.4296875,
+  "expiring_ceiling": 117595396.0,
+  "expiring_contracts_committed": 191,
+  "expiring_masters": 5,
+  "agencies": 39,
+  "vendors": 408,
+  "families": 814,
+  "generic_contracts": 31,
+  "generic_value": 10471555.235839844,
+  "non_competitive": 121,
+  "ai_models": [
+   "gemini-3.1-flash-lite",
+   "gemini-3.5-flash"
+  ],
+  "active_contracts": 461,
+  "active_value": 688081243.4179688,
+  "reviewed": {
+   "families": 99,
+   "value": 871890548.7060547,
+   "share": 83.6
+  },
+  "intergov_contracts": 215,
+  "ambiguity": {
+   "multi_row": 203,
+   "multi_method": 188,
+   "multi_amount": 201
+  }
+ },
+ "oss": {
+  "curated": [
+   {
+    "family": "Salesforce",
+    "slug": "salesforce",
+    "value": 16144589.69921875,
+    "contracts": 4,
+    "expiring_contracts": 2,
+    "expiring_value": 14626116.0,
+    "expiring_committed": 14626116.0,
+    "expiring_ceiling": 0.0,
+    "expiring_contracts_committed": 2,
+    "expiring_masters": 0,
+    "soonest_end": "06/30/2027",
+    "candidate": "Dolibarr",
+    "candidate_kind": "oss-replacement",
+    "confidence": "partial",
+    "licence": "GPL-3.0-or-later",
+    "gov_adopters": 2,
+    "url": "https://github.com/Dolibarr/dolibarr",
+    "why": "$3.12M. `partial` and only 2 adopters - a CRM migration of this size is not a license swap. Recorded so it is assessed, not to propose it.",
+    "alternatives": 1
+   },
+   {
+    "family": "SurveyMonkey",
+    "slug": "surveymonkey",
+    "value": 719918.900390625,
+    "contracts": 3,
+    "expiring_contracts": 1,
+    "expiring_value": 500000.0,
+    "expiring_committed": 500000.0,
+    "expiring_ceiling": 0.0,
+    "expiring_contracts_committed": 1,
+    "expiring_masters": 0,
+    "soonest_end": "05/31/2028",
+    "candidate": "LimeSurvey",
+    "candidate_kind": "oss-replacement",
+    "confidence": "strong",
+    "licence": "GPL-3.0-only",
+    "gov_adopters": 19,
+    "url": "https://github.com/LimeSurvey/LimeSurvey",
+    "why": "Catalogued as 'simple, fast and anonymous online survey tool' with 18 SILL adopters. Direct functional equivalent and the most government-proven match on this list.",
+    "alternatives": 1
+   }
+  ],
+  "review": [
+   {
+    "family": "AngularJS",
+    "slug": "angularjs",
+    "value": 140580.0,
+    "contracts": 1,
+    "expiring_contracts": 1,
+    "expiring_value": 140580.0,
+    "expiring_committed": 140580.0,
+    "expiring_ceiling": 0.0,
+    "expiring_contracts_committed": 1,
+    "expiring_masters": 0,
+    "soonest_end": "05/31/2029"
+   },
+   {
+    "family": "Nintex Workflow",
+    "slug": "nintex-workflow",
+    "value": 80232.0,
+    "contracts": 1,
+    "expiring_contracts": 1,
+    "expiring_value": 80232.0,
+    "expiring_committed": 80232.0,
+    "expiring_ceiling": 0.0,
+    "expiring_contracts_committed": 1,
+    "expiring_masters": 0,
+    "soonest_end": "09/29/2027"
+   }
+  ],
+  "curated_total": {
+   "families": 12,
+   "contracts": 13,
+   "value": 73659140.734375,
+   "expiring_committed": 16663744.734375,
+   "expiring_ceiling": 56995396.0,
+   "expiring_contracts_committed": 12,
+   "expiring_masters": 1
+  },
+  "reviewed_strong": {
+   "families": 26,
+   "contracts": 113,
+   "value": 23119493.34814453
+  },
+  "review_total": {
+   "families": 2,
+   "contracts": 2,
+   "value": 220812.0,
+   "expiring_committed": 220812.0,
+   "expiring_ceiling": 0.0,
+   "expiring_contracts_committed": 2,
+   "expiring_masters": 0
+  },
+  "no_alternative": [
+   {
+    "family": "Pantheon",
+    "slug": "pantheon",
+    "expiring_contracts": 1,
+    "expiring_value": 362184.5625,
+    "expiring_committed": 362184.5625,
+    "expiring_ceiling": 0.0,
+    "expiring_contracts_committed": 1,
+    "expiring_masters": 0
+   },
+   {
+    "family": "Fulcrum",
+    "slug": "fulcrum",
+    "expiring_contracts": 1,
+    "expiring_value": 95300.0,
+    "expiring_committed": 95300.0,
+    "expiring_ceiling": 0.0,
+    "expiring_contracts_committed": 1,
+    "expiring_masters": 0
+   }
+  ],
+  "no_alternative_total": {
+   "families": 3,
+   "contracts": 3,
+   "value": 550141.0625,
+   "expiring_committed": 550141.0625,
+   "expiring_ceiling": 0.0,
+   "expiring_contracts_committed": 3,
+   "expiring_masters": 0
+  },
+  "horizon": "2030-01-01"
+ },
+ "catalogue": {
+  "generated_at": "2026-09-29T20:33:04Z",
+  "entries": 3139,
+  "mapped_products": 379,
+  "known_gaps": {
+   "note": "Absence is a finding: a category with no entries tells a European public-sector audience where the gaps in their own commons are.",
+   "needs_api_key": [
+    "NL"
+   ],
+   "no_results_observed_for": [
+    "social media scheduling / management",
+    "SMS / mass notification platforms",
+    "mobile field data collection",
+    "digital signage"
+   ],
+   "not_replaceable_by_software": [
+    "managed hosting (Pantheon, WP Engine) \u2014 a CMS does not replace hosting",
+    "training content subscriptions (LinkedIn Learning, Pluralsight, GO1) \u2014 an LMS does not produce course content"
+   ],
+   "unresolved_national_catalogues": [
+    "IE",
+    "PT",
+    "CY"
+   ]
+  }
+ }
+}

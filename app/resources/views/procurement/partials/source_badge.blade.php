@@ -22,7 +22,7 @@ $src = $sources[$source ?? 'mocs'] ?? $sources['mocs'];
 <span class="source-badge d-inline-block ms-1" data-bs-toggle="tooltip" data-bs-placement="top"
       title="{{ $src['tip'] }}" style="cursor:help;">
     <i class="{{ $src['icon'] }}" style="font-size: 0.75em; color: {{ $src['color'] }};"></i>
-    <small class="text-muted" style="font-size: 0.65em; vertical-align: middle;">{{ $src['label'] }}</small>
+    <small class="source-badge-label" style="font-size: 0.65em; vertical-align: middle;">{{ $src['label'] }}</small>
 </span>
 @once
 <script>

@@ -1,0 +1,330 @@
+version: 1
+metadata:
+  name: Databook - sign in with Google, GitHub or LinkedIn
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# docs/VOLUNTEER-ANNOTATION-PLAN.md §10 (social sign-in) and the owner's design,
+# 2026-09-30 / 2026-10-01:
+#   - no email step for a social sign-up WHEN the provider vouches for the email;
+#     only then is one extra step shown, and that address is verified by link;
+#   - a social login NEVER links to an existing account on its own
+#     (`user_matching_mode: identifier`): linking more providers is done by the
+#     signed-in person from their account settings;
+#   - an email is kept only if the provider says it is verified (measured in
+#     Authentik 2026.8.3: the GitHub source falls back to the primary address
+#     WITHOUT GitHub's verified flag, and the generic OIDC source ignores
+#     `email_verified`);
+#   - reviewers and admins may use Google or GitHub, not LinkedIn (decision 17).
+# Keys: secrets/authentik.env (SOCIAL_<PROVIDER>_CLIENT_ID / _SECRET), ALL SIX
+# required: Authentik refuses a blank client id and fails this blueprint. The
+# LinkedIn URLs can be overridden (the harness points them at a mock provider).
+# ⚠ Refers to objects from databook-enrollment.yaml and databook-signin.yaml; on
+# a first start this one may show "error" until those apply (the worker retries).
+entries:
+  # ── what each provider's profile becomes ──────────────────────────────────
+  # ⚠ FLAT `attributes.x` keys, never a nested "attributes" dict: the terms prompt
+  # stores its answer under prompt_data["attributes"] and replaced the mapping's
+  # dict, so email_verified never reached the account (measured in the harness:
+  # the sign-up gate then refused every provider sign-up).
+  # `info` is the provider's raw profile. The username is stable and never the
+  # email (two accounts can share an email; usernames must be unique).
+  - model: authentik_sources_oauth.oauthsourcepropertymapping
+    id: m-google
+    identifiers: {name: databook-social-google}
+    attrs:
+      # ⚠ Authentik's Google source reads the v1 userinfo endpoint, which names
+      # the flag `verified_email` (OIDC's v3 says `email_verified`). Checking only
+      # the OIDC name sent every Google sign-up to the extra email step (found by
+      # the owner's first real sign-in, 2026-10-01).
+      expression: |
+        verified = (info.get("email_verified") is True or info.get("verified_email") is True) \
+            and bool(info.get("email"))
+        return {"username": "google-" + str(info.get("sub") or info.get("id")),
+                "name": info.get("name") or "",
+                "email": info.get("email") if verified else "",
+                "attributes.email_verified": verified, "attributes.signed_up_with": "google"}
+  - model: authentik_sources_oauth.oauthsourcepropertymapping
+    id: m-github
+    identifiers: {name: databook-social-github}
+    attrs:
+      # ⚠ Only the PUBLIC profile email (`info["email"]`): GitHub lets a person make
+      # an address public only after verifying it. The source's fallback to the
+      # primary address carries no verified flag, so it is dropped here.
+      expression: |
+        public = info.get("email") or ""
+        return {"username": "github-" + str(info.get("id")),
+                "name": info.get("name") or info.get("login") or "",
+                "email": public,
+                "attributes.email_verified": bool(public), "attributes.signed_up_with": "github"}
+  - model: authentik_sources_oauth.oauthsourcepropertymapping
+    id: m-linkedin
+    identifiers: {name: databook-social-linkedin}
+    attrs:
+      expression: |
+        verified = info.get("email_verified") is True and bool(info.get("email"))
+        return {"username": "linkedin-" + str(info.get("sub")),
+                "name": info.get("name") or "",
+                "email": info.get("email") if verified else "",
+                "attributes.email_verified": verified, "attributes.signed_up_with": "linkedin"}
+
+  # ── signing up with a provider ─────────────────────────────────────────────
+  - model: authentik_flows.flow
+    id: flow-enroll
+    identifiers: {slug: databook-social-enrollment}
+    attrs:
+      name: Databook sign-up with a provider
+      title: Join Databook
+      designation: enrollment
+      authentication: none
+
+  # The terms box, the same prompt and the same server-side check as the email
+  # sign-up (databook-enrollment.yaml).
+  - model: authentik_stages_prompt.promptstage
+    id: s-terms
+    identifiers: {name: databook-social-terms}
+    attrs:
+      fields:
+        - !Find [authentik_stages_prompt.prompt, [name, databook-enrollment-terms-text]]
+        - !Find [authentik_stages_prompt.prompt, [name, databook-enrollment-terms]]
+      validation_policies:
+        - !Find [authentik_policies_expression.expressionpolicy, [name, databook-enrollment-terms-accepted]]
+
+  # Only when the provider did not vouch for an email.
+  # ⚠⚠ The typed address is NOT the account's email until it is confirmed: it is
+  # kept as attributes.pending_email, and the confirmation is sent to it through
+  # the email stage's override (plan context "email"). Otherwise someone could
+  # type another person's address, never confirm it, and that person's own
+  # email-link sign-in would find this account by its (unconfirmed) address.
+  - model: authentik_stages_prompt.prompt
+    id: f-email
+    identifiers: {name: databook-social-email}
+    attrs: {field_key: attributes.pending_email, label: "Email", type: email, required: true,
+            placeholder: "you@example.org", order: 10}
+  - model: authentik_stages_prompt.prompt
+    id: f-email-why
+    identifiers: {name: databook-social-email-why}
+    attrs:
+      field_key: email_why
+      label: "Why we ask"
+      type: static
+      required: false
+      order: 9
+      initial_value: "Your provider did not confirm an email address. We use it to tell you when your account is approved and what happens to your contributions; we'll send a link to confirm it."
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-send-to
+    identifiers: {name: databook-social-send-confirmation-to}
+    attrs:
+      # ⚠ Bound to the confirmation stage's BINDING, not the prompt: only a binding
+      # policy is given `flow_plan` (prompt validation policies are not; measured,
+      # KeyError). Passes always; sends the link to the typed address once there is
+      # one. Whether the stage exists at all is p-needs-email's call.
+      expression: |
+        data = request.context.get("prompt_data") or {}
+        typed = (data.get("attributes.pending_email")
+                 or (data.get("attributes") or {}).get("pending_email") or "").strip()
+        if typed:
+            request.context["flow_plan"].context["email"] = typed
+        return True
+  - model: authentik_stages_prompt.promptstage
+    id: s-email
+    identifiers: {name: databook-social-email}
+    attrs:
+      fields: [!KeyOf f-email-why, !KeyOf f-email]
+      # ⚠ Explicitly empty: a blueprint leaves an omitted field as it was.
+      validation_policies: []
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-needs-email
+    identifiers: {name: databook-social-needs-email}
+    attrs:
+      expression: |
+        return not (request.context.get("prompt_data") or {}).get("email")
+
+  - model: authentik_stages_user_write.userwritestage
+    id: s-write
+    identifiers: {name: databook-social-write}
+    attrs: {create_users_as_inactive: false, user_creation_mode: always_create}
+  - model: authentik_stages_email.emailstage
+    id: s-verify
+    identifiers: {name: databook-social-verify}
+    attrs:
+      use_global_settings: true
+      token_expiry: minutes=30
+      subject: Confirm your email to join Databook
+      template: databook-confirm-sign-up.html
+      activate_user_on_success: true
+
+  # ⚠⚠ THE GATE on signing in after a provider sign-up. It passes for exactly two
+  # things: the provider vouched for the email (the mapping set email_verified),
+  # or the person came back from the emailed link (is_restored), which proves
+  # the address they typed. A failing policy SKIPS the stage, so anything else,
+  # including a skipped earlier stage, signs nobody in.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-gate
+    identifiers: {name: databook-social-signup-gate}
+    attrs:
+      expression: |
+        if not request.context.get("source"):
+            return False
+        user = request.context.get("pending_user") or request.user
+        if not getattr(user, "pk", None):
+            return False
+        if request.context.get("is_restored"):
+            # Back from the link: the typed address is proven, so it becomes the
+            # account's email only now.
+            pending = (user.attributes.pop("pending_email", "") or "").strip()
+            if pending:
+                user.email = pending
+            if not user.email:
+                return False
+            user.attributes["email_verified"] = True
+            user.save()
+            return True
+        return bool(user.email) and user.attributes.get("email_verified") is True
+  - model: authentik_stages_user_login.userloginstage
+    id: s-login
+    identifiers: {name: databook-social-login}
+    # Owner, 2026-11-09: a sign-in lasts 30 days. Authentik's default (seconds=0) ended it
+    # when the browser closed, so people signed in again every day
+    # (test_every_sign_in_lasts_thirty_days).
+    attrs: {session_duration: days=30}
+
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-enroll, stage: !KeyOf s-terms, order: 10}
+  - model: authentik_flows.flowstagebinding
+    id: b-email
+    identifiers: {target: !KeyOf flow-enroll, stage: !KeyOf s-email, order: 20}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-email, policy: !KeyOf p-needs-email, order: 0}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-enroll, stage: !KeyOf s-write, order: 30}
+  # Planned only when the provider sent no verified email (p-needs-email, which
+  # stays true afterwards: the typed address is pending, never `email`), and
+  # re-evaluated just before it runs so p-send-to can address the link.
+  - model: authentik_flows.flowstagebinding
+    id: b-verify
+    identifiers: {target: !KeyOf flow-enroll, stage: !KeyOf s-verify, order: 40}
+    attrs: {evaluate_on_plan: true, re_evaluate_policies: true, policy_engine_mode: all}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-verify, policy: !KeyOf p-needs-email, order: 0}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-verify, policy: !KeyOf p-send-to, order: 1}
+  - model: authentik_flows.flowstagebinding
+    id: b-login
+    identifiers: {target: !KeyOf flow-enroll, stage: !KeyOf s-login, order: 100}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-login, policy: !KeyOf p-gate, order: 0}
+
+  # ── signing in with a provider already connected to an account ─────────────
+  - model: authentik_flows.flow
+    id: flow-auth
+    identifiers: {slug: databook-social-authentication}
+    attrs:
+      name: Databook sign-in with a provider
+      title: Signing you in
+      designation: authentication
+      authentication: none
+
+  # Decision 17: reviewers and admins use Google, GitHub or a passkey. LinkedIn is
+  # stopped with a Deny stage, which runs only when this policy passes.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-privileged-linkedin
+    identifiers: {name: databook-social-privileged-on-linkedin}
+    attrs:
+      expression: |
+        source = request.context.get("source")
+        user = request.context.get("pending_user")
+        # An unsaved user (a first sign-in) holds no group yet, and querying one
+        # raises (and the old group accessor is deprecated in Authentik).
+        if not source or source.slug != "linkedin" or not user or not user.pk:
+            return False
+        return ak_is_group_member(user, name__in=["databook-admins", "databook-reviewers"])
+  - model: authentik_stages_deny.denystage
+    id: s-deny
+    identifiers: {name: databook-social-deny-privileged-linkedin}
+    attrs:
+      deny_message: "This account can't sign in with LinkedIn. Go back and choose Google, GitHub or your passkey."
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-auth-gate
+    identifiers: {name: databook-social-signin-gate}
+    attrs:
+      # A provider sign-in for an account this provider is connected to, and
+      # nothing else. Fails closed if any earlier stage was skipped.
+      expression: |
+        user = request.context.get("pending_user")
+        return bool(request.context.get("source")) and user is not None and user.is_active
+  - model: authentik_stages_user_login.userloginstage
+    id: s-auth-login
+    identifiers: {name: databook-social-auth-login}
+    # Owner, 2026-11-09: a sign-in lasts 30 days. Authentik's default (seconds=0) ended it
+    # when the browser closed, so people signed in again every day
+    # (test_every_sign_in_lasts_thirty_days).
+    attrs: {session_duration: days=30}
+  - model: authentik_flows.flowstagebinding
+    id: b-deny
+    identifiers: {target: !KeyOf flow-auth, stage: !KeyOf s-deny, order: 10}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-deny, policy: !KeyOf p-privileged-linkedin, order: 0}
+  - model: authentik_flows.flowstagebinding
+    id: b-auth-login
+    identifiers: {target: !KeyOf flow-auth, stage: !KeyOf s-auth-login, order: 100}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-auth-login, policy: !KeyOf p-auth-gate, order: 0}
+
+  # ── the providers ──────────────────────────────────────────────────────────
+  # ⚠ user_matching_mode: identifier. Never email_link / email_deny: a provider's
+  # unverified address must not be able to land anyone in someone else's account
+  # (test_no_social_source_links_accounts_by_unverified_email).
+  - model: authentik_sources_oauth.oauthsource
+    id: src-google
+    identifiers: {slug: google}
+    attrs:
+      name: Google
+      provider_type: google
+      consumer_key: !Env [SOCIAL_GOOGLE_CLIENT_ID, ""]
+      consumer_secret: !Env [SOCIAL_GOOGLE_CLIENT_SECRET, ""]
+      user_matching_mode: identifier
+      authentication_flow: !KeyOf flow-auth
+      enrollment_flow: !KeyOf flow-enroll
+      user_property_mappings: [!KeyOf m-google]
+  - model: authentik_sources_oauth.oauthsource
+    id: src-github
+    identifiers: {slug: github}
+    attrs:
+      name: GitHub
+      provider_type: github
+      consumer_key: !Env [SOCIAL_GITHUB_CLIENT_ID, ""]
+      consumer_secret: !Env [SOCIAL_GITHUB_CLIENT_SECRET, ""]
+      user_matching_mode: identifier
+      authentication_flow: !KeyOf flow-auth
+      enrollment_flow: !KeyOf flow-enroll
+      user_property_mappings: [!KeyOf m-github]
+  - model: authentik_sources_oauth.oauthsource
+    id: src-linkedin
+    identifiers: {slug: linkedin}
+    attrs:
+      name: LinkedIn
+      # Authentik draws a generic OpenID icon for an OIDC source; GitHub and
+      # Google get their own. Served from deploy/authentik/branding.
+      icon: /static/dist/custom/linkedin.svg
+      provider_type: openidconnect
+      consumer_key: !Env [SOCIAL_LINKEDIN_CLIENT_ID, ""]
+      consumer_secret: !Env [SOCIAL_LINKEDIN_CLIENT_SECRET, ""]
+      authorization_url: !Env [SOCIAL_LINKEDIN_AUTHORIZATION_URL, "https://www.linkedin.com/oauth/v2/authorization"]
+      access_token_url: !Env [SOCIAL_LINKEDIN_TOKEN_URL, "https://www.linkedin.com/oauth/v2/accessToken"]
+      profile_url: !Env [SOCIAL_LINKEDIN_PROFILE_URL, "https://api.linkedin.com/v2/userinfo"]
+      additional_scopes: "openid profile email"
+      authorization_code_auth_method: post_body
+      user_matching_mode: identifier
+      authentication_flow: !KeyOf flow-auth
+      enrollment_flow: !KeyOf flow-enroll
+      user_property_mappings: [!KeyOf m-linkedin]
+
+  # The sign-in page offers the three (the identification stage of the
+  # databook.nyc sign-in, databook-signin.yaml).
+  - model: authentik_stages_identification.identificationstage
+    identifiers: {name: default-authentication-identification}
+    attrs:
+      sources: [!KeyOf src-google, !KeyOf src-github, !KeyOf src-linkedin]
+      show_source_labels: true

@@ -1,0 +1,5 @@
+# Contracts the owner sends to the Tech-scope cases queue by hand (apply_tech_rules.py
+# re-queues each one on every run until a reviewer decides it; modules/techrules).
+# contract_id: as its enrichment table keys it. reason: why, for the reviewer.
+contract_id,reason,referred_on
+CT1-072-20248805944,"DOC contract titled ""On-Call Non-Refrigerated Food Service Equipment"" ($6.3M) that the classifier labelled the licence product ""Keefe Group Commissary Software""; two sibling Keefe commissary contracts were excluded by id (#925) and no ruling covers commissary or food service. Owner 2026-10-20: a reviewer decides",2026-10-20

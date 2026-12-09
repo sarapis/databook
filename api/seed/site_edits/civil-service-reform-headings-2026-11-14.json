@@ -1,0 +1,11 @@
+{
+  "why": "Two page headings in an agency user's words (Report a problem, 2026-11-14): Time to Hire measures exam close to an established list, so it reads Time from Exam to List; the software page reads NYC's Hiring Technology. Anchors kept, so links still land. The documents' own titles (browser tab) change in the site editor, which this file cannot set.",
+  "documents": {
+    "time-to-hire": [
+      ["# Time to Hire {#time-to-hire}", "# Time from Exam to List {#time-to-hire}"]
+    ],
+    "hiring-software": [
+      ["# NYC's Hiring System {#software}", "# NYC's Hiring Technology {#software}"]
+    ]
+  }
+}

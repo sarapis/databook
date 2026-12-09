@@ -16,17 +16,22 @@ engine-agnostic, so the internals can move to Postgres FTS or an external index
 later without touching Laravel.
 """
 import asyncio
+import contextvars
 import hashlib
 import logging
 import re
 from urllib.parse import quote
 
-from fastapi import APIRouter, Query
-from modules.postgrex.asyncmodel import PostgresModelAsync
-from modules import sourcedupes
+from fastapi import APIRouter, Query, Response
+from fastapi.responses import JSONResponse
+from postgrex import PostgresModelAsync  # ONE pool per process: test_one_postgres_pool.py
+from modules import schoolregister
 from modules.duckpool import to_duckdb_thread
 from modules.errfmt import exc_str
 from modules import orgfilter
+from modules import orgname  # an org's shown name: one owner
+from modules import contractgrain
+from modules import titlenames
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Search"])
@@ -49,6 +54,31 @@ try:
     _SYNTAX_ERRORS = (_PostgresSyntaxError,)
 except Exception:  # noqa: BLE001 — driver absent (unit suite); degrade to WARNING
     _SYNTAX_ERRORS = ()
+
+# A missing table or column is a fresh environment, not a failure (see `_rows`).
+try:
+    from asyncpg.exceptions import UndefinedColumnError as _UCol, UndefinedTableError as _UTab
+    _NOT_BUILT = (_UTab, _UCol)
+except Exception:  # noqa: BLE001
+    _NOT_BUILT = ()
+
+# ⚠ The failures of THIS request (review 2026-11-14 M4). `_rows` answers a failed query with [], so
+# the group vanishes and the answer looked complete; it was then cached by Cloudflare like any
+# other /get/ 200. Each search sets a fresh list; a failed group goes out `no-store`.
+_FAILED: contextvars.ContextVar = contextvars.ContextVar("search_failed", default=None)
+
+
+def _failed() -> None:
+    got = _FAILED.get()
+    if got is not None:
+        got.append(1)
+
+
+def _like_escape(s: str) -> str:
+    """A caller's text as a LITERAL inside an ILIKE pattern: `\\`, `%` and `_` escaped (Postgres's
+    default escape character is the backslash). Unescaped, `q=%%` matched everything in nine
+    tables (review 2026-11-14 L28)."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 PER_TYPE = 8        # results shown per type in the grouped /search preview
 SUGGEST_PER_TYPE = 4  # per-type cap before the flat suggest list is trimmed
@@ -105,9 +135,12 @@ async def _rows(sql: str, params: list) -> list:
         # Deliberately louder than the branch below — see the docstring.
         logger.error(f"[search] query is malformed (this is a bug, not a "
                      f"missing table): {exc_str(exc)}")
+        _failed()
         return []
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[search] query failed: {exc_str(exc)}")
+        if not isinstance(exc, _NOT_BUILT):
+            _failed()
         return []
 
 
@@ -159,50 +192,65 @@ async def _orgs(like, term, prefix, limit):
            OR {dn} ILIKE $1
            OR to_tsvector('english', name) @@ q.tsq
            OR to_tsvector('english', "alternate_name") @@ q.tsq){live}
-        ORDER BY (name ILIKE $2) DESC, (name ILIKE $3) DESC, rnk DESC NULLS LAST, length(name)
+        ORDER BY (name ILIKE $2) DESC, (name ILIKE $3) DESC, rnk DESC NULLS LAST, length(name), id
         LIMIT $4
-    """, [like, term, prefix, limit, term])
-    return [{"title": r.get("display_name") or r["name"],
+    """, [like, _like_escape(term), prefix, limit, term])   # $2 is an ILIKE pattern: escaped (L28)
+    return [{"title": orgname.shown(r),
              "url": f"/o/{r['id']}-{_slug(r['name'])}",
              "meta": r.get("type") or "Organization"} for r in rows]
 
 
 async def _titles(like, term, prefix, limit):
     rows = await _rows("""
-        WITH q AS (SELECT plainto_tsquery('english', $5) AS tsq)
-        SELECT "Title Code" AS code, "Title Description" AS descr,
-               "Minimum Salary Rate" AS minr, "Maximum Salary Rate" AS maxr,
-               ts_rank(to_tsvector('english', "Title Description"), q.tsq) AS rnk
-        FROM nyccivilservicetitles, q
-        WHERE "Title Description" ILIKE $1 OR "Title Code" ILIKE $1
-           OR to_tsvector('english', "Title Description") @@ q.tsq
-        ORDER BY ("Title Description" ILIKE $2) DESC, ("Title Description" ILIKE $3) DESC,
-                 rnk DESC NULLS LAST
+        WITH q AS (SELECT plainto_tsquery('english', $5) AS tsq),
+        -- ⚠ One row per title CODE: the City's list repeats codes (3,328 rows for
+        -- 2,591 codes, 2026-10-27), and the typeahead showed STAFF ANALYST twice.
+        hit AS (
+            SELECT DISTINCT ON ("Title Code") "Title Code" AS code, "Title Description" AS descr,
+                   ("Title Description" ILIKE $2) AS exact, ("Title Description" ILIKE $3) AS pre,
+                   ts_rank(to_tsvector('english', "Title Description"), q.tsq) AS rnk
+            FROM nyccivilservicetitles, q
+            WHERE "Title Description" ILIKE $1 OR "Title Code" ILIKE $1
+               OR to_tsvector('english', "Title Description") @@ q.tsq
+            ORDER BY "Title Code", ("Title Description" ILIKE $2) DESC, length("Title Description") DESC
+        )
+        SELECT code, descr FROM hit
+        ORDER BY exact DESC, pre DESC, rnk DESC NULLS LAST, code
         LIMIT $4
-    """, [like, term, prefix, limit, term])
+    """, [like, _like_escape(term), prefix, limit, term])   # $2 is an ILIKE pattern: escaped (L28)
+    # The full name where the titles dataset cut it at 30 characters (modules/titlenames).
+    full = await titlenames.full_names(lambda sql: PostgresModelAsync.select_safe(sql, [])) if rows else {}
     out = []
     for r in rows:
         meta = f"Civil Service Title · Code {r['code']}"
-        out.append({"title": r["descr"] or r["code"], "url": f"/t/{r['code']}", "meta": meta})
+        name = full.get(titlenames.pad(r["code"])) or r["descr"] or r["code"]
+        out.append({"title": name, "url": f"/t/{r['code']}", "meta": meta})
     return out
 
 
 async def _contracts(like, term, prefix, limit):
-    rows = await _rows("""
+    # One row per CONTRACT (modules/contractgrain): `contracts` holds one row per
+    # amendment, so a contract with three amendments was suggested three times.
+    # Match on the amendment rows, then keep each matching contract's CURRENT row:
+    # the filter inside current_sql is on the KEY, which every amendment shares.
+    k = contractgrain.KEY
+    match = (f"WHERE {k} IN (SELECT {k} FROM contracts WHERE contract_title ILIKE $1 OR vendor_name ILIKE $1 "
+             f"OR contract_id ILIKE $1 OR to_tsvector('english', contract_title) @@ plainto_tsquery('english', $4))")
+    rows = await _rows(f"""
         WITH q AS (SELECT plainto_tsquery('english', $4) AS tsq)
-        SELECT ctr_id, contract_id, contract_title, vendor_name, agency,
-               ts_rank(to_tsvector('english', contract_title), q.tsq) AS rnk
-        FROM contracts, q
-        WHERE contract_title ILIKE $1 OR vendor_name ILIKE $1 OR contract_id ILIKE $1
-           OR to_tsvector('english', contract_title) @@ q.tsq
-        ORDER BY (contract_title ILIKE $2) DESC, rnk DESC NULLS LAST
+        SELECT c.ctr_id, c.contract_id, c.contract_title, c.vendor_name, c.agency,
+               ts_rank(to_tsvector('english', c.contract_title), q.tsq) AS rnk
+        FROM ({contractgrain.current_sql(match, with_key=True)}) c, q
+        ORDER BY (c.contract_title ILIKE $2) DESC, rnk DESC NULLS LAST, c.contract_key
         LIMIT $3
     """, [like, prefix, limit, term])
     out = []
     for r in rows:
         title = r.get("contract_title") or r.get("contract_id") or "Contract"
         meta = " · ".join(x for x in ["Contract", r.get("vendor_name"), r.get("agency")] if x)
-        out.append({"title": title, "url": f"/procurement/contract/{r['ctr_id']}", "meta": meta})
+        # contract_id rides along: the page's address is its ctr_id, but a follow names the contract (MyFollowing::findFollowable).
+        out.append({"title": title, "url": f"/procurement/contract/{r['ctr_id']}", "meta": meta,
+                    "contract_id": r.get("contract_id") or None})
     return out
 
 
@@ -215,7 +263,7 @@ async def _solicitations(like, term, prefix, limit):
         FROM solicitations, q
         WHERE "Procurement Name" ILIKE $1 OR "EPIN" ILIKE $1
            OR to_tsvector('english', "Procurement Name") @@ q.tsq
-        ORDER BY ("Procurement Name" ILIKE $1) DESC, rnk DESC NULLS LAST
+        ORDER BY ("Procurement Name" ILIKE $1) DESC, rnk DESC NULLS LAST, solicitations.ctid
         LIMIT $2
     """, [like, limit, term])
     out = []
@@ -227,38 +275,67 @@ async def _solicitations(like, term, prefix, limit):
 
 
 async def _schools(like, term, prefix, limit):
-    # ⚠ Deduped, or the 59 schools the City publishes twice appear twice in the
-    # results and twice in the navbar typeahead. modules/sourcedupes owns it.
+    # The school register (modules/schoolregister): current schools, one row per school.
     rows = await _rows(f"""
         WITH q AS (SELECT plainto_tsquery('english', $4) AS tsq)
-        SELECT location_code AS code, location_name AS name,
-               "location_type_description" AS typ,
-               ts_rank(to_tsvector('english', location_name), q.tsq) AS rnk
-        FROM {sourcedupes.relation('schoollocations')}, q
-        WHERE location_name ILIKE $1
-           OR to_tsvector('english', location_name) @@ q.tsq
-        ORDER BY (location_name ILIKE $2) DESC, rnk DESC NULLS LAST
+        SELECT location_code AS code, dbn, name, level AS typ,
+               ts_rank(to_tsvector('english', name), q.tsq) AS rnk
+        FROM {schoolregister.TABLE}, q
+        WHERE name ILIKE $1
+           OR to_tsvector('english', name) @@ q.tsq
+        ORDER BY (name ILIKE $2) DESC, rnk DESC NULLS LAST, code, name, typ
         LIMIT $3
     """, [like, prefix, limit, term])
-    return [{"title": r["name"], "url": f"/s/{r['code']}-{_slug(r['name'])}",
+    # dbn rides along: a school follow names its DBN (MyFollowing::findFollowable), the page its location code.
+    return [{"title": r["name"], "url": f"/s/{r['code']}-{_slug(r['name'])}", "dbn": r.get("dbn") or None,
              "meta": " · ".join(x for x in ["School", r.get("typ")] if x)} for r in rows]
 
 
 async def _projects(like, term, prefix, limit):
+    # Each project carries its spine key (capital_projects: agency_key, fms_id) so the Following Find box can
+    # follow it as its own page does (added 2026-12-03); `maprojid` is unique in both, joined after the LIMIT.
     rows = await _rows("""
-        WITH q AS (SELECT plainto_tsquery('english', $3) AS tsq)
-        SELECT maprojid, description, magencyname,
-               ts_rank(to_tsvector('english', description), q.tsq) AS rnk
-        FROM capitalprojectslist, q
-        WHERE description ILIKE $1 OR projectid ILIKE $1
-           OR to_tsvector('english', description) @@ q.tsq
-        ORDER BY (description ILIKE $1) DESC, rnk DESC NULLS LAST
-        LIMIT $2
+        WITH q AS (SELECT plainto_tsquery('english', $3) AS tsq),
+        hit AS (
+            SELECT maprojid, description, magencyname,
+                   row_number() OVER (ORDER BY (description ILIKE $1) DESC,
+                       ts_rank(to_tsvector('english', description), q.tsq) DESC NULLS LAST, capitalprojectslist.ctid) AS ord
+            FROM capitalprojectslist, q
+            WHERE description ILIKE $1 OR projectid ILIKE $1
+               OR to_tsvector('english', description) @@ q.tsq
+            ORDER BY ord
+            LIMIT $2)
+        SELECT hit.maprojid, hit.description, hit.magencyname, k.agency_key, k.fms_id
+        FROM hit LEFT JOIN LATERAL (SELECT p.agency_key, p.fms_id FROM capital_projects p
+                                    WHERE p.maprojid = hit.maprojid LIMIT 1) k ON true
+        ORDER BY hit.ord
     """, [like, limit, term])
     return [{"title": r.get("description") or r["maprojid"],
              "url": f"/p/{r['maprojid']}",
-             "meta": " · ".join(x for x in ["Capital Project", r.get("magencyname")] if x)}
+             "meta": " · ".join(x for x in ["Capital Project", r.get("magencyname")] if x),
+             "capital_key": f"{r['agency_key']}|{r['fms_id']}" if r.get("agency_key") and r.get("fms_id") else None}
             for r in rows]
+
+
+async def _facilities(like, term, prefix, limit):
+    """City Planning's Facilities Database (routers/facilities.py's /facility/{uid}; added 2026-12-03): a name
+    match, those starting with the words first. Its point and lot ride along for a follow (the page's own params)."""
+    rows = await _rows("""
+        SELECT uid, facname, facgroup, boro, latitude, longitude, bbl
+        FROM facilitydb
+        WHERE facname ILIKE $1
+        ORDER BY (facname ILIKE $3) DESC, facname, uid
+        LIMIT $2
+    """, [like, limit, prefix])
+    out = []
+    for r in rows:
+        lat, lng = r.get("latitude"), r.get("longitude")
+        out.append({"title": r.get("facname") or r["uid"], "url": f"/facility/{r['uid']}",
+                    "meta": " · ".join(x for x in ["Facility", (r.get("facgroup") or "").title(), (r.get("boro") or "").title()] if x),
+                    "uid": r["uid"], "lat": float(lat) if lat not in (None, "") else None,
+                    "lng": float(lng) if lng not in (None, "") else None,
+                    "bbl": str(r.get("bbl") or "").split(".")[0] or None})
+    return out
 
 
 async def _notices(like, term, prefix, limit):
@@ -272,7 +349,7 @@ async def _notices(like, term, prefix, limit):
         FROM crol, q
         WHERE "ShortTitle" ILIKE $1
            OR to_tsvector('english', "ShortTitle") @@ q.tsq
-        ORDER BY rnk DESC NULLS LAST, start_date_parsed DESC NULLS LAST
+        ORDER BY rnk DESC NULLS LAST, start_date_parsed DESC NULLS LAST, crol.ctid
         LIMIT $2
     """, [like, limit, term])
     return [{"title": r.get("title") or "Notice",
@@ -334,7 +411,14 @@ _NYCHA_SLUG = "170020034-nyc-housing-authority"
 
 async def _nycha_vendors(like, term, prefix, limit):
     from routers import nycha  # lazy: avoid import cycle; DuckDB-backed
-    rows = await to_duckdb_thread(nycha.search_vendors, term, limit)
+    # One failed type must not sink the search, but it is a FAILED group, never "no NYCHA vendor":
+    # the answer goes out `incomplete` and `no-store`, as a failed Postgres group does (review 2026-11-20 L22).
+    try:
+        rows = await to_duckdb_thread(nycha.search_vendors, term, limit)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[search] NYCHA vendors failed: {exc_str(exc)}")
+        _failed()
+        return []
     out = []
     for r in rows:
         name = r.get("vendor") or ""
@@ -349,6 +433,59 @@ async def _nycha_vendors(like, term, prefix, limit):
 
 
 # (key, label, builder) — order is also the typeahead's type-priority order.
+# ── Exact identifiers (2026-10-27) ────────────────────────────────────────────────
+# Google Analytics showed people typing contract numbers into search ("CT121520261411432",
+# the contract id without its dashes) and getting nothing. An identifier that names exactly
+# one page goes straight to it: the typeahead lists it first, the /search page redirects.
+_CT_UNDASHED = re.compile(r"^CT1(\d{3})(\d{11})$")
+_TITLE_CODE = re.compile(r"^[0-9A-Z]{5}$")
+
+
+def _id_forms(term: str):
+    """(contract_id forms, epin form, title code) for a term that looks like an id, else None."""
+    t = re.sub(r"\s+", "", term).upper()
+    # An identifier has a digit: "HEALTH" is a word, not an id.
+    if len(t) < 5 or not re.fullmatch(r"[0-9A-Z-]+", t) or not re.search(r"\d", t):
+        return None
+    ids = {t}
+    m = _CT_UNDASHED.match(t.replace("-", ""))
+    if m:
+        ids.add(f"CT1-{m.group(1)}-{m.group(2)}")       # the dashed form the index holds
+    return sorted(ids), t.replace("-", ""), (t if _TITLE_CODE.match(t) else None)
+
+
+async def exact_matches(term: str) -> list:
+    """Pages an identifier names exactly: a contract (its id, dashed or not, or its PIN),
+    or a civil-service title (its code). Each contract once, at its current row."""
+    forms = _id_forms(term)
+    if not forms:
+        return []
+    ids, epin, code = forms
+    out = []
+    # Indexed equality only (idx_contracts_contract_id, idx_contracts_epin): an
+    # unindexed OR branch would cost the whole table per keystroke.
+    contracts = await _rows(f"""
+        SELECT c.ctr_id, c.contract_id, c.contract_title, c.vendor_name
+        FROM ({contractgrain.current_sql("WHERE contract_id = $1 OR contract_id = $2 OR epin = $3 OR epin = $4", with_key=True)}) c
+        ORDER BY c.contract_key LIMIT 3
+    """, [ids[0], ids[-1], epin, ids[0]])
+    for r in contracts:
+        out.append({"title": r.get("contract_title") or r["contract_id"],
+                    "url": f"/procurement/contract/{r['ctr_id']}",
+                    "meta": " · ".join(x for x in [f"Contract {r.get('contract_id') or ''}".strip(), r.get("vendor_name")] if x),
+                    "contract_id": r.get("contract_id") or None,
+                    "type": "contracts", "type_label": "Contracts", "exact": True})
+    if code:
+        titles = await _rows("""SELECT DISTINCT ON ("Title Code") "Title Code" AS code, "Title Description" AS descr
+                                FROM nyccivilservicetitles WHERE "Title Code" = $1 LIMIT 1""", [code])
+        full = await titlenames.full_names(lambda sql: PostgresModelAsync.select_safe(sql, [])) if titles else {}
+        for r in titles:
+            out.append({"title": full.get(titlenames.pad(r["code"])) or r["descr"] or r["code"], "url": f"/t/{r['code']}",
+                        "meta": f"Civil Service Title · Code {r['code']}",
+                        "type": "titles", "type_label": "Civil Service Titles", "exact": True})
+    return out
+
+
 GROUPS_DEF = [
     ("organizations", "Organizations", _orgs),
     ("people", "People", _people),
@@ -358,12 +495,17 @@ GROUPS_DEF = [
     ("solicitations", "Solicitations", _solicitations),
     ("projects", "Capital Projects", _projects),
     ("schools", "Schools", _schools),
+    ("facilities", "Facilities", _facilities),
     ("notices", "Notices", _notices),
 ]
 
 # Typeahead surfaces only types that resolve to a real on-site detail page —
 # excludes solicitations (link to a list, not a row) and notices (external).
-SUGGEST_KEYS = {"organizations", "people", "titles", "contracts", "nycha_vendors", "projects", "schools"}
+SUGGEST_KEYS = {"organizations", "people", "titles", "contracts", "nycha_vendors", "projects", "schools", "facilities"}
+
+# The typeahead's round-robin order. Titles FIRST (owner, 2026-10-27): Google Analytics
+# shows civil-service titles and exams are about 60% of what real readers read.
+SUGGEST_ORDER = ["titles", "organizations", "people", "contracts", "nycha_vendors", "projects", "schools", "facilities"]
 
 
 def _prep(q: str):
@@ -371,30 +513,58 @@ def _prep(q: str):
     term = re.sub(r"\s+", " ", (q or "").replace("+", " ")).strip()
     if len(term) < 2:
         return None
-    return term, f"%{term}%", f"{term}%"
+    esc = _like_escape(term)
+    return term, f"%{esc}%", f"{esc}%"
+
+
+def _mark_incomplete(response, failed: list) -> bool:
+    """A search with a failed query goes out `no-store`, so neither Cloudflare nor a browser keeps
+    an answer missing a group (review 2026-11-14 M4). The groups that did answer are still served."""
+    if failed and response is not None:
+        response.headers["Cache-Control"] = "no-store"
+    return bool(failed)
+
+
+def _answer(body: dict, found: bool, failed: list, response):
+    """The answer, or a 503 `no-store` when a query FAILED and nothing was found (review M11, owner
+    2026-11-15: an internal failure is a 503 with `no-store`, never a 200 "no data"; the pattern is
+    districtdata._unavailable). An empty answer with a failed query cannot say "no matches": the
+    failed group may have held them. The body keeps its shape (`incomplete: true`), as reqOCE
+    decodes any status. A partial answer (something found) stays a 200, `no-store`, `incomplete`.
+    A table not built yet (a fresh environment) is not a failure (`_rows`)."""
+    body["incomplete"] = _mark_incomplete(response, failed)
+    if failed and not found:
+        return JSONResponse(status_code=503, content=body, headers={"Cache-Control": "no-store"})
+    return body
 
 
 @router.get("/get/search")
 async def global_search(q: str = Query("", description="search term"),
-                        type: str = Query("all")):
+                        type: str = Query("all"), response: Response = None):
     prep = _prep(q)
     if not prep:
         return {"query": (q or "").strip(), "total": 0, "groups": []}
     term, like, prefix = prep
 
     wanted = GROUPS_DEF if type == "all" else [g for g in GROUPS_DEF if g[0] == type]
-    results = await asyncio.gather(*(fn(like, term, prefix, PER_TYPE) for _, _, fn in wanted))
+    failed: list = []
+    _FAILED.set(failed)
+    exact, *results = await asyncio.gather(
+        exact_matches(term), *(fn(like, term, prefix, PER_TYPE) for _, _, fn in wanted))
 
     groups, total = [], 0
     for (key, label, _), res in zip(wanted, results):
         if res:
             total += len(res)
             groups.append({"type": key, "label": label, "count": len(res), "results": res})
-    return {"query": term, "total": total, "groups": groups}
+    # `exact`: pages the term names exactly; the /search page redirects when there is one.
+    # `incomplete`: a query failed, so a type may be missing — "no matches" cannot be told apart.
+    return _answer({"query": term, "total": total, "groups": groups, "exact": exact},
+                   bool(total or exact), failed, response)
 
 
 @router.get("/get/search/suggest")
-async def suggest(q: str = Query("", description="search term")):
+async def suggest(q: str = Query("", description="search term"), response: Response = None):
     """Navbar typeahead: a single flat, ranked list capped at SUGGEST_TOTAL.
 
     Each type contributes up to SUGGEST_PER_TYPE rows; we then interleave in
@@ -405,9 +575,12 @@ async def suggest(q: str = Query("", description="search term")):
         return {"query": (q or "").strip(), "suggestions": []}
     term, like, prefix = prep
 
-    wanted = [(key, label, fn) for key, label, fn in GROUPS_DEF if key in SUGGEST_KEYS]
-    results = await asyncio.gather(
-        *(fn(like, term, prefix, SUGGEST_PER_TYPE) for _, _, fn in wanted))
+    wanted = sorted(((key, label, fn) for key, label, fn in GROUPS_DEF if key in SUGGEST_KEYS),
+                    key=lambda g: SUGGEST_ORDER.index(g[0]))
+    failed: list = []
+    _FAILED.set(failed)
+    exact, *results = await asyncio.gather(
+        exact_matches(term), *(fn(like, term, prefix, SUGGEST_PER_TYPE) for _, _, fn in wanted))
 
     # Tag each row with its type, then round-robin across types so no single
     # type crowds out the rest before the total cap is hit.
@@ -415,7 +588,9 @@ async def suggest(q: str = Query("", description="search term")):
     for (key, label, _), res in zip(wanted, results):
         buckets.append([{**row, "type": key, "type_label": label} for row in res])
 
-    suggestions = []
+    suggestions = list(exact)                       # an exact identifier leads
+    seen = {x["url"] for x in exact}
+    buckets = [[r for r in b if r["url"] not in seen] for b in buckets]
     for i in range(SUGGEST_PER_TYPE):
         for bucket in buckets:
             if i < len(bucket):
@@ -425,4 +600,4 @@ async def suggest(q: str = Query("", description="search term")):
         if len(suggestions) >= SUGGEST_TOTAL:
             break
 
-    return {"query": term, "suggestions": suggestions}
+    return _answer({"query": term, "suggestions": suggestions}, bool(suggestions), failed, response)

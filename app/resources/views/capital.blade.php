@@ -2,8 +2,7 @@
 
 
 @section('head')
-	<meta name="description" content="NYC Capital Projects - Open Data Driven Profiles by NYC Databook." />
-	<meta rel="canonical" href="{!! route('capital') !!}" />
+	<meta name="description" content="NYC Capital Projects - Open Data Driven Profiles by Databook NYC." />
 @endsection
 
 
@@ -13,19 +12,27 @@
 
 @section('content')
 
+{{-- ============ STORYSCROLLER ============
+     Full-bleed editorial introduction (design_handoff_capital_storyscroller),
+     opening the page above the Overview tiles, exactly as the Digital Services
+     Overview opens with its storyboard. Deliberately outside the
+     .inner_container below — every beat is full-width and centres its own
+     column. Its figures are read from the same `$capital` payload the tiles
+     use, so the story and the tiles cannot disagree. --}}
+<div class="container">
+	<x-db.page-head title="Capital Projects"
+		description="How the City plans, budgets, commits and spends money on its infrastructure: roads, sewers, parks, schools and more, from NYC Open Data." />
+</div>
+@include('sub.capital-story', ['capital' => $capital ?? null])
 
 <div class="inner_container">
 
 	<div class="container">
 		<div class="row my-4">
 			<div class="col-md-12">
-				{{-- ⚠ A BARE <h1> IS A FONT SIZE. Every other capital page titles
-				     itself with `.db-profile-title` (30px at 1440, 24px at 390);
-				     this one rendered the browser default 36px at BOTH widths —
-				     the only capital page that never shrinks on a phone. Owner
-				     decision 2026-09-12: make it uniform. --}}
-				<h1 class="db-profile-title">New York City’s Capital Program</h1>
-				<p class="lead">Our city’s infrastructure – its roads, sewers, parks and schools – is funded and managed through the city’s capital program. This website uses NYC Open Data to explore the capital program’s four phases: Strategy, Budget, Commitments and Projects.</p>
+				{{-- The page's one <h1> is its header above (<x-db.page-head>, owner 2026-10-30). --}}
+				<h2>New York City’s Capital Program</h2>
+				<p class="lead">Our city’s infrastructure – its roads, sewers, parks and schools – is funded and managed through the city’s capital program. This website uses NYC Open Data to explore the capital program’s five stages: Strategy, Budget, Commitments, Projects and Spending.</p>
 
 			</div>
 		</div>	
@@ -35,12 +42,12 @@
 				<h2>Strategy</h2>
 				<p class="lead">The Mayor’s Office of Management & Budget (OMB) updates a <a href="https://data.cityofnewyork.us/dataset/Ten-Year-Capital-Strategy/b37a-3faw" target="_blank">10-Year Strategy</a> document every 2 years, organizing the plan by project types and categories.</p>
 				<div class="float-left mr-4 my-4">
-					<a href="{!! route('prjTypes') !!}" class="float-left no-underline">
+					<a href="{{ route('prjTypes') }}" class="float-left no-underline">
 						<span class="type-label">View Project Types</span>
 					</a>
 				</div>					
 				<div class="float-left mr-4 my-4">
-					<a href="{!! route('prjCategories') !!}" class="float-left no-underline">
+					<a href="{{ route('prjCategories') }}" class="float-left no-underline">
 						<span class="type-label">View Categories</span>
 					</a>
 				</div>					
@@ -50,7 +57,7 @@
 				<h2>Budget</h2>
 				<p class="lead">The Mayor submits an <a href="https://data.cityofnewyork.us/City-Government/Capital-Budget/46m8-77gv/" target="_blank">Executive Capital Budget</a> for approval by the City Council every year. This breaks the strategy into budget lines that will fund specific projects.</p>
 				<div class="float-left mr-4 my-4">
-					<a href="{!! route('budgetLines') !!}" class="float-left no-underline">
+					<a href="{{ route('budgetLines') }}" class="float-left no-underline">
 						<span class="type-label">View Budget Lines</span>
 					</a>
 				</div>					
@@ -60,7 +67,7 @@
 				<h2>Commitments</h2>
 				<p class="lead">OMB publishes a <a href="https://data.cityofnewyork.us/City-Government/Capital-Commitment-Plan/2cmn-uidm" target="_blank">Capital Commitment Plan</a> three times a year that schedules agency capital spending. These commitments make it possible for agencies to fund projects.</p>
 				<div class="float-left mr-4 my-4">
-					<a href="{!! route('prjCommitments') !!}" class="float-left no-underline">
+					<a href="{{ route('prjCommitments') }}" class="float-left no-underline">
 						<span class="type-label">View Commitments</span>
 					</a>
 				</div>					
@@ -90,13 +97,7 @@
 					$capSources = $cap['sources'] ?? [];
 
 					$fmtN = function ($v) { return is_numeric($v) ? number_format((float) $v) : '—'; };
-					$fmtB = function ($v) {
-						if (!is_numeric($v)) return 'Not published';
-						$v = (float) $v;
-						if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 1) . 'B';
-						if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-						return '$' . number_format($v);
-					};
+					$fmtB = fn ($v) => \App\Custom\Money::short($v, 'Not published');
 					// ⚠ The share is computed from the two served counts, never typed.
 					$schedN   = $capSched['with_published_schedule'] ?? null;
 					$projN    = $cap['projects'] ?? null;
@@ -240,7 +241,7 @@
 				@endif
 
 				<div class="float-left mr-4 my-4">
-					<a href="{!! route('projects') !!}" class="float-left no-underline">
+					<a href="{{ route('projects') }}" class="float-left no-underline">
 						<span class="type-label">View Capital Projects</span>
 					</a>
 				</div>
@@ -257,7 +258,7 @@
 		</div>
 		{{-- ⚠ THE "Our map uses data from …" LINE IS GONE (owner, 2026-09-11),
 		     AND IT WAS FOSSIL: this page has no map. Measured on the rendered
-		     page before removing it — no `mapboxgl`, no `#map_container`, no
+		     page before removing it — no `maplibregl`, no `#map_container`, no
 		     `<canvas>` anywhere in 48kB of HTML. It cited the two CPDB geometry
 		     datasets for a map that lives on other pages.
 		     ⚠ MY FIRST VERSION OF THIS COMMENT CLAIMED the provenance block
@@ -274,11 +275,12 @@
 
 
 <script type="text/javascript" language="javascript" src="https://cdn.datatables.net/rowgroup/1.1.4/js/dataTables.rowGroup.min.js"></script>
+<script src="{{ asset('js/capital-story.js') }}?v={{ filemtime(public_path('js/capital-story.js')) }}"></script>
 <script>
-	var datasets = {!! json_encode(array_values($datasets)) !!}
+	var datasets = {{ Js::from(array_values($datasets)) }}
 	$(document).ready(function () {
 
-		const globStats = {!! json_encode($globStats) !!};
+		const globStats = {{ Js::from($globStats) }};
 		globStatView(globStats);
 		
 		

@@ -1,0 +1,483 @@
+version: 1
+metadata:
+  name: Databook - passwordless sign-in and the databook-web client
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+# Everything the 2026-09-28 spike had to change by hand, as code
+# (docs/IDP-SPIKE-2026-09-28.md). Applying this to a FRESH Authentik must
+# reproduce the tested configuration exactly; nothing is set through the UI.
+#
+# ⚠⚠ THE TRAP THIS FILE EXISTS TO AVOID: in Authentik a policy that FAILS on a
+# stage binding SKIPS that stage and the flow continues. Denying the email stage
+# to reviewers therefore signed them in with nothing but a typed address
+# (measured in the spike: a `login` event with no email sent). Privileged users
+# are stopped by a DENY stage that runs for them, never by skipping a stage.
+entries:
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers: {path: custom/databook-enrollment.yaml}
+      required: true
+  # The sign-out flow the client below uses lives there.
+  - model: authentik_blueprints.metaapplyblueprint
+    attrs:
+      identifiers: {path: custom/databook-branding.yaml}
+      required: true
+
+  # ── Group sync: databook.nyc keeps these groups in step with its grants ──
+  # Roles live in Databook's own `grants` table (plan §4.2), but the deny stage
+  # below reads THESE groups, so granting reviewer/admin must add the person here
+  # or decision 17 (no email link for privileged users) is not enforced. The app
+  # does that through Authentik's API as this service account, which may look up
+  # users and groups and change membership of the two Databook groups. Since
+  # 2026-10-05 it may also read people's provider connections and passkeys and
+  # delete a connection: /my/account's "Disconnect" (Databook people are external
+  # users, so Authentik's own settings page refuses them). The app deletes only
+  # the signed-in person's own, and never their last way in (SigninMethods).
+  # ⚠ A GLOBAL permission goes in attrs.permissions (the Role serializer accepts
+  # it only in blueprint context). An entry-level `permissions:` list is
+  # OBJECT-level: measured, it granted nothing global and every user lookup 403'd.
+  - model: authentik_rbac.role
+    id: r-sync
+    identifiers: {name: databook-group-sync}
+    attrs:
+      permissions:
+        - authentik_core.view_user
+        - authentik_sources_oauth.view_useroauthsourceconnection
+        - authentik_sources_oauth.delete_useroauthsourceconnection
+        - authentik_stages_authenticator_webauthn.view_webauthndevice
+        # Invitations (owner, 2026-10-16): databook.nyc's /admin/people/invite makes one
+        # per invited address (fixed_data {email}, for the sign-up flow) and deletes it
+        # when withdrawn, resent or used. It finds the sign-up flow by slug (view_flow).
+        # ⚠ An invitation can skip the confirmation email ONLY for an address no account
+        # holds (databook-enrollment.yaml, p-invited): it cannot reach an existing account.
+        - authentik_stages_invitation.add_invitation
+        - authentik_stages_invitation.view_invitation
+        - authentik_stages_invitation.delete_invitation
+        - authentik_flows.view_flow
+        # The one-click sign-in link in a suggestion to answer (docs/QUESTIONS-ANSWER-FLOW-PLAN.md
+        # §8.1, databook-answer-link.yaml): databook.nyc asks for a user's recovery link at the
+        # click. ⚠ It reaches only the brand's recovery flow, databook-answer-link, which never
+        # signs in a privileged account; databook.nyc never asks for one for them either.
+        # ⚠ add_user too, measured in the harness (2026-11-15): Authentik's API checks a POST on
+        # a user (the recovery action) against add_user as well (rbac ObjectPermissions). It
+        # widens nothing that matters: this account already adds people to databook-admins.
+        - authentik_core.reset_user_password
+        - authentik_core.add_user
+  - model: authentik_core.user
+    id: u-sync
+    identifiers: {username: databook-group-sync}
+    attrs:
+      name: Databook group sync
+      type: service_account
+      path: databook
+      roles: [!KeyOf r-sync]
+  - model: authentik_core.token
+    identifiers: {identifier: databook-group-sync}
+    attrs:
+      user: !KeyOf u-sync
+      intent: api
+      expiring: false
+      key: !Env [DATABOOK_SYNC_TOKEN, ""]
+      description: databook.nyc keeps databook-reviewers/-admins in step with its grants
+
+  - model: authentik_core.group
+    id: g-reviewers
+    identifiers: {name: databook-reviewers}
+    permissions: &sync-perms
+      # ⚠ Fully qualified even here: a bare codename fails the whole blueprint.
+      - {role: !KeyOf r-sync, permission: authentik_core.view_group}
+      - {role: !KeyOf r-sync, permission: authentik_core.add_user_to_group}
+      - {role: !KeyOf r-sync, permission: authentik_core.remove_user_from_group}
+  - model: authentik_core.group
+    id: g-admins
+    identifiers: {name: databook-admins}
+    permissions: *sync-perms
+
+  # ── The sign-in flow: email → (deny if privileged) → emailed link → sign in ──
+  - model: authentik_flows.flow
+    id: flow
+    identifiers: {slug: default-authentication-flow}
+    attrs:
+      name: Databook sign-in
+      title: Sign in to Databook
+      designation: authentication
+      authentication: require_unauthenticated
+
+  # ── Passkeys (decision 17: how reviewers and admins sign in) ────────────────
+  # Set up by a signed-in person at /if/flow/databook-passkey-setup/ (linked from
+  # databook.nyc's /my/account); used from the sign-in page by passkey autofill
+  # (the identification stage's webauthn_stage). A passkey sign-in sets
+  # auth_method = "auth_webauthn_pwl", which the policies below read.
+  - model: authentik_flows.flow
+    id: flow-passkey-setup
+    identifiers: {slug: databook-passkey-setup}
+    attrs:
+      name: Databook passkey setup
+      title: Add a passkey
+      designation: stage_configuration
+      authentication: require_authenticated
+  - model: authentik_stages_authenticator_webauthn.authenticatorwebauthnstage
+    id: s-passkey-setup
+    identifiers: {name: databook-passkey-setup}
+    attrs:
+      friendly_name: Passkey
+      configure_flow: !KeyOf flow-passkey-setup
+      # Discoverable credentials, so the sign-in page can offer them by autofill
+      # without asking for an address first.
+      resident_key_requirement: required
+      user_verification: preferred
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-passkey-setup, stage: !KeyOf s-passkey-setup, order: 0}
+  - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+    id: s-passkey-validate
+    identifiers: {name: databook-passkey-validate}
+    attrs:
+      device_classes: [webauthn]
+      not_configured_action: deny
+      webauthn_user_verification: preferred
+
+  # An EXPLICIT "use a passkey" path beside autofill. Measured in the harness:
+  # with autofill alone the sign-in page shows only an email field, and a person
+  # who does not notice the browser's suggestion has no visible way to use their
+  # passkey. The identification stage links this flow (passwordless_flow).
+  - model: authentik_flows.flow
+    id: flow-passkey-signin
+    identifiers: {slug: databook-passkey-signin}
+    attrs:
+      name: Databook passkey sign-in
+      title: Sign in with a passkey
+      designation: authentication
+      authentication: require_unauthenticated
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-passkey-only
+    identifiers: {name: databook-signed-in-by-passkey}
+    attrs:
+      # The ONLY way past this flow's sign-in stage: a passkey the validate stage
+      # accepted (auth_method is set by Authentik, never by the browser).
+      expression: |
+        return request.context.get("auth_method") == "auth_webauthn_pwl"
+
+  - model: authentik_stages_identification.identificationstage
+    id: s-ident
+    identifiers: {name: default-authentication-identification}
+    attrs:
+      user_fields: [email]
+      enrollment_flow: !Find [authentik_flows.flow, [slug, databook-enrollment]]
+      show_matched_user: true
+      webauthn_stage: !KeyOf s-passkey-validate
+      passwordless_flow: !KeyOf flow-passkey-signin
+
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-privileged
+    identifiers: {name: databook-is-privileged}
+    attrs:
+      # Privileged AND about to use the email link. A passkey sign-in is exactly
+      # how a privileged person SHOULD arrive, so it is not denied.
+      expression: |
+        if request.context.get("auth_method") == "auth_webauthn_pwl":
+            return False
+        user = request.context.get("pending_user")
+        # ⚠ An address with no account arrives as an UNSAVED user (pk None):
+        # querying its groups raised, and the sign-in page said "Something went
+        # wrong" (2026-10-02). Not privileged; the no-account stage handles it.
+        if not user or not user.pk:
+            return False
+        return ak_is_group_member(user, name__in=["databook-reviewers", "databook-admins"])
+  # Skip the email-link stage for a passkey sign-in (a failing policy SKIPS the
+  # stage, which is what is wanted here). The sign-in gate below stays closed.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-not-passkey
+    identifiers: {name: databook-not-a-passkey-sign-in}
+    attrs:
+      expression: |
+        return request.context.get("auth_method") != "auth_webauthn_pwl"
+  # ── An address with no account: the same "check your inbox" page, a sign-up email ──
+  # Owner decision 2026-10-02: the sign-in page never says whether an address has
+  # an account. The identification stage passes an unknown address on as an
+  # UNSAVED user; the email stage cannot send to one (its token needs a saved
+  # user), which is what crashed. So the flow hands it to a RECOVERY-designated
+  # flow running the SAME email stage: for a recovery flow Authentik shows the
+  # identical page and sends nothing (authentik/stages/email/stage.py,
+  # send_email). Neutral copy, not a security boundary: the URL and the timing
+  # differ, and sign-up can already tell an existing address.
+  # (test_an_address_with_no_account_gets_the_same_page_and_a_sign_up_email)
+  #
+  # What it SENDS differs (owner, 2026-10-30): an address with no account gets a
+  # "create your Databook account" email, whose link opens sign-up with an
+  # invitation for exactly that address (?itoken=), so the confirmation email is
+  # skipped (databook-enrollment.yaml, p-invited). The policy below does it, bound
+  # ONLY in the no-account flow, beside the page's own unchanged stage.
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-invite-unknown
+    identifiers: {name: databook-invite-unknown-address}
+    attrs:
+      # ⚠⚠ ALWAYS returns True. A failing policy SKIPS its stage, and skipping the
+      # email stage here would change the page: every failure, refusal and limit
+      # ends in `return True` having sent nothing.
+      # ⚠ The invitation is the SAME kind databook.nyc's /admin/people/invite makes
+      # (AuthentikInvitations.php): fixed_data {email}, the sign-up flow only, and
+      # NOT single-use (Authentik deletes a single-use one when the flow merely
+      # starts, so a link opened by a mail scanner would be spent). Reuse reaches no
+      # one: the skip needs that no account holds the address, and the first sign-up
+      # makes one. It expires in 24 h; Authentik's expired-object cleanup deletes it.
+      # Limits (owner, 2026-10-30), in Authentik's cache (Redis): per address one
+      # email per 10 minutes and 3 per 24 hours; site-wide 30 per hour.
+      expression: |
+        try:
+            import hashlib
+            import time
+            from datetime import timedelta
+            from django.core.cache import cache
+            from django.core.validators import validate_email
+            from django.utils.timezone import now
+            from authentik.core.models import User
+            from authentik.flows.models import Flow
+            from authentik.stages.email.models import EmailStage
+            from authentik.stages.email.tasks import send_mails
+            from authentik.stages.email.utils import TemplateEmailMessage
+            from authentik.stages.invitation.models import Invitation
+
+            if request.context.get("auth_method") == "auth_webauthn_pwl":
+                return True
+            user = request.context.get("pending_user")
+            if not user or user.pk:
+                return True
+            addr = str(user.email or "").strip().lower()
+            validate_email(addr)
+            if User.objects.filter(email__iexact=addr).exists():
+                return True
+            key = "databook/signup-invite/" + hashlib.sha256(addr.encode()).hexdigest()
+            if cache.get(key + "/recent"):
+                ak_create_event("databook_signup_invite", sent=False, reason="10-minute limit", email=addr)
+                return True
+            cache.add(key + "/day", 0, 86400)
+            if cache.incr(key + "/day") > 3:
+                ak_create_event("databook_signup_invite", sent=False, reason="daily limit", email=addr)
+                return True
+            hour = "databook/signup-invite/site/" + str(int(time.time() // 3600))
+            cache.add(hour, 0, 3600)
+            if cache.incr(hour) > 30:
+                ak_create_event("databook_signup_invite", sent=False, reason="site-wide limit", email=addr)
+                return True
+            cache.set(key + "/recent", 1, 600)
+
+            # One open invitation per address: an earlier one is replaced.
+            Invitation.objects.filter(name__startswith="databook-signin-", fixed_data__email=addr).delete()
+            inv = Invitation.objects.create(
+                name="databook-signin-" + hashlib.sha256(addr.encode()).hexdigest()[:12] + "-" + str(int(time.time())),
+                flow=Flow.objects.get(slug="databook-enrollment"),
+                single_use=False,
+                expires=now() + timedelta(hours=24),
+                fixed_data={"email": addr},
+                created_by=User.objects.get(username="databook-group-sync"),
+            )
+            url = http_request.build_absolute_uri("/if/flow/databook-enrollment/?itoken=" + str(inv.invite_uuid))
+            stage = EmailStage.objects.get(name="default-authentication-email-magic-link")
+            send_mails(stage, TemplateEmailMessage(
+                subject="Create your Databook account",
+                to=[("", addr)],
+                template_name="databook-create-account.html",
+                template_context={"url": url, "expires": inv.expires},
+            ))
+            ak_create_event("databook_signup_invite", sent=True, email=addr, invitation=str(inv.invite_uuid))
+        except Exception as exc:
+            try:
+                ak_create_event("databook_signup_invite", sent=False, reason="error: " + str(exc)[:200])
+            except Exception:
+                pass
+        return True
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-no-account
+    identifiers: {name: databook-address-has-no-account}
+    attrs:
+      expression: |
+        if request.context.get("auth_method") == "auth_webauthn_pwl":
+            return False
+        user = request.context.get("pending_user")
+        return bool(user) and not user.pk
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-has-account
+    identifiers: {name: databook-address-has-an-account}
+    attrs:
+      expression: |
+        user = request.context.get("pending_user")
+        return bool(user and user.pk)
+  - model: authentik_flows.flow
+    id: flow-no-account
+    identifiers: {slug: databook-check-email}
+    attrs:
+      name: Databook sign-in (no account for the address)
+      title: Sign in to Databook
+      designation: recovery
+      authentication: require_unauthenticated
+  - model: authentik_stages_redirect.redirectstage
+    id: s-no-account
+    identifiers: {name: databook-to-check-email}
+    attrs:
+      mode: flow
+      target_flow: !KeyOf flow-no-account
+      keep_context: true
+
+  - model: authentik_stages_deny.denystage
+    id: s-deny
+    identifiers: {name: databook-deny-email-link-privileged}
+    attrs:
+      deny_message: "This account can't sign in with an email link. Go back and choose Google, GitHub or your passkey."
+
+  - model: authentik_stages_email.emailstage
+    id: s-link
+    identifiers: {name: default-authentication-email-magic-link}
+    attrs:
+      use_global_settings: true
+      token_expiry: minutes=15
+      subject: Your Databook sign-in link
+      # Its own email: this used to reuse the sign-up confirmation, so a returning
+      # person signing in was told to "Confirm Account".
+      template: databook-sign-in.html
+      activate_user_on_success: false
+      recovery_max_attempts: 5
+      recovery_cache_timeout: minutes=5
+  - model: authentik_policies_expression.expressionpolicy
+    id: p-verified
+    identifiers: {name: databook-mark-email-verified}
+  - model: authentik_stages_user_login.userloginstage
+    id: s-login
+    identifiers: {name: default-authentication-login}
+    # Owner, 2026-11-09: a sign-in lasts 30 days. Authentik's default (seconds=0) ended it
+    # when the browser closed, so people signed in again every day
+    # (test_every_sign_in_lasts_thirty_days).
+    attrs: {session_duration: days=30}
+
+  # The passkey sign-in flow: validate a discoverable passkey, then sign in, gated.
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow-passkey-signin, stage: !KeyOf s-passkey-validate, order: 10}
+  - model: authentik_flows.flowstagebinding
+    id: b-passkey-login
+    identifiers: {target: !KeyOf flow-passkey-signin, stage: !KeyOf s-login, order: 20}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-passkey-login, policy: !KeyOf p-passkey-only, order: 0}
+
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-ident, order: 10}
+  - model: authentik_flows.flowstagebinding
+    id: b-deny
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-deny, order: 15}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true, policy_engine_mode: any}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-deny, policy: !KeyOf p-privileged, order: 0}
+  - model: authentik_flows.flowstagebinding
+    id: b-no-account
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-no-account, order: 18}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-no-account, policy: !KeyOf p-no-account, order: 0}
+  - model: authentik_flows.flowstagebinding
+    id: b-link
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-link, order: 20}
+    # ⚠ ALL: the default mode is ANY, which would run the link for an address
+    # with no account because it is "not a passkey sign-in".
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true, policy_engine_mode: all}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-link, policy: !KeyOf p-not-passkey, order: 0}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-link, policy: !KeyOf p-has-account, order: 1}
+  # The no-account flow: the same email stage, which sends nothing there. The
+  # create-account email is sent by the policy on this binding as the stage is
+  # reached (re-evaluated stage policies run uncached, flows/markers.py), and the
+  # policy always passes, so the stage, and the page, always run.
+  - model: authentik_flows.flowstagebinding
+    id: b-check-email
+    identifiers: {target: !KeyOf flow-no-account, stage: !KeyOf s-link, order: 10}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-check-email, policy: !KeyOf p-invite-unknown, order: 0}
+  - model: authentik_flows.flowstagebinding
+    id: b-login
+    identifiers: {target: !KeyOf flow, stage: !KeyOf s-login, order: 100}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf b-login, policy: !KeyOf p-verified, order: 0}
+
+  # No passwords anywhere (owner decision 8): the default flow ships with a
+  # password stage and an MFA-validation stage bound; both are removed.
+  - model: authentik_flows.flowstagebinding
+    state: absent
+    identifiers:
+      target: !KeyOf flow
+      stage: !Find [authentik_stages_password.passwordstage, [name, default-authentication-password]]
+  - model: authentik_flows.flowstagebinding
+    state: absent
+    identifiers:
+      target: !KeyOf flow
+      stage: !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, default-authentication-mfa-validation]]
+
+  # ── The databook.nyc client ─────────────────────────────────────────────────
+  - model: authentik_providers_oauth2.oauth2provider
+    id: prov-web
+    identifiers: {name: databook-web}
+    attrs:
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      # ⚠ The FULL logout flow (a UserLogoutStage), not the provider one. Measured
+      # 2026-09-30 in deploy/authentik/dev: `default-provider-invalidation-flow`
+      # has NO stages. It ends only this application's session and leaves the
+      # IdP session alive, so the next visit to /sign-in signed straight back in
+      # without a prompt. The plan's rule is "signing out anywhere signs out
+      # everywhere" (§4.1), which needs the IdP session itself to end.
+      # databook-sign-out (databook-branding.yaml): the full logout, then home to
+      # databook.nyc instead of stranding the person on the IdP's sign-in page.
+      invalidation_flow: !Find [authentik_flows.flow, [slug, databook-sign-out]]
+      client_type: confidential
+      client_id: databook-web
+      client_secret: !Env [DATABOOK_WEB_CLIENT_SECRET, ""]
+      # ⚠ One issuer for every client (plan §4.1). Authentik's default is one
+      # issuer PER APPLICATION, which every stored identity would then depend on.
+      issuer_mode: global
+      # ⚠ This release rejects the authorization-code flow unless it is listed.
+      grant_types: [authorization_code, refresh_token]
+      redirect_uris:
+        - {matching_mode: strict, url: !Env [DATABOOK_WEB_REDIRECT, "https://databook.nyc/auth/callback"]}
+      logout_method: backchannel
+      logout_uri: !Env [DATABOOK_WEB_BACKCHANNEL, "https://databook.nyc/auth/backchannel-logout"]
+      # ⚠ The user's UUID, not the default hashed id: the group sync looks the
+      # user up by `sub` (GET /core/users/?uuid=), and a hashed id cannot be
+      # looked up. A UUID is not personal data.
+      sub_mode: user_uuid
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [name, "authentik default OAuth Mapping: OpenID 'openid'"]]
+        - !Find [authentik_providers_oauth2.scopemapping, [name, "authentik default OAuth Mapping: OpenID 'profile'"]]
+        - !Find [authentik_providers_oauth2.scopemapping, [name, databook-email-verified]]
+        - !Find [authentik_providers_oauth2.scopemapping, [name, databook-profile]]
+        # A refresh token, so the app renews its hour-long access token without signing the
+        # person out (App\Http\Middleware\LoadIdentity). Authentik issues one only for this
+        # scope; it dies with the IdP session, so signing out still ends it.
+        - !Find [authentik_providers_oauth2.scopemapping, [name, "authentik default OAuth Mapping: OpenID 'offline_access'"]]
+  - model: authentik_core.application
+    id: app-web
+    identifiers: {slug: databook-web}
+    attrs:
+      name: Databook
+      provider: !KeyOf prov-web
+      # Where Authentik sends a signed-in person who reaches its own "/" or
+      # /if/user/ (via the brand's default_application below). Through /sign-in,
+      # not straight to /my/account: the account page reads sign-in methods from
+      # the token, so after adding a passkey it still said "Add a passkey". The
+      # IdP session is live, so /sign-in returns at once with a fresh token.
+      meta_launch_url: !Format ["%ssign-in?return=/my/account", !Env [DATABOOK_WEB_HOME, "https://databook.nyc/"]]
+  # ⚠ Every Databook person is an EXTERNAL user, and Authentik's /if/user/ refuses
+  # them: "Permission denied. Interface can only be accessed by internal users".
+  # A flow that ends without a `next` (adding a passkey does) lands on "/", which
+  # sends them there: the owner's first passkey, 2026-10-02, was saved and then
+  # landed on that page. With a default application, "/" and /if/user/ send an
+  # external user to its launch URL instead (authentik/core/views/interface.py).
+  # NOT a redirect stage at the end of the passkey flow: a redirect challenge
+  # leaves that flow's plan in the session, and end-session then answers an empty
+  # 200, so sign-out stalled (measured in the harness).
+  # The brand itself is databook-branding.yaml's (applied first, above); a
+  # blueprint leaves the fields it omits as they were, so this sets one field.
+  # (test_external_people_who_reach_authentiks_home_land_on_my_account)
+  - model: authentik_brands.brand
+    identifiers: {domain: authentik-default}
+    attrs:
+      default_application: !KeyOf app-web

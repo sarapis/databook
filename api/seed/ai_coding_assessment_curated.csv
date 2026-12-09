@@ -1,0 +1,16 @@
+unit,unit_kind,publisher,product_line,verdict,kind,oss_base,scope_notes,evidence
+# REVIEWED AI-CODING ASSESSMENTS (docs/OPPORTUNITIES-PLAN.md ruling 2; modules/assessmentunit).
+#
+# Could a small City team build and maintain this with AI coding tools -- forms, case
+# tracking, dashboards, simple workflows; not platforms or regulated systems of record --
+# including by customising a good open-source alternative for the City's use case?
+#
+# The classifier (api/classify_ai_coding.py) proposes one per unit, shown marked AI. A
+# reviewer confirms or corrects it in the Workspace task `ai-coding`; the decision applies
+# live and lands here through the daily seed PR. build_license_procurement.py reloads this
+# file on every run. One row per unit (the product line of a publisher with several, else
+# the publisher; same columns as license_replacement_candidates.csv's unit columns).
+#
+# verdict   strong | possible | no
+# kind      build-fresh | customise-open-source | "" (verdict no)
+# oss_base  the open-source base a customise-open-source verdict starts from

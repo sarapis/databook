@@ -15,22 +15,28 @@
 
 @section('content')
 @php
-    $fmtM = function ($v) {
-        $v = (float) $v;
-        if ($v >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-        if ($v >= 1000000)    return '$' . number_format($v / 1000000, 1) . 'M';
-        if ($v >= 1000)       return '$' . number_format($v / 1000, 0) . 'K';
-        return '$' . number_format($v, 0);
-    };
+    $fmtM = \App\Custom\Money::short(...);
+    // The states map's data (owner, 2026-09-30): vendor count per state name, money and
+    // the largest names for the tooltip. ⚠ Read by @section('scripts'), so set HERE, in
+    // the unconditional top block; built here so the script derives nothing.
+    $vendorLocMap = [];
+    foreach ((is_array($vendorLoc ?? null) ? ($vendorLoc['states'] ?? []) : []) as $b) {
+        $vendorLocMap[$b['name']] = ['vendors' => (int) $b['vendors'], 'committed' => (float) $b['committed'],
+                                     'top' => array_map(function ($t) { return $t['vendor_name']; }, $b['top_vendors'] ?? [])];
+    }
 @endphp
 <div class="inner_container">
     <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
 
+        {{-- Inside its project site the top menu's Home is the way back (decision 26). --}}
+        @if (empty($siteFrame))
         <a href="{{ route('research.digital-reform') }}" class="db-btn db-btn-ghost db-btn-sm mb-2"><i class="bi bi-arrow-left"></i> Digital Services</a>
+        @endif
         <h1>Vendors</h1>
+        @include('project-site._citing')
         <p class="db-page-lead">
             The {{ number_format($vendors['total'] ?? 0) }} companies holding at least one
-            <strong>confirmed technology contract</strong>, ranked by <strong>awarded</strong> value.
+            <strong>contract classified as technology</strong>, ranked by <strong>awarded</strong> value.
         </p>
         @include('sub.analysis-tag')
         @include('sub.digital-scope-note', ['scope' => $scope ?? []])
@@ -41,9 +47,9 @@
             @include('procurement.partials.vendors-book')
         </div>
         {{-- ⚠ The top-5 tiles that sat here are gone: the band's "Largest by
-             awarded value" list is the same ranking, eight deep. --}}
-        <details class="lic-more mb-4" style="max-width: 80ch;">
-            <summary>Why awarded value, not payments</summary>
+             committed value" list is the same ranking, eight deep. --}}
+        <details class="lic-more mb-4">
+            <summary>Why committed value, not payments</summary>
             <p class="lic-sub mb-0 mt-1">
                 A vendor holding master agreements is paid under the purchase orders agencies raise
                 against them, which carry their own contract ids. Ranking by payments would push
@@ -71,7 +77,7 @@
                      at "100% digital". The honest columns are the confirmed ones. --}}
                 <p class="text-muted mb-3" style="font-size: var(--db-text-sm);">
                     Technology contracts only, not a vendor&rsquo;s whole City book. <em>Sells</em>
-                    lists the product families a reseller carries.
+                    lists the publishers a reseller carries.
                 </p>
             </div>
             <div class="table-responsive">
@@ -90,7 +96,7 @@
                             </th>
                             <th class="db-num">
                                 <a href="{{ request()->fullUrlWithQuery(['vendor_sort' => 'amount', 'vendor_order' => ($vendorSort == 'amount' && $vendorOrder == 'asc') ? 'desc' : 'asc']) }}#digital-vendors" class="text-decoration-none text-dark">
-                                    Technology value @if($vendorSort == 'amount'){!! $vendorOrder == 'asc' ? '&uarr;' : '&darr;' !!}@endif
+                                    Committed @if($vendorSort == 'amount'){!! $vendorOrder == 'asc' ? '&uarr;' : '&darr;' !!}@endif
                                 </a>
                             </th>
                             <th class="db-num">Agencies</th>
@@ -112,14 +118,14 @@
                                 @endif
                             </td>
                             <td class="db-num">{{ number_format($vendor['contract_count'] ?? 0) }}</td>
-                            <td class="db-num">{{ $fmtM($vendor['total_awarded'] ?? 0) }}</td>
+                            <td class="db-num">{{ $fmtM($vendor['total_awarded'] ?? 0) }}@if ((float) ($vendor['total_ceiling'] ?? 0) > 0)<div class="small text-muted" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}">+ {{ $fmtM($vendor['total_ceiling']) }} registered amount</div>@endif</td>
                             <td class="db-num">{{ number_format($vendor['agencies'] ?? 0) }}</td>
                             <td class="small">
                                 @if($sellsTotal > 0)
                                     {{ implode(', ', $sells) }}
                                     @if($sellsTotal > count($sells))
                                         <span class="text-muted">and {{ number_format($sellsTotal - count($sells)) }} more
-                                        ({{ number_format($sellsTotal) }} product families in total)</span>
+                                        ({{ number_format($sellsTotal) }} publishers in total)</span>
                                     @endif
                                 @else
                                     <span class="text-muted">No licensed products &mdash; services, hardware or telecom</span>
@@ -149,13 +155,144 @@
             @endif
         </div>
 
+        {{-- ================= WHERE VENDORS ARE BASED (owner, 2026-09-30) =================
+             By headquarters: US states by the company the City PAYS, countries by its
+             ultimate PARENT. Each location is a hand edit, else grounded research with
+             citations (research_vendor_hq.py), else the address the vendor registered in
+             PASSPort; `sources` says how many of each. Money is the table's own: committed,
+             with master-agreement ceilings stated apart and never added. --}}
+        @php
+            $vl = is_array($vendorLoc ?? null) ? $vendorLoc : null;
+            $vlStates = $vl['states'] ?? [];
+            $vlCountries = $vl['countries'] ?? [];
+            $vlSrc = $vl['sources'] ?? [];
+            $vlTop = function ($b) {
+                $names = array_map(function ($t) { return $t['vendor_name']; }, $b['top_vendors'] ?? []);
+                return count($names) ? 'Largest by committed value: ' . implode('; ', $names) . '.' : '';
+            };
+            $vlCeil = function ($b) use ($fmtM) {
+                return ((float) ($b['ceiling'] ?? 0)) > 0
+                    ? 'Not included: ' . $fmtM($b['ceiling']) . ' registered amount on master agreements. ' . \App\Custom\AuthorizedLimit::DEFINITION
+                    : '';
+            };
+            // Composed here: a Blade directive glued to the word before it is not compiled.
+            $vlRest = number_format($vlSrc['passport'] ?? 0) . ' use the address registered in PASSPort'
+                . (($vlSrc['curated'] ?? 0) > 0 ? ', ' . number_format($vlSrc['curated']) . ' are hand-edited' : '')
+                . (($vlSrc['unknown'] ?? 0) > 0 ? ', and ' . number_format($vlSrc['unknown']) . ' are not known' : '') . '.';
+        @endphp
+        @include('procurement.partials.licenses-by', ['licBy' => $licBy ?? [], 'which' => 'vendor'])
+        <div class="mb-5" id="vendor-locations">
+            <h2 class="lic-h2"><i class="bi bi-geo-alt"></i> Where vendors are based</h2>
+            @if($vl)
+                <p class="lic-sub mb-3">
+                    By headquarters: the map and the states table count the company the City pays; the countries
+                    table counts its ultimate parent, so a US arm of a foreign firm is counted abroad there.
+                    {{ number_format($vlSrc['researched'] ?? 0) }} of {{ number_format($vl['vendors'] ?? 0) }} locations are
+                    <span class="db-badge db-badge-neutral">AI-researched</span> with cited sources{!! \App\Custom\HelpIcon::info('Each researched location comes from a web search with citations; an answer the search did not support is discarded, never guessed. Where there is none, the address the vendor registered with the City in PASSPort is used, which can be a branch office. A hand edit always wins.') !!};
+                    {{ $vlRest }}
+                </p>
+                <div class="row g-3">
+                    <div class="col-lg-7">
+                        <div class="db-chart-card h-100">
+                            <div class="db-chart-head"><span class="db-chart-title">Vendor headquarters by state</span></div>
+                            <div class="db-chart-body" style="height: 380px;"><canvas id="vendorStateMap" aria-label="Map of US states shaded by how many of the City's technology vendors are headquartered there"></canvas></div>
+                            <p class="ds-chart-note">Shaded by the number of vendors headquartered in each state (a log scale, so New York does not wash out the rest). Hover or tap a state for its vendors and committed value.</p>
+                        </div>
+                    </div>
+                    <div class="col-lg-5">
+                        <div class="db-table-wrap h-100">
+                            <table class="db-table db-dt" id="vendorStateTable">
+                                <thead><tr><th>State</th><th class="lic-num">Vendors</th>
+                                    <th class="lic-num">Committed{!! \App\Custom\HelpIcon::info('What the ordinary contracts of the vendors headquartered there obligate. ' . \App\Custom\AuthorizedLimit::DEFINITION) !!}</th></tr></thead>
+                                <tbody>
+                                @foreach($vlStates as $b)
+                                    <tr>
+                                        <td>{{ $b['name'] }}{!! \App\Custom\HelpIcon::info($vlTop($b)) !!}</td>
+                                        <td class="lic-num" data-order="{{ (int) $b['vendors'] }}">{{ number_format($b['vendors']) }}</td>
+                                        <td class="lic-num" data-order="{{ (int) $b['committed'] }}">{{ $fmtM($b['committed']) }}{!! \App\Custom\HelpIcon::info($vlCeil($b)) !!}</td>
+                                    </tr>
+                                @endforeach
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <div class="db-table-wrap mt-3">
+                    <div class="px-3 pt-3"><h3 class="lic-h2" style="font-size: var(--db-text-base);">By country of the parent company</h3></div>
+                    <table class="db-table db-dt" id="vendorCountryTable">
+                        <thead><tr><th>Country</th><th class="lic-num">Vendors</th><th class="lic-num">Contracts</th>
+                            <th class="lic-num">Committed{!! \App\Custom\HelpIcon::info('What the ordinary contracts of those vendors obligate. ' . \App\Custom\AuthorizedLimit::DEFINITION) !!}</th></tr></thead>
+                        <tbody>
+                        @foreach($vlCountries as $b)
+                            <tr>
+                                <td>{{ $b['name'] }}{!! \App\Custom\HelpIcon::info($vlTop($b)) !!}</td>
+                                <td class="lic-num" data-order="{{ (int) $b['vendors'] }}">{{ number_format($b['vendors']) }}</td>
+                                <td class="lic-num" data-order="{{ (int) $b['contracts'] }}">{{ number_format($b['contracts']) }}</td>
+                                <td class="lic-num" data-order="{{ (int) $b['committed'] }}">{{ $fmtM($b['committed']) }}{!! \App\Custom\HelpIcon::info($vlCeil($b)) !!}</td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @else
+                <p class="text-muted">Vendor locations are not available right now.</p>
+            @endif
+        </div>
+
     </div> <!-- /.container -->
 </div> <!-- /.inner_container -->
 @endsection
 
 @section('scripts')
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+@include('sub.chartjs')
+{{-- The states map (owner, 2026-09-30): the choropleth plugin and the US shapes, both from jsdelivr. --}}
+<script src="https://cdn.jsdelivr.net/npm/chartjs-chart-geo@4"></script>
 <script>
+document.addEventListener('DOMContentLoaded', function () {
+    var el = document.getElementById('vendorStateMap');
+    var byState = @json($vendorLocMap ?? []);
+    if (!el || !window.Chart || !window.ChartGeo) { return; }
+    var money = function (v) { return window.DBChart ? DBChart.money(v) : ('$' + Math.round(v)); };
+    fetch('https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json').then(function (r) { return r.json(); }).then(function (us) {
+        var nation = ChartGeo.topojson.feature(us, us.objects.nation).features[0];
+        var states = ChartGeo.topojson.feature(us, us.objects.states).features;
+        new Chart(el, {
+            type: 'choropleth',
+            data: {
+                labels: states.map(function (d) { return d.properties.name; }),
+                datasets: [{
+                    label: 'Vendors headquartered',
+                    outline: nation,
+                    // ⚠ A state with no vendor is NaN, drawn in the neutral "missing" colour:
+                    // a log scale has no place for zero.
+                    data: states.map(function (d) {
+                        var s = byState[d.properties.name];
+                        return { feature: d, value: s ? s.vendors : NaN };
+                    })
+                }]
+            },
+            options: {
+                showOutline: true,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: { label: function (c) {
+                        var s = byState[c.raw.feature.properties.name];
+                        if (!s) { return c.raw.feature.properties.name + ': no vendors'; }
+                        var out = [c.raw.feature.properties.name + ': ' + s.vendors + (s.vendors === 1 ? ' vendor' : ' vendors'),
+                                   money(s.committed) + ' committed'];
+                        if (s.top.length) { out.push('Largest: ' + s.top.join('; ')); }
+                        return out;
+                    } } }
+                },
+                scales: {
+                    projection: { axis: 'x', projection: 'albersUsa' },
+                    color: { axis: 'x', type: 'colorLogarithmic', interpolate: 'blues', missing: '#eef0f3',
+                             legend: { position: 'bottom-right', align: 'right' } }
+                }
+            }
+        });
+    }).catch(function () { el.closest('.db-chart-card').querySelector('.ds-chart-note').textContent = 'The map could not load; the table beside it has every state.'; });
+});
 document.addEventListener('DOMContentLoaded', function () {
     if (!window.Chart) { return; }
     if (window.DBChart) { DBChart.apply(Chart); }

@@ -59,6 +59,61 @@ class DistrictName
         'nta' => 'Neighborhoods (NTA)',
     ];
 
+    /**
+     * The district types Databook has its OWN pages for, ONE list: every boundary set since
+     * 2026-11-12 (Phase 3 of docs/MAP-CONVERGENCE-PLAN.md; pinned equal to district_types.json).
+     * LEGACY are the original /districts pages (Districts::main); the rest are DistrictPage's.
+     * No link ever sends a reader to map.databook.nyc (owner, 2026-11-12).
+     */
+    const PAGES = ['bb', 'cd', 'cc', 'nta', 'sd', 'pp', 'fb', 'dsny', 'hc', 'sa', 'ss', 'nycongress', 'ed', 'bid', 'zipcode', 'ct'];
+    const LEGACY = ['cd', 'cc', 'nta', 'sd'];
+
+    private static ?array $defs = null;
+
+    /** The 16 sets' one definition (resources/data/district_types.json; api/seed holds the same file). */
+    public static function defs(): array
+    {
+        return self::$defs ??= json_decode(file_get_contents(resource_path('data/district_types.json')), true)['types'];
+    }
+
+    /** The routes' `{type}` patterns: the original pages', and the rest. */
+    public static function legacyPattern(): string
+    {
+        return '^(' . implode('|', self::LEGACY) . ')$';
+    }
+
+    /** Every type: the one `/d/{type}-{id}_{slug}` route's pattern. */
+    public static function pagesPattern(): string
+    {
+        return '^(' . implode('|', self::PAGES) . ')$';
+    }
+
+    /** One shape's name from its file's properties, by its type's template ("Police Precinct 75"). */
+    public static function shapeName($type, array $props): string
+    {
+        $p = array_map(fn ($v) => trim((string) $v), $props);
+        $p['nameCol'] = str_replace('?', ' ', $p['nameCol'] ?? '');
+        if ($type === 'bb')
+            $p['borough'] = ['New York' => 'Manhattan', 'Kings' => 'Brooklyn', 'Richmond' => 'Staten Island'][$p['nameCol']] ?? $p['nameCol'];
+        if ($type === 'cd' && ($cd = self::cdName($p['nameCol'])) !== null)
+            return $cd;
+        $name = preg_replace_callback('/\{(\w+)\}/', fn ($m) => $p[$m[1]] ?? '', self::defs()[$type]['name'] ?? '{nameCol}');
+        return trim(str_replace(' ()', '', $name));
+    }
+
+    /** A district's own page, or null when Databook has none for its type. */
+    public static function href($type, $id, $label = null): ?string
+    {
+        $type = strtolower((string) $type);
+        $id = trim((string) $id);
+        if ($id === '' || !in_array($type, self::PAGES, true))
+            return null;
+        $one = in_array($type, self::LEGACY, true) ? rtrim(self::PREFIX[$type] ?? $type) : (self::defs()[$type]['one'] ?? $type);
+        $slug = \Illuminate\Support\Str::slug(($label ?? $one) . ' ' . $id);
+        $p = ['type' => $type, 'id' => $id, 'dslug' => $slug !== '' ? $slug : $type];
+        return route('district', $p);
+    }
+
     /** The unit, for a count: "4 community districts". */
     const UNIT = [
         'cd'  => ['community district', 'community districts'],
@@ -98,11 +153,25 @@ class DistrictName
         'SI' => 'Staten Island',
     ];
 
-    /** The district's published name, byte-identical to its own page title. */
+    /** The district's published name, byte-identical to its own page title. A REAL community district is named
+     *  with its borough, "Manhattan Community District 7" for 107 (owner, 2026-12-03; district_types.json's
+     *  `boroughs`, the rule api/modules/districtgeo.cd_name shares); any other cd code keeps "Community District 213". */
     public static function name($type, $id)
     {
         $type = strtolower((string) $type);
+        if ($type === 'cd' && ($cd = self::cdName($id)) !== null)
+            return $cd;
         return (self::PREFIX[$type] ?? '') . (string) $id;
+    }
+
+    /** "Brooklyn Community District 2" for 302, or null when the code is not a real community district. */
+    public static function cdName($id): ?string
+    {
+        $c = trim((string) $id);
+        $b = self::defs()['cd']['boroughs'][substr($c, 0, 1)] ?? null;
+        if (!$b || !preg_match('/^[1-5]\d\d$/', $c) || (int) substr($c, 1) < 1 || (int) substr($c, 1) > $b[1])
+            return null;
+        return $b[0] . ' Community District ' . (int) substr($c, 1);
     }
 
     /**
@@ -126,7 +195,10 @@ class DistrictName
     {
         $name = self::name($type, $id);
         $boro = self::borough($type, $id);
-        return $boro ? "{$name} ({$boro})" : $name;
+        // A real community district already names its borough; adding "(Manhattan)" would say it twice.
+        if ($boro === null || (strtolower((string) $type) === 'cd' && self::cdName($id) !== null))
+            return $name;
+        return "{$name} ({$boro})";
     }
 
     /** "4 community districts" / "1 neighborhood". */

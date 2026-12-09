@@ -1,0 +1,19 @@
+# Hand edits to where a Digital Services vendor is headquartered (owner, 2026-09-30).
+# A row here WINS over research_vendor_hq.py and over PASSPort's registered address.
+# key: the PASSPort supplier id (as the Vendors page links it), or name:<A-Z0-9 of the name>.
+# company_*: the company the City pays (the states map); parent_country: its ultimate parent (the countries table).
+key,vendor_name,company_city,company_state,company_country,parent_country,note
+2005368,Ameelio Emerge Public Benefit Corporation,Bridgeport,Connecticut,United States,United States,"Review 2026-10-01: the PBC (Emerge Career) is at 1019 Main St, Bridgeport; no source puts it in New York (ctpublic.org 2025-08-15)"
+1892616,BABATEK INC,New York,New York,United States,United States,"Review 2026-10-01: SAM entity record Staten Island, D&B HQ New York, NYC-certified MWBE; North Brunswick NJ is a PPP-loan branch address"
+1633315,"JHK ENGINEERING, P.C.",New York,New York,United States,Singapore,"Review 2026-10-01: a NY professional corporation, principal office 33 Whitehall St; Hummelstown PA was TransCore's; ST Engineering (Singapore) owns TransCore since 2022-03-18"
+1864736,K SYSTEMS SOLUTIONS LLC,Kearny,New Jersey,United States,United States,"Review 2026-10-01: every address found is in Hudson County NJ (D&B: Harrison, next to Kearny); NYC is its branding only"
+1649863,"Law Enforcement Systems, LLC",Horseheads,New York,United States,United States,"Review 2026-10-01: principal office 325 Daniel Zenker Dr, Horseheads; Milwaukee is the parent Duncan Solutions'"
+1750318,MEDSPHERE SYSTEMS CORPORATION,Carlsbad,California,United States,United States,"Review 2026-10-01: CareCloud bought Medsphere's ASSETS (2025-08-22), not the corporation; Somerset NJ is CareCloud's HQ"
+1945628,NEW HORIZONS LEARNING LLC,New Braunfels,Texas,United States,United States,"Review 2026-10-01: the entity's own contract filing gives 707 Landa St, New Braunfels; Boston is the parent Educate 360's"
+1645224,"OPUS INSPECTION, INC",East Granby,Connecticut,United States,United States,"Review 2026-10-01: city right; Opus Group AB was taken private in 2020 by Searchlight Capital Partners (New York), so the ultimate parent is US"
+1851773,PEER CONSULTING RESOURCES INC,Princeton,New Jersey,United States,United States,"Review 2026-10-01: corporate office 20 Jefferson Plaza, Princeton; New York is a branch"
+1629459,PIVOTPOINT SECURITY INC,Hamilton,New Jersey,United States,United States,"Review 2026-10-01: HQ 957 Route 33, Hamilton (Hamilton Square) NJ; CBIZ acquired it 2023-06-01; no source supports Melville NY"
+1625695,CROWN CASTLE FIBER LLC,Boulder,Colorado,United States,United States,"Review 2026-10-01: Zayo closed its purchase of Crown Castle's fiber business 2026-05-01 and is headquartered in Boulder; no source gives Denver (low: nothing names the LLC's own post-close HQ)"
+1652540,TIME WARNER CABLE NEW YORK CITY LLC,Saint Louis,Missouri,United States,United States,"Review 2026-10-01: now Spectrum New York Metro LLC; its FCC licensee address is 12405 Powerscourt Dr, St. Louis (as PASSPort); Stamford is the parent Charter's HQ"
+1752737,SPRINT SOLUTIONS INC,Overland Park,Kansas,United States,United States,"Review 2026-10-01: Bellevue is the parent T-Mobile's HQ; Overland Park is Sprint's HQ (as PASSPort) and T-Mobile's second (low: no entity-specific source)"
+1831075,IDEMIA IDENTITY & SECURITY USA LLC,Reston,Virginia,United States,United States,"Review 2026-10-01: city right; IDEMIA Group (France) is owned by Advent International (Boston), and a private-equity owner is the ultimate parent here as for Everbridge and Opus; the Amadeus deal has not closed"

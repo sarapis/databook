@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="NYC Capital Projects categories." />
-	<meta rel="canonical" href="{!! route('prjCategories') !!}" />
 @endsection
 
 
@@ -27,7 +26,7 @@
 	<script>
 		var table = null
 		
-		var data = {!! json_encode($data) !!}
+		var data = {{ Js::from($data) }}
 
 
 		$(document).ready(function() {
@@ -60,70 +59,27 @@
 				@endif	
 
 				initComplete: function () {
-					this.api().columns([0]).every(function () {						// pubdate
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- Published Date -</option></select>')
-							//.appendTo($('div.toolbar'))
-							.appendTo($('#pub_date_filter'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							//while ((t = rg.exec(d)) !== null) {
-							//	tt.push(t[1])
-							//}
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+toDashDate(d)+'</option>' )
-						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-							//select.val('20230112').trigger('change')
-						}, 700);
-					});
-
-					this.api().columns([2]).every(function () {
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- ' + $(column.header()).text() + ' -</option></select>')
-							.appendTo($('div.toolbar'))
-							//.appendTo($('#pub_date_filter'))
-							.on('change', function () {
-								var val = $(this).val()
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							d.split(', ').forEach(function (v, k) {
-								tt.push(v)
-							})
-							//tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-						select.append( '<option value="'+d+'">'+d+'</option>' )
-					});
-
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+					// The publication date sits in its own cell (#pub_date_filter) beside a visible
+					// "Publication Date" heading, so the builder's label is for screen readers only.
+					var pub = DBTable.columnFilters(this.api(), {
+						columns: [0],
+						into: '#pub_date_filter',
+						labels: {0: 'Publication date'},
+						format: {0: toDashDate},
+					})[0];
+					pub.css('width', '100%').siblings('label').addClass('visually-hidden');
+					// Open on the LATEST publication, as the page always has.
 					setTimeout(function(){
-						select.val('City').trigger('change')
+						pub.val(pub.find('option').last().val()).trigger('change');
+					}, 700);
+
+					// Funding source: a cell can list several ("City, Federal"), split on ", ".
+					var fund = DBTable.columnFilters(this.api(), {columns: [2], delims: {2: ', '}})[2];
+					// Opens on City money, as the page always has (see the charts note below).
+					setTimeout(function(){
+						fund.val('City').trigger('change');
 					}, 800);
-					});
 				}
 			});
 
@@ -151,14 +107,10 @@
 		});
 	</script>
 <div class="inner_container">
-	<div class="container organization_data pb-0">
-		<div class="row justify-content-center">
-			<div class="col-md-12">
-				<div class="db-eyebrow">Projects</div>
-				<h1 class="db-profile-title">Categories</h1>
-				<p class="lead">The <a target="_blank" href="https://data.cityofnewyork.us/dataset/Ten-Year-Capital-Strategy/b37a-3faw">Ten-Year Capital Strategy</a> explains the Mayor's long-term vision for the city's capital program. It's updated every two years and is organized into <a href="{!! route('prjTypes') !!}">project types</a>, which are often agency specific, and thematic <a href="{!! route('prjCategories') !!}">categories</a>. Both project type and categories are used to classify each capital project.</p>
-			</div>
-		</div>
+	<div class="container">
+		<x-db.page-head title="Categories">Projects grouped by the thematic categories of the Mayor's <a target="_blank" href="https://data.cityofnewyork.us/dataset/Ten-Year-Capital-Strategy/b37a-3faw">Ten-Year Capital Strategy</a>, updated every two years; see also <a href="{{ route('prjTypes') }}">project types</a>.</x-db.page-head>
+	</div>
+	<div class="container organization_data pt-0 pb-0">
 		<div class="row justify-content-center">
 			<div class="col-md-7">
 			</div>

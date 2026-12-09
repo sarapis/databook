@@ -3,10 +3,14 @@
 namespace App\Custom;
 
 /**
- * The capital section's ONE date format, in PHP.
+ * The capital section's `MM/DD/YYYY` values as the site's ONE date format,
+ * `February 23, 2030` (owner, 2026-12-04): the reading is this class's, the
+ * writing is \App\Custom\DateText::date's, so the section can never print a
+ * format of its own again.
  *
  * ⚠⚠ THE SECTION PUBLISHED TWO DATE FORMATS AGAIN, ON THE SAME PAGE. The
- * project profile's redesign settled `23 Feb 2030` and implemented it at the
+ * project profile's redesign settled one format (then `23 Feb 2030`, since
+ * 2026-12-04 the site-wide `February 23, 2030`) and implemented it at the
  * endpoint (`_mdy_label` in `routers/capital.py`), but the facet pages were
  * never covered. Measured 2026-09-10 on the rendered pages, inside
  * `.inner_container`:
@@ -35,12 +39,10 @@ namespace App\Custom;
  */
 class CapitalDate
 {
-    /** Month spellings, byte-identical to `_MONTHS` in `routers/capital.py`. */
-    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
     /**
-     * `MM/DD/YYYY` (optionally followed by a clock time) as `5 Sep 2026`.
+     * `MM/DD/YYYY` (optionally followed by a clock time) as `September 5, 2026`
+     * (DateText::date). Only that shape is read, exactly as `_mdy_label` reads it:
+     * anything else is returned as it is (below).
      *
      * ⚠ AN UNPARSEABLE VALUE FALLS THROUGH TO ITSELF, never to blank — the same
      * decision `_mdy_label` records. A value in an unfamiliar shape is still a
@@ -70,6 +72,6 @@ class CapitalDate
         if ($m < 1 || $m > 12 || $d < 1 || $d > 31 || !checkdate($m, $d, $y)) {
             return $raw;
         }
-        return $d . ' ' . self::MONTHS[$m - 1] . ' ' . $y;
+        return DateText::date(sprintf('%04d-%02d-%02d', $y, $m, $d));
     }
 }

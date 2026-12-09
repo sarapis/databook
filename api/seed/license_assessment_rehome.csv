@@ -1,0 +1,16 @@
+case,product_line,why
+# RE-HOMED ASSESSMENTS (owner ruling 5, docs/OPPORTUNITIES-PLAN.md §2; modules/assessmentunit).
+#
+# A reviewed open-source (and, from step 5, AI-coding) assessment is filed on a PRODUCT
+# LINE when its publisher has more than one, else on the PUBLISHER. When a publisher gains
+# a second line, its publisher-level assessments stop rendering and go to the Workspace
+# queue `assessment-rehome`; a reviewer chooses the line each one is about, and the
+# decision lands here through the daily seed PR. build_license_procurement.py applies these
+# rows ON TOP of license_replacement_candidates.csv on every run.
+#
+# case          assessment|publisher|key, exactly as the queue names it (key = the
+#               candidate's name for an open-source assessment)
+# product_line  the line chosen (license_family.product_line)
+# why           the reviewer's note
+#
+# Empty on 2026-10-21: every reviewed candidate migrated to its unit without ambiguity.

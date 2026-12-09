@@ -1,6 +1,14 @@
 # Sensitive Configuration
 api/env.yaml
 app/.env
+# ⚠ .env BACKUPS hold every secret the box has. Eleven sat untracked in the prod
+# checkout, one `git add -A` from a commit; moved to /root/env-backups/ 2026-09-29.
+# Keep backups there. These names stay ignored in case one lands here again
+# (specific patterns, not `.env*`, so a `.env.example` can still be committed).
+.env.bak*
+.env.*.bak
+.env.before-*
+.env.backup-*
 .env
 
 # Local Artifacts
@@ -32,6 +40,19 @@ app/node_modules/
 scripts/local-seed.sql
 /data-lake/
 
+# Written by api/build_license_procurement.py on every govoss.cat fetch, through the
+# read-write api/seed mount (prod's weekly catalogue refresh). A cache, never a seed.
+api/seed/govoss_catalog_snapshot.json
+
 # Docker secrets: credential files, created on the box by the rotation and
 # role-split scripts. Never committed.
 secrets/
+# scripts/oce-refresh.sh run state (the Sunday retry reads it) and its lock
+scripts/oce-refresh.state
+scripts/oom-restart-check.state
+scripts/.oce-refresh.lock
+agent/results/
+
+# Typed Standards public host, written by the typed-sign job (api/sign_typed_records.py
+# host); generated, served by nginx at /typed/, never committed.
+app/public/typed/

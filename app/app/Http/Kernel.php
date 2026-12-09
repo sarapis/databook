@@ -14,6 +14,11 @@ class Kernel extends HttpKernel
      * @var array
      */
     protected $middleware = [
+        // ⚠ FIRST, before anything else sees the request: `/index.php/admin/…`
+        // bypassed every nginx-only gate (see the class).
+        \App\Http\Middleware\RejectFrontControllerPath::class,
+        // No other site frames a Databook page (review 2026-11-20 L19d).
+        \App\Http\Middleware\FrameOptions::class,
         // \App\Http\Middleware\TrustHosts::class,
         \App\Http\Middleware\TrustProxies::class,
         \Illuminate\Http\Middleware\HandleCors::class,
@@ -36,11 +41,17 @@ class Kernel extends HttpKernel
             // \Illuminate\Session\Middleware\AuthenticateSession::class,
             \Illuminate\View\Middleware\ShareErrorsFromSession::class,
             \App\Http\Middleware\VerifyCsrfToken::class,
+            // Who is signed in (null unless identity is on): request `me`, view `$me`.
+            \App\Http\Middleware\LoadIdentity::class,
+            // An admin viewing as someone (App\Identity\ViewAs) changes nothing: GET/HEAD only.
+            \App\Http\Middleware\ViewAsReadOnly::class,
+            // A page drawn in the site shell (a signed-in trial) is never shared by a cache.
+            \App\Http\Middleware\SiteShellPrivate::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
         ],
 
         'api' => [
-            'throttle:60,1',
+            'throttle:60,1,api',
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
         ],
     ];
@@ -54,6 +65,12 @@ class Kernel extends HttpKernel
      */
     protected $routeMiddleware = [
         'auth' => \App\Http\Middleware\Authenticate::class,
+        // The workspace gate: role when identity is on, nginx's credential when off.
+        'workspace' => \App\Http\Middleware\RequireWorkspaceRole::class,
+        // A project site's artifact: frame the page in its site (docs/PROJECT-SITES-PLAN.md).
+        'site-artifact' => \App\Http\Middleware\SiteArtifact::class,
+        // A page for a project's members only (Databook Ops' Data health).
+        'project-member' => \App\Http\Middleware\RequireProjectMember::class,
         'auth.basic' => \Illuminate\Auth\Middleware\AuthenticateWithBasicAuth::class,
         'bindings' => \Illuminate\Routing\Middleware\SubstituteBindings::class,
         'cache.headers' => \Illuminate\Http\Middleware\SetCacheHeaders::class,

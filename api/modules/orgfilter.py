@@ -91,6 +91,13 @@ CITY_AGENCY_TYPES = (
     "Public Benefit or Development Organization",
 )
 
+# Types whose stored parent is not shown on an org's own page until it is reviewed (option from
+# the 2026-11-17 titles review, entry 9): for independent commissions OTI's registry names a City
+# Hall office (EEPC "Reports to Mayor's Office", CCRB and COIB the Chief Counsel to the Mayor,
+# the Board of Elections the City Council), an administrative link that reads as control. The
+# org chart keeps them; only the profile header drops the line (main.org_profile).
+PARENT_UNREVIEWED_TYPES = ("Advisory or Regulatory Organization",)
+
 # What `/get/orgs/chart` serves — the org-chart builder additionally wants the
 # structural pseudo-types.
 CHART_TYPES = tuple(dict.fromkeys(
@@ -99,6 +106,101 @@ CHART_TYPES = tuple(dict.fromkeys(
 
 # Which orgs the Greenbook agency enrichment should consider (api/enrich_agency.py).
 AGENCY_ENRICHMENT_TYPES = tuple(dict.fromkeys(("City Agency",) + OTI_GOV_TYPES))
+
+
+# ── what kind of body a type is, said to a reader ────────────────────────────
+#
+# ⚠ THE DEFECT THIS EXISTS FOR. The register holds 1,238 live records and only
+# the 429 in DIRECTORY_TYPES are government. The MCP `search_organizations` tool
+# printed every row's raw type and nothing else, sorted by name, so "Mayor"
+# answered "America's Mayor Republican Club" first and a political club read
+# like any other row beside the agencies (measured 2026-10-12: 137 Political
+# Clubs, 75 Political Consultants, 186 Unions in the register). A reader — or
+# the chat — cannot be expected to know that "Political Club" is not a City
+# body. So every row now carries one of these groups, and search ranks on them.
+
+STATE_TYPES = ("State Agency", "State Government Agency")
+
+# City government: the government directory less its State bodies, plus the
+# Council's district records.
+CITY_GOV_TYPES = tuple(t for t in DIRECTORY_TYPES if t not in STATE_TYPES) + ("City Council",)
+
+# Government, but not the City's.
+OTHER_GOV_GROUPS = {
+    "State Agency": "State government, not a City body",
+    "State Government Agency": "State government, not a City body",
+    "Federal Agency": "Federal government, not a City body",
+    "Regional Entity": "Regional body, not a City body",
+}
+
+# The org chart's structural nodes (CHART_TYPES): a position or a grouping, not a body.
+CHART_NODE_GROUPS = {
+    "Official": "City official's position on the org chart",
+    "Classification": "A grouping on the City's org chart",
+    "Boards and Comissions": "A grouping on the City's org chart",
+}
+
+CITY_GOV_GROUP = "City government"
+OTHER_GROUP = "not a City body"
+
+
+def type_group(org_type) -> tuple:
+    """`(rank, label)` for an org's type: rank 0 City government, 1 other
+    government or an org-chart node, 2 everything else.
+
+    The label is what a reader is told, e.g. "City government" or
+    "Political Club: not a City body". A type this module does not know is
+    NOT City government — the safe default for a register that also holds
+    unions, clubs, consultants and publications.
+    """
+    t = (org_type or "").strip()
+    if t in CITY_GOV_TYPES:
+        return 0, CITY_GOV_GROUP
+    if t in OTHER_GOV_GROUPS:
+        return 1, OTHER_GOV_GROUPS[t]
+    if t in CHART_NODE_GROUPS:
+        return 1, CHART_NODE_GROUPS[t]
+    return 2, f"{t or 'Type not recorded'}: {OTHER_GROUP}"
+
+
+# What `/get/orgs/all` (All Organizations) leaves out: positions and people, not bodies.
+ALL_EXCLUDED_TYPES = ("Classification", "Official", "Public Figure")
+
+# The Organizations overview's groups (owner, 2026-10-29), in the order it shows them.
+OVERVIEW_GROUPS = (
+    ("city", "City government"),
+    ("other-gov", "Other government"),
+    ("chart", "Org chart groupings"),
+    ("other", "Not government"),
+)
+
+
+def overview(type_counts) -> dict:
+    """The Organizations overview's figures from ONE count per type over exactly
+    the rows All Organizations lists (`/get/orgs/all`'s predicate):
+    `[{"type", "n"}]` -> the total, the City Agencies list's count (its types,
+    CITY_AGENCY_TYPES, are a subset), and the types grouped as a reader is told
+    (type_group). Each figure is the length of a list the page links to, so the
+    overview and the lists cannot disagree (site_consistency checks it on prod).
+    """
+    groups = {k: {"key": k, "label": label, "count": 0, "types": []} for k, label in OVERVIEW_GROUPS}
+    total = agencies = 0
+    for row in type_counts:
+        t, n = (row.get("type") or "").strip(), int(row.get("n") or 0)
+        if not n or t in ALL_EXCLUDED_TYPES:
+            continue
+        total += n
+        if t in CITY_AGENCY_TYPES:
+            agencies += n
+        rank, _ = type_group(t)
+        key = "city" if rank == 0 else ("chart" if t in CHART_NODE_GROUPS
+                                         else "other-gov" if t in OTHER_GOV_GROUPS else "other")
+        groups[key]["count"] += n
+        groups[key]["types"].append({"type": t or "Type not recorded", "count": n})
+    for g in groups.values():
+        g["types"].sort(key=lambda x: (-x["count"], x["type"]))
+    return {"available": True, "total": total, "agencies": agencies,
+            "groups": [g for g in groups.values() if g["count"]]}
 
 
 def sql_type_list(types) -> str:

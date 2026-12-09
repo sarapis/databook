@@ -102,3 +102,32 @@ def shutdown(wait: bool = False) -> None:
     if _executor is not None:
         _executor.shutdown(wait=wait)
         _executor = None
+
+
+# ---------------------------------------------------------------------------
+# A time limit on one query (2026-10-18). A scan with no limit held a pool worker
+# until nginx gave up at 120s (108 of 121 transactions-search 5xx in 72h were those
+# 120s timeouts), and every request queued behind it. DuckDB has no statement
+# timeout, but a cursor can be interrupted from another thread: the query raises
+# duckdb.InterruptException and the worker is free again. Other cursors on the
+# same connection are unaffected (measured).
+import threading
+
+
+class timed_cursor:
+    """A DuckDB cursor that is interrupted after `seconds`. Use it exactly like the
+    cursor; closing it cancels the timer. An interrupt on a cursor that already
+    finished is harmless: these cursors are never reused."""
+
+    def __init__(self, cursor, seconds: float):
+        self._cur = cursor
+        self._timer = threading.Timer(seconds, cursor.interrupt)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def close(self):
+        self._timer.cancel()
+        self._cur.close()
+
+    def __getattr__(self, name):
+        return getattr(self._cur, name)

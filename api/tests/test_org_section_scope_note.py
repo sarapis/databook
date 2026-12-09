@@ -102,9 +102,30 @@ def test_the_note_is_shown_only_when_the_table_is_genuinely_empty():
     reachable only after a row-count check — not one spelling of it."""
     for v in SECTION_VIEWS:
         src = open(os.path.join(ROOT, 'app/resources/views', v), encoding='utf-8').read()
+        if v == 'orgsection.blade.php':
+            _assert_only_empty_calls_the_note(src)
+            continue
         show = src.index("$('#section-scope-note').show()")
         gate = min([m.start() for m in re.finditer(r'rows\.length', src)] or [len(src)])
         assert gate < show, f"{v}: the scope note is not gated on a row count"
+
+
+def _note_body(src):
+    """`orgsection` keeps the note (and its alternative) in ONE function, emptySectionNote(), which both
+    of its tables call: the client table on an empty answer, the server-paged one (#1142) on a total of 0."""
+    i = src.index('function emptySectionNote() {')
+    return src[i:src.index('\n\t\t}\n', i)]
+
+
+def _assert_only_empty_calls_the_note(src):
+    body = _note_body(src)
+    assert "$('#section-scope-note').show()" in body, 'the note is shown outside emptySectionNote()'
+    assert src.count("$('#section-scope-note').show()") == 1
+    calls = [l for l in src.split('\n') if 'emptySectionNote()' in l and 'function emptySectionNote' not in l]
+    assert len(calls) == 2, calls
+    for l in calls:
+        assert re.search(r'rows\.length\s*===\s*0|recordsTotal\s*===\s*0', l), \
+            f'the note is called without an empty-result check: {l.strip()}'
 
 
 def _assert_gated(path):
@@ -223,6 +244,11 @@ def test_each_view_offers_its_own_alternative_only_when_empty():
     for v, (block, url_key) in alt.items():
         src = open(os.path.join(ROOT, 'app/resources/views', v), encoding='utf-8').read()
         assert block in src, f"{v}: the alternative block ({block}) is gone"
+        if v == 'orgsection.blade.php':
+            assert url_key in _note_body(src) and src.count(url_key) == 1, \
+                f"{v}: the alternative is fetched outside emptySectionNote()"
+            _assert_only_empty_calls_the_note(src)
+            continue
         gate = min([m.start() for m in re.finditer(r'rows\.length', src)] or [len(src)])
         assert src.index(url_key) > gate, \
             f"{v}: the alternative is fetched outside the empty-result branch"

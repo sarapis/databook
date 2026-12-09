@@ -43,10 +43,23 @@
     // charted it and THIS page did not — a summary showing a breakdown its own
     // target page cannot show is the seam the band design exists to close.
     // Served uncapped by /oce/licenses/data, and it sums to $content['value'].
-    $cAgencies = $content['by_agency'] ?? [];
+    // ⭐ RANKED BY WHAT THE CITY PAID in the last full FY once loaded, committed
+    // breaking ties (App\Custom\FamilyRank, the Products page's owner): by
+    // committed DOE, which buys through master agreements, read $0 and came last.
+    // The unnamed bucket still sorts last whatever its size.
+    $cPaid    = \App\Custom\FamilyRank::paidLoaded($content['money'] ?? []);
+    $cFy      = $content['money']['last_fy'] ?? null;
+    $cBasis   = \App\Custom\FamilyRank::basis($cPaid, $cFy);
+    $cAgencies = \App\Custom\FamilyRank::rank($content['by_agency'] ?? [], $cPaid);
+    usort($cAgencies, function ($a, $b) { return (int) empty($a['named']) <=> (int) empty($b['named']); });
     $tRows    = $tools['rows'] ?? [];
     $oRows    = $overlap['rows'] ?? [];
-    $conc     = $content['concentration'] ?? [];
+    // The products, and the concentration sentence, on the same measure (INRIX read
+    // "largest" at 26.4% of committed; by FY2026 paid it is LexisNexis, 22.9%).
+    $cRows    = \App\Custom\FamilyRank::rank($cRows, $cPaid);
+    $concOnPaid = $cPaid && !empty($content['concentration_paid'] ?? []);
+    $conc     = $concOnPaid ? $content['concentration_paid'] : ($content['concentration'] ?? []);
+    $concOf   = $concOnPaid ? 'of what the City paid for this class in FY' . $cFy : 'of the committed value';
 
     // The headline: the single tool row carrying the most content. Derived from
     // the payload, never named here, so it follows the data if it ever moves.
@@ -81,7 +94,7 @@
     $untagged = null;
     foreach ($cKinds as $k) { if (($k['key'] ?? '') === '') { $untagged = $k; } }
 
-    $fmtM = function ($v) { return '$' . number_format(((float) $v) / 1000000, 1) . 'M'; };
+    $fmtM = \App\Custom\Money::short(...);
     // ⚠ Composed here: a clause built with inline @if beside punctuation is the
     // directive-glued-to-text shape this page has already 500'd on once.
     $leadToolClause = ($lead && $leadToolFam)
@@ -129,7 +142,7 @@
         $revSentence = 'Of the ' . number_format($content['families'])
             . ' products below, <strong>' . number_format($rev['families'])
             . '</strong> have had their purchase class reviewed by hand &mdash; '
-            . '<strong>' . e($rev['share']) . '%</strong> of the value. '
+            . '<strong>' . e($rev['share']) . '%</strong> of the committed value. '
             . 'The rest is the classifier&rsquo;s own judgement, unreviewed.';
     }
 
@@ -137,7 +150,7 @@
     if (!empty($conc['top1'])) {
         $parts = [];
         if (!empty($conc['top10'])) {
-            $parts[] = 'the ten largest products are <strong>' . e($conc['top10']) . '%</strong> of the value';
+            $parts[] = 'the ten largest products are <strong>' . e($conc['top10']) . '%</strong> ' . $concOf;
         }
         $parts[] = 'the largest alone is <strong>' . e($conc['top1']) . '%</strong>';
         $concSentence = 'It is highly concentrated: ' . implode(', and ', $parts) . '.';
@@ -146,8 +159,12 @@
 <div class="inner_container">
     <div class="container" style="padding-top: var(--db-space-3); padding-bottom: var(--db-space-5);">
 
+        {{-- Inside its project site the top menu's Home is the way back (decision 26). --}}
+        @if (empty($siteFrame))
         <a href="{{ route('research.digital-reform') }}" class="db-btn db-btn-ghost db-btn-sm mb-2"><i class="bi bi-arrow-left"></i> Digital Services</a>
+        @endif
         <h1>Data</h1>
+        @include('project-site._citing')
         <p class="db-page-lead">
             What the City <strong>buys as data</strong> &mdash; imagery, legal research, market
             intelligence, rented from publishers &mdash; and the <strong>tools it buys to work with
@@ -174,9 +191,11 @@
             <div class="db-stat is-accent">
                 <div class="db-stat-label">Bought as data or content</div>
                 <div class="db-stat-value">{{ $fmtM($content['value'] ?? 0) }}</div>
-                <div class="db-stat-sub">{{ $n($content['contracts'] ?? 0, 'contract') }} &middot;
+                {{-- Committed; the masters' registered amount is its own clause (owner, 2026-09-29). --}}
+                @php $cLim = \App\Custom\AuthorizedLimit::limitText($fmtM, ($content['money'] ?? [])['authorized_limit'] ?? 0, ($content['money'] ?? [])['masters'] ?? 0); @endphp
+                <div class="db-stat-sub">Committed &middot; {{ $n($content['contracts'] ?? 0, 'contract') }} &middot;
                     {{ $n($content['families'] ?? 0, 'product') }} &middot;
-                    {{ $n($content['agencies'] ?? 0, 'agency', 'agencies') }}</div>
+                    {{ $n($content['agencies'] ?? 0, 'agency', 'agencies') }}@if($cLim). Not included: {{ $cLim }} <i class="bi bi-info-circle" title="{{ \App\Custom\AuthorizedLimit::DEFINITION }}"></i>@endif</div>
             </div>
             <div class="db-stat">
                 <div class="db-stat-label">Bought as a tool for data work</div>
@@ -265,25 +284,26 @@
                         <h3 style="font-size: var(--db-text-base);" class="mb-1"><i class="bi bi-building"></i> Which agencies buy it</h3>
                     </div>
                     <div class="ds-rank px-3 pb-2">
-                        @php $agMax = max(1, (float) ($cAgencies[0]['value'] ?? 1)); @endphp
+                        @php $agMax = max(1, \App\Custom\FamilyRank::figure($cAgencies[0] ?? [], $cPaid)); @endphp
                         @foreach(array_slice($cAgencies, 0, 10) as $a)
-                            @php $agHref = !empty($a['org_id']) ? route('orgProfile', ['id' => $a['org_id'], 'orgslug' => \Illuminate\Support\Str::slug($a['key'] ?? '', '-')]) : null; @endphp
+                            @php $agHref = \App\Custom\DigitalServicesScope::orgHref($a['org_id'] ?? null, $a['key'] ?? ''); $agFig = \App\Custom\FamilyRank::figure($a, $cPaid); @endphp
                             <a class="ds-bar-row" @if($agHref) href="{{ $agHref }}" @endif>
                                 <span class="ds-bar-name">{{ $a['key'] }}</span>
-                                <span class="ds-bar-val">{{ $fmtM($a['value']) }}</span>
-                                <span class="ds-bar-track" aria-hidden="true"><i style="width: {{ max(1, round(100 * $a['value'] / $agMax)) }}%;"></i></span>
+                                <span class="ds-bar-val">{{ $fmtM($agFig) }}</span>
+                                <span class="ds-bar-track" aria-hidden="true"><i style="width: {{ max(1, round(100 * $agFig / $agMax)) }}%;"></i></span>
                             </a>
                         @endforeach
+                        <p class="ds-chart-note mb-0">Top 10, by value {{ $cBasis }}.</p>
                     </div>
                     <details class="px-3 pb-3">
                         <summary class="lic-sub">All {{ $n(count($cAgencies), 'agency', 'agencies') }}, sortable</summary>
                     <div class="table-responsive">
                         <table class="db-table db-table-striped db-dt">
-                            <caption class="text-muted small">Every agency in this class, ranked by value &mdash;
-                                nothing is truncated, and the column closes to the class total.</caption>
+                            <caption class="text-muted small">Every agency in this class, ranked by value {{ $cBasis }} &mdash;
+                                nothing is truncated, and the Committed column closes to the class total.</caption>
                             <thead>
                                 <tr><th>Agency</th><th class="db-num">Products</th>
-                                    <th class="db-num">Contracts</th><th class="db-num">Value</th></tr>
+                                    <th class="db-num">Contracts</th>@if($cPaid)<th class="db-num">Paid FY{{ $cFy }}</th>@endif<th class="db-num">Committed</th></tr>
                             </thead>
                             <tbody>
                                 @forelse($cAgencies as $a)
@@ -293,17 +313,18 @@
                                          so rather than letting it read as a body. --}}
                                     <td>
                                         @if(!empty($a['org_id']))
-                                        <a href="{{ route('orgProfile', ['id' => $a['org_id'], 'orgslug' => \Illuminate\Support\Str::slug($a['key'] ?? '', '-')]) }}">{{ $a['key'] }}</a>
+                                        <a href="{{ \App\Custom\DigitalServicesScope::orgHref($a['org_id'], $a['key'] ?? '') }}">{{ $a['key'] }}</a>
                                         @else
                                         {{ $a['key'] }}
                                         @endif
                                     </td>
                                     <td class="db-num">{{ number_format($a['families']) }}</td>
                                     <td class="db-num">{{ number_format($a['contracts']) }}</td>
+                                    @if($cPaid)<td class="db-num" data-order="{{ (float) ($a['paid_last_fy'] ?? 0) }}">${{ number_format((float) ($a['paid_last_fy'] ?? 0), 0) }}</td>@endif
                                     <td class="db-num" data-order="{{ (int) $a['value'] }}">${{ number_format($a['value'], 0) }}</td>
                                 </tr>
                                 @empty
-                                <tr><td colspan="4" class="text-muted">
+                                <tr><td colspan="{{ $cPaid ? 5 : 4 }}" class="text-muted">
                                     No agency breakdown is available for this class right now.
                                 </td></tr>
                                 @endforelse
@@ -322,17 +343,17 @@
                         <table class="db-table db-table-striped db-dt">
                             <caption class="text-muted small">All
                                 {{ $n($content['families'] ?? 0, 'product') }} in this class, ranked
-                                by value. Nothing is truncated.</caption>
+                                by value {{ $cBasis }}. Nothing is truncated.</caption>
                             <thead>
                                 <tr><th>Product</th><th>Kind</th><th class="db-num">Contracts</th>
-                                    <th class="db-num">Agencies</th><th class="db-num">Value</th></tr>
+                                    <th class="db-num">Agencies</th>@if($cPaid)<th class="db-num">Paid FY{{ $cFy }}</th>@endif<th class="db-num">Committed</th></tr>
                             </thead>
                             <tbody>
                                 @forelse($cRows as $f)
                                 <tr>
                                     <td>
                                         @if(!empty($f['slug']))
-                                            <a href="{{ route('research.digital-reform.product-family', ['slug' => $f['slug']]) }}">{{ $f['key'] }}</a>
+                                            <a @if ($famHref = \App\Custom\FamilyLink::href($f['slug'])) href="{{ $famHref }}" @endif>{{ $f['key'] }}</a>
                                         @else
                                             {{ $f['key'] }}
                                         @endif
@@ -346,10 +367,12 @@
                                     </td>
                                     <td class="db-num">{{ number_format($f['contracts']) }}</td>
                                     <td class="db-num">{{ number_format($f['agencies']) }}</td>
-                                    <td class="db-num" data-order="{{ (int) $f['value'] }}">{{ $fmtM($f['value']) }}</td>
+                                    @if($cPaid)<td class="db-num" data-order="{{ (float) ($f['paid_last_fy'] ?? 0) }}">{{ $fmtM($f['paid_last_fy'] ?? 0) }}</td>@endif
+                                    @php $cfLim = \App\Custom\AuthorizedLimit::limitText($fmtM, $f['authorized_limit'] ?? 0, $f['masters'] ?? 0); @endphp
+                                    <td class="db-num" data-order="{{ (int) $f['value'] }}">{{ $fmtM($f['value']) }}@if($cfLim)<div class="small text-muted">+ {{ $cfLim }}</div>@endif</td>
                                 </tr>
                                 @empty
-                                <tr><td colspan="5" class="text-center text-muted py-4">No content subscriptions found.</td></tr>
+                                <tr><td colspan="{{ $cPaid ? 6 : 5 }}" class="text-center text-muted py-4">No content subscriptions found.</td></tr>
                                 @endforelse
                             </tbody>
                         </table>
@@ -439,14 +462,14 @@
                     <thead>
                         <tr><th>Product</th><th>Function it is filed under</th>
                             <th>Classified</th>
-                            <th class="db-num">Contracts</th><th class="db-num">Value</th></tr>
+                            <th class="db-num">Contracts</th><th class="db-num">Committed</th></tr>
                     </thead>
                     <tbody>
                         @forelse($oRows as $r)
                         <tr>
                             <td>
                                 @if(!empty($r['slug']))
-                                    <a href="{{ route('research.digital-reform.product-family', ['slug' => $r['slug']]) }}">{{ $r['family'] }}</a>
+                                    <a @if ($famHref = \App\Custom\FamilyLink::href($r['slug'])) href="{{ $famHref }}" @endif>{{ $r['family'] }}</a>
                                 @else
                                     {{ $r['family'] }}
                                 @endif
@@ -479,7 +502,7 @@
             <p class="lic-sub mb-0 mt-1">
                 No new judgement: the purchase class is the one the
                 <a href="{{ route('research.digital-reform.products') }}">Products page</a> publishes,
-                resolved per product with a family fallback, and the functions are its closed
+                resolved per product with a publisher fallback, and the functions are its closed
                 vocabulary. Which functions count as data work is recorded in that vocabulary rather
                 than derived, because the obvious derivation drops mapping &mdash; the largest &mdash;
                 on a technicality of where it sits in the open-source catalogue. Contracts still in
@@ -493,7 +516,7 @@
 @endsection
 
 @section('scripts')
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+@include('sub.chartjs')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     if (!window.Chart) { return; }

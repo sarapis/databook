@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="NYC Capital Projects commitments." />
-	<meta rel="canonical" href="{!! route('prjCommitments') !!}" />
 @endsection
 
 
@@ -31,7 +30,7 @@
 		// concatenates, which is what produced a $634 quadrillion total below.
 		var num = function (v) { return Number(v) || 0 }
 		
-		var data = {!! json_encode($data) !!}
+		var data = {{ Js::from($data) }}
 
 
 		$(document).ready(function() {
@@ -78,72 +77,23 @@
 				@endif	
 
 				initComplete: function () {
-					this.api().columns([4]).every(function () {						// First Fiscal Year
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- First Fiscal Year -</option></select>')
-							.appendTo($('div.toolbar .row'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							//while ((t = rg.exec(d)) !== null) {
-							//	tt.push(t[1])
-							//}
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+d+'</option>' )
-						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-							//select.val('20210426').trigger('change')
-						}, 700);
+					// Column filters come from the one builder, DBTable.columnFilters (db-tables.js),
+					// into the toolbar row as before: First Fiscal Year, then the publication date.
+					// exact: the old escapeRegex value went to a NON-regex search, so it was a
+					// substring match that only worked because these values hold no regex specials;
+					// a year or a YYYYMMDD date matched as a substring is the same set as a whole match.
+					var flt = DBTable.columnFilters(this.api(), {
+						columns: [4, 0],
+						labels: {4: 'First fiscal year', 0: 'Published date'},
+						format: {0: toDashDate},
+						exact: true,
 					});
-
-					
-					this.api().columns([0]).every(function () {						// pubdate
-						var column = this;
-						var select = $('<select class="filter-top" id="filter-' + column[0][0] + '"><option value="">- Published Date -</option></select>')
-							.appendTo($('div.toolbar .row'))
-							.on('change', function () {
-								var val = $.fn.dataTable.util.escapeRegex(
-									$(this).val()
-								);
-								column
-									.search(val ? val : '', false, false)
-									.draw();
-							});
-						var tt = []
-
-						rg = />([^<]+)</g;
-						column.data().each(function (d, j) {
-							//while ((t = rg.exec(d)) !== null) {
-							//	tt.push(t[1])
-							//}
-							tt.push(d)
-						})
-						tt = [...new Set(tt)]
-
-						tt.sort().forEach(function (d, j) {
-							select.append( '<option value="'+d+'">'+toDashDate(d)+'</option>' )
+					// Open on the LATEST year and publication, as the page always has.
+					setTimeout(function(){
+						[4, 0].forEach(function (c) {
+							flt[c].val(flt[c].find('option').last().val()).trigger('change');
 						});
-
-						setTimeout(function(){
-							select.val(tt[tt.length-1]).trigger('change')
-							//select.val('20210426').trigger('change')
-						}, 700);
-					});
+					}, 700);
 
 
 				}
@@ -192,17 +142,10 @@
 		});
 	</script>
 <div class="inner_container">
-	<div class="mt-4 mx-3">
-		<div class="db-eyebrow">Projects</div>
-		{{-- ⚠ AN h1, NOT AN h2. This page had NO h1 anywhere while its title
-		     rendered at the same 30px as every sibling — the "a heading tag is a
-		     font size" defect the 2026-09-10 pass fixed on ten other capital
-		     pages, still live here because that pass worked from a hand-typed
-		     list this view was not on. `h1.db-profile-title` is qualified so it
-		     ties `style.css`'s legacy `.organization_data h1` on specificity;
-		     a bare class loses and the title jumps to 32px. --}}
-		<h1 class="db-profile-title">Commitments</h1>
-		<p class="lead">The Mayor's Office of Management and Budget (OMB) publishes a <a target="_blank" href="https://data.cityofnewyork.us/City-Government/Capital-Commitment-Plan/2cmn-uidm/about_data">Capital Commitment Plan</a> scheduling agency capital spending three times a year. These commitments make funding available to projects.</p>
+	<div class="container">
+		<x-db.page-head title="Commitments">
+			The <a target="_blank" href="https://data.cityofnewyork.us/City-Government/Capital-Commitment-Plan/2cmn-uidm/about_data">Capital Commitment Plan</a>, which the Mayor's Office of Management and Budget publishes three times a year, schedules agency capital spending and makes funding available to projects.
+		</x-db.page-head>
 	</div>
 	<div class="container">
 		{{-- ⚠⚠ THESE CHARTS READ THE TABLE'S FILTERED ROWS, NOT THE PAYLOAD.

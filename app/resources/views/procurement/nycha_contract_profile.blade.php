@@ -5,15 +5,13 @@
 @endsection
 
 @php
-    $compact = function ($n) {
-        $n = (float) $n;
-        if (abs($n) >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if (abs($n) >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if (abs($n) >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
     $ct = $cp['contract'] ?? [];
     $pay = $cp['payments'] ?? null;
+    // The spending lake failed to read (review 2026-11-22 C12): said so, never shown as "no payments".
+    $payFailed = !empty($pay['read_failed']);
+    if ($payFailed)
+        $pay = null;
     $vendorId = $cp['vendor_id'] ?? null;
     $vname = trim($ct['vendor'] ?? '');
     $cur = (float) ($ct['current_amt'] ?? 0);
@@ -166,6 +164,8 @@
         @if(($pay['count'] ?? 0) > count($pay['list'] ?? []))
         <p class="text-muted mt-2" style="font-size: var(--db-text-sm);">Showing the {{ number_format(count($pay['list'])) }} largest payments of {{ number_format($pay['count']) }}. <a href="{{ $spendingUrl }}">See all in the spending explorer</a>.</p>
         @endif
+        @elseif($payFailed)
+        <x-db.alert tone="warning" data-testid="payments-failed">This contract's payments could not be loaded just now. Please try again shortly.</x-db.alert>
         @elseif($pay)
         <div class="db-empty"><div class="db-empty-title">No individual payments recorded</div><div class="db-empty-text">No check-level payments are linked to this contract in the spending data.</div></div>
         @endif

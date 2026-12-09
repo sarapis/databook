@@ -21,9 +21,12 @@
     // could see it. Falls back to summing rows only if the key is absent.
     $ceiling   = (float) ($spend['ceiling'] ?? 0);
     $ceilingN  = (int) ($spend['ceiling_count'] ?? 0);
+    // Unregistered rows: in approval, never committed (contractgrain.REGISTERED).
+    $inApproval  = (float) ($spend['in_approval'] ?? 0);
+    $inApprovalN = (int) ($spend['in_approval_count'] ?? 0);
     $total = $spend['awarded'] ?? array_reduce($contracts, function($carry, $item) {
-        return ($item['amount_kind'] ?? 'committed') === 'ceiling'
-            ? $carry : $carry + ($item['award_amount'] ?? 0);
+        return ($item['amount_kind'] ?? 'committed') !== 'committed'
+            ? $carry : $carry + ($item['value'] ?? 0);
     }, 0);
     // Checkbook actuals across this vendor's contracts. `available` is false while
     // the API's contract-spend map is still populating — show nothing rather than a
@@ -33,13 +36,7 @@
     $paid      = (float) ($sp['paid'] ?? 0);
     $paidPct   = $sp['pct_used'] ?? null;
     $payments  = (int) ($sp['payments'] ?? 0);
-    $compact = function ($n) {
-        $n = (float) $n;
-        if (abs($n) >= 1e9) return '$' . number_format($n / 1e9, 1) . 'B';
-        if (abs($n) >= 1e6) return '$' . number_format($n / 1e6, 1) . 'M';
-        if (abs($n) >= 1e3) return '$' . number_format($n / 1e3, 0) . 'K';
-        return '$' . number_format($n);
-    };
+    $compact = \App\Custom\Money::short(...);
 
     // PASSPort companion exports (principals, MOCS evaluations, entity record,
     // corporate family, DBA history). Any of these can be absent for a vendor.
@@ -56,7 +53,7 @@
     $ppAsOf      = $pp['as_of'] ?? '';
     // ⚠ Blade will not compile an @if glued to a word character, so any
     // conditional suffix has to be precomputed (see agency enrichment, #126).
-    $ppAsOfLabel = $ppAsOf ? 'PASSPort · as of ' . $ppAsOf : 'PASSPort';
+    $ppAsOfLabel = $ppAsOf ? 'PASSPort · as of ' . \App\Custom\DateText::date($ppAsOf) : 'PASSPort';
     // MOCS Doing Business Database (Local Law 34) — a second custodian's view of
     // who runs the company, and the only source here for registered lobbyists.
     $db          = $doingBusiness ?? [];
@@ -66,7 +63,7 @@
     $dbLobbyists = (int) ($db['lobbyists'] ?? 0);
     $hasDb       = count($dbPeople) || count($dbOrgs);
     $dbAsOf      = $db['as_of'] ?? '';
-    $dbAsOfLabel = $dbAsOf ? 'MOCS · Local Law 34 · as of ' . $dbAsOf
+    $dbAsOfLabel = $dbAsOf ? 'MOCS · Local Law 34 · as of ' . \App\Custom\DateText::date($dbAsOf)
                            : 'MOCS · Local Law 34';
     // NY Department of State corporate registry — legal form and, uniquely
     // here, how old the business actually is. Matched by normalized name.
@@ -95,6 +92,10 @@
                     </div>
                     <h1 class="db-profile-title">{{ $vendor['name'] }}</h1>
                     <p class="db-profile-subtitle"><i class="bi bi-building"></i> {{ $vendor['business_category'] ?? 'NYC Registered Vendor' }}</p>
+                    {{-- Follow this vendor (docs/FOLLOWING-EXPANSION-PLAN.md §5b): by its supplier id, never its name. --}}
+                    @if(!empty($vendor['passport_supplier_id']))
+                        <x-db.follow kind="vendor" :target="(string) $vendor['passport_supplier_id']" class="d-flex flex-wrap gap-2 mt-2" />
+                    @endif
                 </div>
             </div>
         </div>
@@ -103,15 +104,22 @@
         <div class="db-stat-grid mt-3 mb-4">
             <div class="db-stat is-accent">
                 <div class="db-stat-label">Total Awarded @include('procurement.partials.source_badge', ['source' => 'mocs'])</div>
-                <div class="db-stat-value">${{ number_format($total) }}</div>
+                <div class="db-stat-value" title="${{ number_format($total) }}">{{ \App\Custom\Money::short($total) }}</div>
                 <div class="db-stat-sub">Committed contract value</div>
             </div>
             @if($ceiling > 0)
             @php $ceilingSub = $ceilingN . ' master ' . ($ceilingN == 1 ? 'agreement' : 'agreements'); @endphp
             <div class="db-stat">
-                <div class="db-stat-label">Ceilings, not spend</div>
+                <div class="db-stat-label">Registered amounts, not spend</div>
                 <div class="db-stat-value">{{ $compact($ceiling) }}</div>
-                <div class="db-stat-sub">{{ $ceilingSub }} &mdash; headroom to buy against</div>
+                <div class="db-stat-sub">{{ $ceilingSub }} &mdash; registered, not spend</div>
+            </div>
+            @endif
+            @if($inApproval > 0)
+            <div class="db-stat">
+                <div class="db-stat-label">In approval, not registered</div>
+                <div class="db-stat-value">{{ $compact($inApproval) }}</div>
+                <div class="db-stat-sub">{{ $inApprovalN }} {{ $inApprovalN == 1 ? 'contract' : 'contracts' }} &mdash; not yet committed</div>
             </div>
             @endif
             @if($spendOk)
@@ -125,34 +133,28 @@
                 <div class="db-stat-label">Contracts</div>
                 <div class="db-stat-value">{{ count($contracts) }}</div>
             </div>
-            <div class="db-stat">
-                <div class="db-stat-label">Business Type</div>
-                <div class="db-stat-value" style="font-size: var(--db-text-lg);">{{ $vendor['corporate_structure'] ?? 'N/A' }}</div>
-            </div>
-            <div class="db-stat">
-                <div class="db-stat-label">PASSPort ID</div>
-                <div class="db-stat-value" style="font-size: var(--db-text-lg);">{{ $vendor['passport_supplier_id'] }}</div>
-            </div>
+            {{-- Business type and PASSPort ID are identifiers, not figures: they are in the
+                 Overview list below (Corporate Structure, PASSPort ID), not cards (owner, 2026-10-19). --}}
         </div>
 
         <div class="row">
             {{-- Contents sidebar --}}
-            <div class="col-md-3 d-none d-md-block">
-                <nav class="db-toc">
-                    <div class="db-toc-title">Contents</div>
-                    <a class="is-active" href="#section-overview">Overview</a>
-                    @if(!empty($sbs))<a href="#section-certified">Certified Business</a>@endif
-                    @if($hasOwnership)<a href="#section-ownership">Ownership &amp; Leadership</a>@endif
-                    @if($hasDos)<a href="#section-legal-entity">Legal Entity</a>@endif
-                    @if($hasDb)<a href="#section-doing-business">Doing Business (LL34)@if($dbLobbyists) <span class="db-badge db-badge-info">{{ $dbLobbyists }} lobbyist{{ $dbLobbyists == 1 ? '' : 's' }}</span>@endif</a>@endif
-                    @if($ratings)<a href="#section-ratings">Performance Ratings <span class="db-badge {{ $adverse ? 'db-badge-danger' : 'db-badge-neutral' }}">{{ number_format($ratings['total']) }}</span></a>@endif
-                    <a href="#section-contracts">Contracts <span class="db-badge db-badge-neutral">{{ count($contracts) }}</span></a>
-                    <a href="#section-transactions">Transactions</a>
-                    @if(!empty($nycha))<a href="#section-nycha">NYCHA Activity</a>@endif
-                    @if(!empty($software))<a href="#section-software">Software</a>@endif
-                    @if(!empty($civicOrgs))<a href="#section-civic">Civic Record</a>@endif
-                    @if(count($relatedNotices ?? []) > 0)<a href="#notices">City Record Notices <span class="db-badge db-badge-neutral">{{ count($relatedNotices) }}</span></a>@endif
-                </nav>
+            @php
+                $toc = [['section-overview', 'Overview']];
+                if (!empty($sbs)) $toc[] = ['section-certified', 'Certified Business'];
+                if ($hasOwnership) $toc[] = ['section-ownership', 'Ownership & Leadership'];
+                if ($hasDos) $toc[] = ['section-legal-entity', 'Legal Entity'];
+                if ($hasDb) $toc[] = ['id' => 'section-doing-business', 'label' => 'Doing Business (LL34)', 'badge' => $dbLobbyists ? $dbLobbyists . ' lobbyist' . ($dbLobbyists == 1 ? '' : 's') : null, 'tone' => 'info'];
+                if ($ratings) $toc[] = ['id' => 'section-ratings', 'label' => 'Performance Ratings', 'badge' => number_format($ratings['total']), 'tone' => $adverse ? 'danger' : 'neutral'];
+                $toc[] = ['id' => 'section-contracts', 'label' => 'Contracts', 'badge' => count($contracts)];
+                $toc[] = ['section-transactions', 'Transactions'];
+                if (!empty($nycha)) $toc[] = ['section-nycha', 'NYCHA Activity'];
+                if (!empty($software)) $toc[] = ['section-software', 'Software'];
+                if (!empty($civicOrgs)) $toc[] = ['section-civic', 'Civic Record'];
+                if (count($relatedNotices ?? []) > 0) $toc[] = ['id' => 'notices', 'label' => 'City Record Notices', 'badge' => count($relatedNotices)];
+            @endphp
+            <div class="col-md-3">
+                <x-db.toc :items="$toc" />
             </div>
 
             {{-- Main content --}}
@@ -575,19 +577,23 @@
                         <span class="db-badge db-badge-neutral">{{ count($contracts) }}</span>
                     </div>
                     <div class="db-table-wrap">
+                        {{-- Used, Start Date and Status fold into each row's detail when the table
+                             does not fit its box (db-tables.js foldColumns): beside the signed-in
+                             site shell's rail it has ~1,100px at 1400px wide, against ~1,244px for
+                             all nine columns (measured 2026-10-23). --}}
                         <div class="table-responsive">
-                            <table class="db-table">
+                            <table class="db-table" id="vendor-contracts-table" data-db-fold>
                                 <thead>
                                     <tr>
                                         <th>Contract ID</th>
                                         <th>Title</th>
                                         <th>Agency</th>
-                                        <th class="db-num">Award @include('procurement.partials.source_badge', ['source' => 'mocs'])</th>
+                                        <th class="db-num">Value @include('procurement.partials.source_badge', ['source' => 'mocs'])</th>
                                         @if($spendOk)<th class="db-num">Paid @include('procurement.partials.source_badge', ['source' => 'checkbook'])</th>
-                                        <th style="width: 130px;">Used</th>@endif
-                                        <th class="db-num">Start Date</th>
+                                        <th class="db-fold" style="width: 130px;">Used</th>@endif
+                                        <th class="db-num db-fold">Start Date</th>
                                         <th class="db-num">End Date</th>
-                                        <th>Status</th>
+                                        <th class="db-fold">Status</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -596,11 +602,11 @@
                                         <td><a href="{{ route('procurement.contract', ['id' => $c['ctr_id']]) }}" class="fw-semibold">{{ $c['contract_id'] ?? 'N/A' }}</a></td>
                                         <td class="text-muted">{{ $c['contract_title'] ?? '' }}</td>
                                         <td>{{ $c['agency'] ?? 'N/A' }}</td>
-                                        <td class="db-num">${{ number_format($c['award_amount'] ?? 0) }}@if(($c['amount_kind'] ?? 'committed') === 'ceiling')<div class="db-text-muted" style="font-size: .75rem;" title="Master agreement: a ceiling agencies may buy against. Purchases are filed under their own order ids, so this figure is not spend.">ceiling</div>@endif</td>
+                                        <td class="db-num" data-order="{{ $c['value'] ?? -1 }}">@if(isset($c['value']))${{ number_format($c['value']) }}@else<span class="db-text-muted">Not recorded in PASSPort</span>@endif @if(($c['value_source'] ?? null) === 'checkbook')<div class="db-text-muted" style="font-size: .75rem;" title="PASSPort's file holds only this contract's later changes; this is Checkbook's registered value.">per Checkbook</div>@endif @if(($c['amount_kind'] ?? 'committed') === 'ceiling')<div class="db-text-muted" style="font-size: .75rem;" title="Master agreement: a registered amount agencies may buy against. Purchases are filed under their own order ids, so this figure is not spend.">registered amount</div>@elseif(($c['amount_kind'] ?? 'committed') === 'in_approval')<div class="db-text-muted" style="font-size: .75rem;" title="Not yet registered: PASSPort assigns a Contract ID at registration, so this is not committed money.">in approval</div>@endif</td>
                                         @if($spendOk)
                                         @php $u = $c['pct_used']; $ur = $u === null ? 0 : min($u / 100, 1.5); @endphp
                                         <td class="db-num">{{ ($c['spent_to_date'] ?? 0) > 0 ? $compact($c['spent_to_date']) : '—' }}</td>
-                                        <td>
+                                        <td class="db-fold">
                                             @if($u !== null)
                                             <div style="display: flex; align-items: center; gap: var(--db-space-1);">
                                                 <div style="flex: 1; background: var(--db-gray-100); border-radius: 999px; height: 6px; overflow: hidden;">
@@ -611,9 +617,9 @@
                                             @else<span class="text-muted">—</span>@endif
                                         </td>
                                         @endif
-                                        <td class="db-num text-muted">{{ $c['start_date'] ?? '' }}</td>
-                                        <td class="db-num text-muted">{{ $c['end_date'] ?? '' }}</td>
-                                        <td>
+                                        <td class="db-num text-muted db-fold">{{ \App\Custom\DateText::date($c['start_date'] ?? null) ?? '' }}</td>
+                                        <td class="db-num text-muted">{{ \App\Custom\DateText::date($c['end_date'] ?? null) ?? '' }}</td>
+                                        <td class="db-fold">
                                             @php $reg = ($c['status'] ?? '') == 'Registered'; @endphp
                                             <span class="db-badge {{ $reg ? 'db-badge-success' : 'db-badge-neutral' }}"><span class="db-dot"></span>{{ $c['status'] ?? 'Unknown' }}</span>
                                         </td>
@@ -647,8 +653,8 @@
                         $swCount = count($software);
                         $swHeading = $swCount === 1 ? 'Software Product' : 'Software Products';
                         $swNote = $swCount === 1
-                            ? 'One product family this vendor licenses to the City.'
-                            : $swCount . ' product families this vendor licenses to the City.';
+                            ? 'One publisher\'s software this vendor licenses to the City.'
+                            : $swCount . ' publishers\' software this vendor licenses to the City.';
                     @endphp
                     <div class="db-card mb-4" id="section-software">
                         <div class="db-card-head">
@@ -656,7 +662,7 @@
                             <span class="db-analysis-badge"><i class="bi bi-stars"></i> Analysis</span>
                         </div>
                         <div class="db-card-body">
-                            <p style="font-size: var(--db-text-sm); color: var(--db-text-secondary); margin-bottom: var(--db-space-3);">
+                            <p style="font-size: var(--db-text-sm); color: var(--db-text-muted); margin-bottom: var(--db-space-3);">
                                 {{ $swNote }}
                                 Identified by AI from contract text and <strong>not yet reviewed by a
                                 person</strong>, so treat it as a lead rather than a record.
@@ -667,9 +673,9 @@
                                 @foreach ($software as $sw)
                                     <tr>
                                         <td>
-                                            <a href="{{ route('research.digital-reform.product-family', ['slug' => $sw['slug']]) }}">{{ $sw['family'] }}</a>
+                                            <a @if ($famHref = \App\Custom\FamilyLink::href($sw['slug'])) href="{{ $famHref }}" @endif>{{ $sw['family'] }}</a>
                                         </td>
-                                        <td style="font-size: var(--db-text-sm); color: var(--db-text-secondary);">
+                                        <td style="font-size: var(--db-text-sm); color: var(--db-text-muted);">
                                             @if(!empty($sw['summary']))
                                                 {{ $sw['summary'] }}
                                             @else
@@ -709,7 +715,7 @@
                             <ul class="list-unstyled mb-0">
                                 @foreach ($civicOrgs as $co)
                                     @php
-                                        $coName = ($co['display_name'] ?? null) ?: ($co['org_name'] ?? '');
+                                        $coName = \App\Custom\OrgName::shown(['display_name' => $co['display_name'] ?? null, 'name' => $co['org_name'] ?? '']);
                                         $coTier = $co['match_tier'] ?? '';
                                         $coHow = $coTier === 'curated'
                                             ? 'human-confirmed'
@@ -728,7 +734,15 @@
                     </div>
                 @endif
 
-                @if(!empty($nycha))
+                @if(!empty($nycha['read_failed']))
+                {{-- A failed read of the NYCHA lake is not "no NYCHA activity" (review 2026-11-20 M12). --}}
+                <div id="section-nycha" class="db-anchor mb-5">
+                    <h4 class="mb-3">NYCHA Activity</h4>
+                    <div class="db-card"><div class="db-card-body">
+                        <p class="text-muted mb-0">NYCHA activity could not be loaded just now. Try again in a minute.</p>
+                    </div></div>
+                </div>
+                @elseif(!empty($nycha))
                 @php
                     $nychaNames = $nycha['names'] ?? [];
                     $nychaQ = $nychaNames[0] ?? ($vendor['name'] ?? '');
@@ -769,17 +783,17 @@
                             </div>
                             <div class="db-stat">
                                 <div class="db-stat-label">Current Contract Value</div>
-                                <div class="db-stat-value">${{ number_format($nychaC['current']) }}</div>
+                                <div class="db-stat-value" title="${{ number_format($nychaC['current']) }}">{{ \App\Custom\Money::short($nychaC['current']) }}</div>
                             </div>
                             <div class="db-stat">
                                 <div class="db-stat-label">Invoiced</div>
-                                <div class="db-stat-value">${{ number_format($nychaC['invoiced']) }}</div>
+                                <div class="db-stat-value" title="${{ number_format($nychaC['invoiced']) }}">{{ \App\Custom\Money::short($nychaC['invoiced']) }}</div>
                             </div>
                             @endif
                             @if($nychaS)
                             <div class="db-stat">
                                 <div class="db-stat-label">NYCHA Spending{{ $nychaFyRange ? " ($nychaFyRange)" : '' }}</div>
-                                <div class="db-stat-value">${{ number_format($nychaS['total']) }}</div>
+                                <div class="db-stat-value" title="${{ number_format($nychaS['total']) }}">{{ \App\Custom\Money::short($nychaS['total']) }}</div>
                                 @if($nychaS['payments'] ?? 0)
                                 <div class="db-stat-sub">{{ number_format($nychaS['payments']) }} payments</div>
                                 @endif
@@ -799,6 +813,8 @@
                 @endif
 
                 @include('procurement.partials.related_notices')
+
+                <x-db.source-files :sources="$sources ?? []" />
 
             </div>
         </div>

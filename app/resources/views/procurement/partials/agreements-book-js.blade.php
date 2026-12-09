@@ -13,7 +13,7 @@
             type: 'bar',
             data: {
                 labels: rows.map(r => String(r.year)),
-                datasets: [{ label: 'Ceiling running in that year',
+                datasets: [{ label: 'Registered amount running in that year',
                              data: rows.map(r => +r.ceiling || 0),
                              backgroundColor: DBChart.slice[0], borderRadius: 4 }]
             },

@@ -235,6 +235,11 @@
             var onScreen = r.bottom > 0 && r.top < window.innerHeight;
             var room = window.innerWidth >= RAIL_MIN_WIDTH;
             nav.style.display = (onScreen && room) ? 'flex' : 'none';
+            // On the RIGHT, inside the story band's own right edge (2026-10-11): inside
+            // a project site the band ends at the page column, not the window, and the
+            // left is the Tools box, which the dots sat on.
+            nav.style.left = 'auto';
+            nav.style.right = Math.max(16, Math.round(window.innerWidth - r.right) + 22) + 'px';
         }
         place();
         window.addEventListener('scroll', place, { passive: true });

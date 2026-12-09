@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="{{ $snippet }}" />
-	<meta rel="canonical" href="{!! $canonicalUrl !!}" />
 @endsection
 
 
@@ -341,7 +340,6 @@
 					<p class="mt-4">
 						<i class="bi-geo-alt" style="font-weight: 600; font-size: 1.25rem;"></i>&nbsp;&nbsp;Our map uses data from <a href="https://data.cityofnewyork.us/City-Government/Capital-Projects-Database-CPDB-Projects-Polygons-/9jkp-n57r/" target="_blank">Capital&nbsp;Projects Database (CPDB) - Projects (Polygons)</a>, <a href="https://data.cityofnewyork.us/City-Government/Capital-Projects-Database-CPDB-Projects-Points-/h2ic-zdws/" target="_blank">Capital&nbsp;Projects Database (CPDB) - Projects (Points)</a> datasets.
 					</p>
-					<p class="suggest_button mt-4"><a href="https://airtable.com/shrWWa3rNJFGSFObd?prefill_project_id={{ $prjId }}" class="learn_more" target="_blank" rel="nofollow">Suggest a Change</a></p>
 					@if ($data['cLog'])
 						<div class="my-3">
 							<h4>Change Log</h4>
@@ -397,7 +395,7 @@
 							*  LEARN WHY DEFINING THESE VARIABLES IS IMPORTANT: https://disqus.com/admin/universalcode/#configuration-variables    */
 							
 							var disqus_config = function () {
-							this.page.url = '{!! $canonicalUrl !!}';  // Replace PAGE_URL with your page's canonical URL variable
+							this.page.url = {{ Js::from($canonicalUrl) }};  // Replace PAGE_URL with your page's canonical URL variable
 							this.page.identifier = '{{ $prjId }}'; // Replace PAGE_IDENTIFIER with your page's unique identifier variable
 							};
 							
@@ -442,7 +440,7 @@
 	
 	{{-- <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.8.0/chart.min.js" integrity="sha512-sW/w8s4RWTdFFSduOTGtk4isV1+190E/GghVffMA9XczdJ2MDzSzLEubKAs5h0wzgSJOQTRYyaz73L3d6RtJSg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 	<script>if(window.DBChart&&window.Chart)DBChart.apply(window.Chart);</script> --}}
-	<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+	@include('sub.chartjs')
 	<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
 	<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
 
@@ -451,7 +449,7 @@
 		var chartData = null
 
 		function showPrj() {
-			var dd={!! json_encode($data['profile']) !!}
+			var dd={{ Js::from($data['profile']) }}
 			for (k in dd) {
 				if (dd.hasOwnProperty(k) && (k[0] == '#'))
 					$(k).html(dd[k])
@@ -463,7 +461,7 @@
 
 		function details(d) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
-				(d["maprojid"] 		? '<tr><td>Mapped Project ID:</td><td>'+d["maprojid"]+'</td></tr>' : '') +
+				(d["maprojid"] 		? '<tr><td>Mapped Project ID:</td><td>'+escHtml(d["maprojid"])+'</td></tr>' : '') +
 				(d["ccnonexempt"] 	? '<tr><td>City Nonexempt:</td><td>'+toFin(d["ccnonexempt"])+'</td></tr>' : '') +
 				(d["ccexempt"] 		? '<tr><td>City Exempt:</td><td>'+toFin(d["ccexempt"])+'</td></tr>' : '') +
 				(d["nccstate"] 		? '<tr><td>State Cost:</td><td>'+toFin(d["nccstate"])+'</td></tr>' : '') +
@@ -471,19 +469,19 @@
 				(d["nccother"] 		? '<tr><td>Other Cost:</td><td>'+toFin(d["nccother"])+'</td></tr>' : '') +
 				(d["totalnoncityplannedcommit"] ? '<tr><td>Total Noncity Planned:</td><td>'+toFin(d["totalnoncityplannedcommit"])+'</td></tr>' : '') +
 				(d["totalspend"] 	? '<tr><td>Total Spend:</td><td>'+toFin(d["totalspend"])+'</td></tr>' : '') +
-				(d["typecategory"] 	? '<tr><td>Type Category:</td><td>'+d["typecategory"]+'</td></tr>' : '') +
-				(d["ccpversion"] 	? '<tr><td>Version:</td><td>'+d["ccpversion"]+'</td></tr>' : '') +
+				(d["typecategory"] 	? '<tr><td>Type Category:</td><td>'+escHtml(d["typecategory"])+'</td></tr>' : '') +
+				(d["ccpversion"] 	? '<tr><td>Version:</td><td>'+escHtml(d["ccpversion"])+'</td></tr>' : '') +
 			'</table>';
 		}
 
 
 		function commDetails(d) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
-				(d["maprojid"] 		? '<tr><td>Enhanced Project ID:</td><td>'+d["maprojid"]+'</td></tr>' : '') +
-				(d["wegov-prjtype-name"] ? '<tr><td>Project Type:</td><td>'+d["wegov-prjtype-name"]+'</td></tr>' : '') +
-				(d["wegov-org-name"] ? '<tr><td>Managing Agency:</td><td><a href="/organization/' +d["wegov-org-id"]+ '">'+d["wegov-org-name"]+'</a></td></tr>' : '') +
-				(d["typc"] 			? '<tr><td>Type Code:</td><td>'+d["typc"]+'</td></tr>' : '') +
-				(d["typcname"] 		? '<tr><td>Type Code Name:</td><td>'+d["typcname"]+'</td></tr>' : '') +
+				(d["maprojid"] 		? '<tr><td>Enhanced Project ID:</td><td>'+escHtml(d["maprojid"])+'</td></tr>' : '') +
+				(d["wegov-prjtype-name"] ? '<tr><td>Project Type:</td><td>'+escHtml(d["wegov-prjtype-name"])+'</td></tr>' : '') +
+				(d["wegov-org-name"] ? '<tr><td>Managing Agency:</td><td><a href="/organization/' +d["wegov-org-id"]+ '">'+escHtml(d["wegov-org-name"])+'</a></td></tr>' : '') +
+				(d["typc"] 			? '<tr><td>Type Code:</td><td>'+escHtml(d["typc"])+'</td></tr>' : '') +
+				(d["typcname"] 		? '<tr><td>Type Code Name:</td><td>'+escHtml(d["typcname"])+'</td></tr>' : '') +
 				(d["ccnonexempt"] 	? '<tr><td>City Nonexempt:</td><td>'+toFin(d["ccnonexempt"])+'</td></tr>' : '') +
 				(d["ccexempt"] 		? '<tr><td>City Exempt:</td><td>'+toFin(d["ccexempt"])+'</td></tr>' : '') +
 				(d["totalcityplannedcommit"] ? '<tr><td>Total City Planned:</td><td>'+toFin(d["totalcityplannedcommit"])+'</td></tr>' : '') +
@@ -492,8 +490,8 @@
 				(d["nccother"] 		? '<tr><td>Other Cost:</td><td>'+toFin(d["nccother"])+'</td></tr>' : '') +
 				(d["totalnoncityplannedcommit"] ? '<tr><td>Total Noncity Planned:</td><td>'+toFin(d["totalnoncityplannedcommit"])+'</td></tr>' : '') +
 				//(d["totalplannedcommit"] ? '<tr><td>Total Planned:</td><td>'+toFin(d["totalplannedcommit"])+'</td></tr>' : '') +
-				(d["sagencyname"] 	? '<tr><td>Agency Name:</td><td>'+d["sagencyname"]+'</td></tr>' : '') +
-				(d["ccpversion"] 	? '<tr><td>Version:</td><td>'+d["ccpversion"]+'</td></tr>' : '') +
+				(d["sagencyname"] 	? '<tr><td>Agency Name:</td><td>'+escHtml(d["sagencyname"])+'</td></tr>' : '') +
+				(d["ccpversion"] 	? '<tr><td>Version:</td><td>'+escHtml(d["ccpversion"])+'</td></tr>' : '') +
 			'</table>';
 		}
 
@@ -503,7 +501,7 @@
 	<script>
 		var datatable = null
 		var commTable = null
-		var datasets = {!! json_encode(array_values($datasets)) !!}
+		var datasets = {{ Js::from(array_values($datasets)) }}
 		var dsstats_table = null
 
 
@@ -512,7 +510,7 @@
 			showPrj();
 			
 			// *** 327 **
-			fapireq("{!! $urls['schedulehistory'] !!}", function (resp) {
+			fapireq({{ Js::from($urls['schedulehistory']) }}, function (resp) {
 				
 				if (!resp.data.length) {
 					$('#scheduleHistoryDataTable').replaceWith('<div height="100" style="width:100%; height:100px; text-align: center; padding-top: 40px;">No data available</div>');
@@ -540,7 +538,7 @@
 				
 				
 			// *** 244 ** Agency Project Schedule   diagram
-			fapireq("{!! $urls['budgetsandschedule'] !!}", function (resp) {
+			fapireq({{ Js::from($urls['budgetsandschedule']) }}, function (resp) {
 				if (!resp.data.length) {
 					$('#budgetsAndScheduleChart').replaceWith('<div height="100" style="width:100%; height:100px; text-align: center; padding-top: 40px;">No data available</div>');
 					return;
@@ -686,7 +684,7 @@
 				
 				
 			// *** 325 **
-			fapireq("{!! $urls['budgetandspend'] !!}", function (resp) {
+			fapireq({{ Js::from($urls['budgetandspend']) }}, function (resp) {
 				if (!resp.data.length) {
 					$('#priorCostDataTable').replaceWith('<div height="100" style="width:100%; height:100px; text-align: center; padding-top: 40px;">No data available</div>');
 					return;
@@ -719,7 +717,7 @@
 
 
 			// *** 326 **
-			fapireq("{!! $urls['budgetspendhistory'] !!}", function (resp) {
+			fapireq({{ Js::from($urls['budgetspendhistory']) }}, function (resp) {
 				if (!resp.data.length) {
 					$('#budgPlanChart').replaceWith('<div height="100" style="width:100%; height:100px; text-align: center; padding-top: 40px;">No data available</div>');
 					$('#budgetSpendHistoryDataTable').replaceWith('<div height="100" style="width:100%; height:100px; text-align: center; padding-top: 40px;">No data available</div>');
@@ -870,15 +868,13 @@
 					})
 				}
 			
-				mapboxgl.accessToken = 'pk.REPLACE_WITH_YOUR_MAPBOX_TOKEN';
-
-				map = new mapboxgl.Map({
+				map = new maplibregl.Map({
 					container: 'map',
-					style: 'mapbox://styles/mapbox/light-v10',
+					style: DBBasemap.style(),
 					center: [-73.99255747855759,40.58992167435116],
 					zoom: 10
 				});
-				map.addControl(new mapboxgl.NavigationControl());
+				map.addControl(new maplibregl.NavigationControl());
 
 				map.on('load', function () {
 					map.addSource('route', {
@@ -898,9 +894,8 @@
 							'line-cap': 'round'
 						},
 						'paint': {
-							//'line-color': '#53777a',
 							'line-color': ['get', 'custom_color'],
-							'line-width': 6
+							'line-width': DBMapTheme.feature.line
 						},
 						'filter': ['==', '$type', 'LineString']
 					});
@@ -910,9 +905,10 @@
 						'type': 'circle',
 						'source': 'route',
 						'paint': {
-							'circle-radius': 6,
-							//'circle-color': '#53777a'
-							'circle-color': ['get', 'custom_color']
+							'circle-radius': DBMapTheme.point.radius,
+							'circle-color': ['get', 'custom_color'],
+							'circle-stroke-color': DBMapTheme.white(),
+							'circle-stroke-width': DBMapTheme.point.stroke
 						},
 						'filter': ['==', '$type', 'Point']
 					});
@@ -922,9 +918,8 @@
 						'type': 'fill',
 						'source': 'route',
 						'paint': {
-							//'fill-color': '#53777a',
 							'fill-color': ['get', 'custom_color'],
-							'fill-opacity': 1
+							'fill-opacity': DBMapTheme.feature.fill
 						},
 						'filter': ['==', '$type', 'Polygon']
 					});
@@ -938,8 +933,7 @@
 				});
 			@else
 				$('#map').attr('class', 'no-geo');
-				$('#map').html('<iframe class="airtable-embed" src="https://airtable.com/embed/shreZusmuYwJNl76Q?prefill_project_id={{ $prjId }}&backgroundColor=blue" frameborder="0" onmousewheel="" width="100%" height="100%" style="background: transparent;"></iframe>');
-				$('.suggest_button').remove();
+				$('#map').html('<p class="text-muted p-3 mb-0">The City has published no location for this project.</p>');
 			@endif
 			
 			$('#toggle_boundries').click( function (e) {
@@ -952,7 +946,7 @@
 			
 			commTable = $('#commitments').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $urls['commitments'] !!}", cb);
+					fapireq({{ Js::from($urls['commitments']) }}, cb);
 			    },
 				deferRender: true,
 				dom: '<"toolbar container-flex"<"row">>rt',
@@ -1006,7 +1000,7 @@
 					@foreach($datasets as $tbl=>$ds)
 						loadTableStat(
 							"{{ $tbl }}", 
-							"{!! str_replace('tblname', $tbl, $tblStatsUrl) !!}"
+							{{ Js::from(str_replace('tblname', $tbl, $tblStatsUrl)) }}
 						);
 					@endforeach
 				}
@@ -1037,7 +1031,7 @@
 
 	</script>
 	
-	<script type="application/ld+json">{!! json_encode($schema) !!}</script>
+	<script type="application/ld+json">@json($schema)</script>
 <style>
 	#map_container #map {height: 800px !important;}
 	.badge a {color: #fff; }

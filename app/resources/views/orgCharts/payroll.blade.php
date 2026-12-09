@@ -85,35 +85,30 @@
 			};
 			window.chart1 = new Chart(canvas1, config1);
 			
-			datatable.on('draw.dt', function () {
-				setTimeout(function(){
-					graphsUpdate()
-				}, 1000);
-			})
-
+			graphsUpdate()
 		})
 
+		// ⚠ Every fiscal year of this org's payroll, summed by the api. Until
+		// 2026-10-19 this summed the TABLE: one 10,000-row page of text amounts,
+		// so a large agency's chart showed part of one year —
+		// test_org_people_tabs.py.
 		function graphsUpdate() {
-			const vv = datatable.rows('', {search: 'applied'}).data()
-			
-			var tmprr = vv.reduce( function (a, b) {
-					a['years'].add(b['Fiscal Year'])
-					a['results'][b['Fiscal Year']] = a['results'][b['Fiscal Year']] ?? {'gross': 0.0, 'ot': 0.0, 'other': 0.0}
-					a['results'][b['Fiscal Year']]['gross'] += b['Regular Gross Paid']
-					a['results'][b['Fiscal Year']]['ot'] += b['Total OT Paid']
-					a['results'][b['Fiscal Year']]['other'] += b['Total Other Pay']
-					return a
-				}, {'years': new Set(), 'results': {}})
-			rr = {
-					'labels': Array.from(tmprr['years']).sort(),
-					'values': {'gross': [], 'ot': [], 'other': []}
+			fapireq({{ Js::from($payrollStatsUrl) }}, function (resp) {
+				// A failed request is not an empty payroll: say so, never hide the card.
+				if (resp.error || resp.unexpected) {
+					$('#pills-chart').html('<p class="db-muted small my-3">The yearly payroll totals could not be loaded.</p>')
+					return
 				}
-			rr.labels.forEach(function (y, i) {
-				rr.values['gross'].push(tmprr.results[y]['gross'])
-				rr.values['ot'].push(tmprr.results[y]['ot'])
-				rr.values['other'].push(tmprr.results[y]['other'])
+				var rows = Array.isArray(resp.data) ? resp.data : []
+				var rr = {'labels': [], 'values': {'gross': [], 'ot': [], 'other': []}}
+				rows.forEach(function (r) {
+					rr.labels.push(r['year'])
+					rr.values['gross'].push(parseFloat(r['gross']) || 0)
+					rr.values['ot'].push(parseFloat(r['ot']) || 0)
+					rr.values['other'].push(parseFloat(r['other']) || 0)
+				})
+				chartUpd(window.chart1, rr)
 			})
-			chartUpd(window.chart1, rr)
 		}
 
 

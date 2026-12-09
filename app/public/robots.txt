@@ -1,6 +1,21 @@
 User-agent: *
+# The Digital Services analysis moved to /sites/digital-services (2026-10-11). Its old
+# paths stay out: they only 301. Project sites are indexed (decision 24), but never a
+# query-string variant: the analysis pages render in seconds and their sort, page
+# and filter links multiply each one into thousands of URLs (the 2026-04-21 storm).
 Disallow: /research/digital-reform
 Disallow: /research/digital-reform?*
+Disallow: /sites/*?
+# The budget explorer (2026-11-06): every year x comparison x tab x plan is a URL; AI
+# crawlers walking them ran the api out of memory for 28 hours. Bare pages stay indexed.
+Disallow: /finances/budget?
+Disallow: /finances/budget/agency/*?
+Disallow: /o/*/budget?
+# The comparison endpoint the explorer's script fetches (#1483): never linked, never indexed.
+Disallow: /finances/budget/agency/*/compare
+# Sign-in (2026-11-30): every page links it, so crawlers walked one sign-in per page into
+# the identity server. Nothing there to index.
+Disallow: /sign-in
 
 User-agent: Baiduspider
 Disallow: /
@@ -8,23 +23,4 @@ Disallow: /
 User-agent: MJ12bot
 Disallow: /
 
-Sitemap: https://databook.wegov.nyc/sitemap.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_01.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_02.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_03.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_04.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_05.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_06.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_07.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_08.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_09.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_10.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_11.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_12.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_13.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_14.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_15.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_16.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_17.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_18.xml
-Sitemap: https://databook.wegov.nyc/sitemap_people_19.xml
+Sitemap: https://databook.nyc/sitemap.xml

@@ -5,8 +5,8 @@
 		<meta name="robots" content="noindex,nofollow">
 	@else
 		<meta name="description" content="{{ $snippet ?? '' }}" />
-		<meta rel="canonical" href="{!! $canonicalUrl ?? '' !!}" />
 	@endif
+	<style>#section_content:not(:empty) + .district-empty { display: none; }</style>
 
 @endsection
 
@@ -29,10 +29,18 @@
 </div>
 
 <div class="inner_container">
+	@if (empty($subview))
+	{{-- Landing only: a district page (/d/…) opens on that district's own <h1>. --}}
+	<div class="container">
+		{{-- Titled by the menu's page (SiteNav::sections), /districts by the section. --}}
+		<x-db.page-head :title="request()->is('districts/*') ? (['cd' => 'Community Districts', 'cc' => 'City Council', 'nta' => 'Neighborhoods (NTA)', 'sd' => 'School Districts'][$type] ?? 'Districts') : 'Districts'"
+			description="What the City records for one district: budget requests, Council discretionary funding, capital projects, facilities, schools and more. Click a district on the map or search an address." />
+	</div>
+	@endif
 	{{-- Full-bleed map stage; all overlay chrome is absolutely positioned inside it. --}}
 	{{-- float:none/width:100% override the legacy `#map_container{float:right}` rule, which
 	     collapsed this to 0 width once the old .row/.col-12 flex wrapper was removed. --}}
-	<div id="map_container" class="db-map-stage" style="position:relative; float:none; width:100%; height:min(70vh, 720px); min-height:480px;">
+	<div id="map_container" class="db-map-stage" data-embed-hide style="position:relative; float:none; width:100%; height:min(70vh, 720px); min-height:480px;">
 		<div class="map-loading" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(255,255,255,0.8); z-index:1000; align-items:center; justify-content:center;">
 			<div style="text-align:center;">
 				<div class="spinner-border text-primary" role="status" style="width:3rem; height:3rem;"></div>
@@ -50,7 +58,7 @@
 
 		{{-- "Show District Boundaries" overlay control, top-right --}}
 		<div class="db-map-control" id="boundaries-control" style="top: var(--db-space-2); right: var(--db-space-2);">
-			<button type="button" class="db-btn db-btn-outline db-btn-sm" id="boundaries-toggle" aria-haspopup="true" aria-expanded="false" style="background:#fff;">
+			<button type="button" class="db-btn db-btn-outline db-btn-sm" id="boundaries-toggle" aria-haspopup="true" aria-expanded="false" style="background:var(--db-white);">
 				<i class="bi bi-bounding-box-circles"></i> Show District Boundaries <i class="bi bi-chevron-down db-caret"></i>
 			</button>
 			<div class="db-map-control-menu" id="boundaries_controls">
@@ -82,23 +90,54 @@
 				@endforeach
 			</div>
 		</div>
+
+		{{-- Legend for what the map draws on load. The district swatch and name follow
+		     the type (changeToggle2 sets them from script.js's `zones`). The projects
+		     are coloured and keyed by phase from script.js's CAP_PHASES, the one owner
+		     every capital map uses, and the coverage line is the endpoint's own
+		     sentence. The school-district view draws schools instead of projects. --}}
+		<div class="db-map-legend" id="districtLegend" aria-label="Map legend">
+			<div class="db-map-legend-row">
+				<span class="db-map-legend-fill" id="districtLegendFill"></span>
+				<span><span id="districtLegendName">Community districts</span>: click one to see its data</span>
+			</div>
+			<div id="districtLegendProjects">
+				<div class="db-map-legend-title">Capital projects, by phase</div>
+				<div id="districtLegendPhases"></div>
+			</div>
+			<div id="districtLegendSchools" hidden>
+				{{-- The dot is the map's own school colour (js/script.js CAP_PHASE_OTHER, the markers'
+				     default), read from there so the legend cannot drift from the map. --}}
+				<div class="db-map-legend-row"><span class="db-map-legend-dot" id="districtLegendSchoolDot"></span> Schools</div>
+				<script>(function () { var d = document.getElementById('districtLegendSchoolDot'); if (d && window.CAP_PHASE_OTHER) d.style.background = CAP_PHASE_OTHER[1]; })();</script>
+			</div>
+		</div>
 	</div>
 
 	<div class="container">
+		<p class="text-muted small mt-2 mb-0" id="districtLegendCoverage" data-embed-hide></p>
 		<div class="row justify-content-center">
-			<div id="section_content" class="col-12 mb-4 p-0 district_section">
-				{!! $subview ?? '' !!}
+			{{-- ⚠ Keep the section on ONE line: the empty state below shows while it is
+			     `:empty`, and any whitespace inside counts as content. mapAction() fills
+			     it on a click; changeToggle2() empties it again on a switch to or from
+			     school districts, which brings the empty state back. --}}
+			<div id="section_content" class="col-12 mb-4 p-0 district_section">{!! $subview ?? '' !!}</div>
+			<div class="db-empty district-empty col-12 mb-4" data-embed-hide>
+				<div class="db-empty-icon"><i class="bi bi-geo-alt"></i></div>
+				<div class="db-empty-title">No district selected</div>
+				<div class="db-empty-text">Click a district on the map, or search an address, and its data appears here.</div>
 			</div>
 		</div>
 	</div>
 </div>
 	<script src="https://typeahead.js.org/releases/latest/typeahead.bundle.js"></script>
+	@include('sub.address-districts-js')
 	<script>
 
 		var globfilter = []
 		var defSection = '{{ $section ?? '' }}'
 		var defId = '{{ $id ?? '' }}'
-		var menu = {!! json_encode($menu) !!}
+		var menu = {{ Js::from($menu) }}
 
 		function getBounds(coords, bounds) {		// recursively walks over multilevel object calculating leaves-points coords
 			if (typeof coords[0][0] == 'object')
@@ -110,12 +149,25 @@
 			else {
 				return coords.reduce(function (bounds, coord) {
 							return bounds.extend(coord);
-						}, (typeof bounds == 'undefined') ? new mapboxgl.LngLatBounds(coords[0], coords[0]) : bounds
+						}, (typeof bounds == 'undefined') ? new maplibregl.LngLatBounds(coords[0], coords[0]) : bounds
 					);
 			}
 		}
 
+		// Inside a map's expanded panel (?embed=map; owner, 2026-11-19) this page draws no map of its own: a section
+		// tab loads its section and nothing else (the map beside it is the map)
+		var DB_EMBED = document.body.classList.contains('db-embedded');
 		function mapAction(filter, type, sect, reloadSection=true) {
+			if (DB_EMBED) {
+				// a section's markup comes with its heading empty (the map named it): keep the name it had
+				var name = $('#section_content h1').first().text();
+				$.get(`/districtXHR/${type}/{{ $id }}/${sect}`, function (html) {
+					if (!reloadSection) return;
+					$('#section_content').html(html);
+					var h = $('#section_content h1').first(); if (!h.text().trim()) h.text(name);
+				});
+				return;
+			}
 			$('.map-loading').show()
 			if (sect == 'inherit')
 				if ($('.dsmenu.is-active').length) {
@@ -186,16 +238,7 @@
 				return
 			}
 
-			$.ajax({
-				url: 'https://api.nyc.gov/geo/geoclient/v1/search.json',
-				data: {input: addr},
-				headers: {'Ocp-Apim-Subscription-Key': '{{ config('apis.geoclient_key') }}'},
-				success: function (dd) {
-					if (dd.status != 'OK') {
-						addrSearchPopover('Not found, please try again')
-						return
-					}
-					r = dd.results[0].response
+			dbAddressLookup(addr, function (r) {
 					var addr = `${r.houseNumber} ${r.firstStreetNameNormalized}, ${r.uspsPreferredCityName}`.replace('  ', ' ').replace(' ,', '')
 					var description = `
 						<h4 style="font-size:18px;">${addr}</h4>
@@ -227,7 +270,7 @@
 							<tr><th scope="row">Congressional District</th><td>${r.congressionalDistrict}</td></tr>
 							<tr><th scope="row">Police Precinct</th><td>${r.policePrecinct}</td></tr>
 							<tr><th scope="row">Sanitation District</th><td>${r.sanitationDistrict}</td></tr>
-							<tr><th scope="row">Fire Battilion</th><td>${r.fireBattalion}</td></tr>
+							<tr><th scope="row">Fire Company</th><td>${r.fireCompany}</td></tr>
 							<tr><th scope="row">Health Center District</th><td>${r.healthCenterDistrict}</td></tr>
 						</tbody></table>`
 
@@ -245,32 +288,31 @@
 					if (popup)
 						popup.remove()
 
-					popup = new mapboxgl.Popup()
+					popup = new maplibregl.Popup()
 						.setLngLat([r.longitude,r.latitude])
 						.setHTML(description)
 						.addTo(map)
 
-					fapireq('{!! $cdAgencyUrl !!}'.replace('%40%40%40', r.communityDistrict.replace(/^0+/g, '')), function (cd) {
-						$('#cd-agency').attr('href', '/organization/' + cd['data'][0]['id'])
-						$('#cd-agency').show()
-						if (cd['data'][0]['url']) {
-							$('#cd-url').attr('href', cd['data'][0]['url'])
-							$('#cd-url').show()
-						}
-					})
-					fapireq('{!! $ccAgencyUrl !!}'.replace('%40%40%40', r.cityCouncilDistrict.replace(/^0+/g, '')), function (cc) {
-						$('#cc-agency').attr('href', '/organization/' + cc['data'][0]['id'])
-						if (cc['data'][0]['url']) {
-							$('#cc-url').attr('href', cc['data'][0]['url'])
-							$('#cc-url').show()
-						}
-					})
-				}
-			});
+					// The community board and council member's org, when Databook has one. ⚠ The URL carries
+					// its placeholder as `@@@` (it was replaced only in its encoded form, so it asked for
+					// /bycd/@@@); a lookup with no row hides the link (fapireq's three shapes, never data[0] bare).
+					var agencyLink = function (tpl, id, kind) {
+						if (!id) return;
+						fapireq(tpl.replace(/@@@|%40%40%40/, encodeURIComponent(id.replace(/^0+/g, ''))), function (resp) {
+							var org = resp && resp.data && resp.data[0];
+							if (!org || !org.id) return;
+							$('#' + kind + '-agency').attr('href', '/organization/' + org.id).show();
+							if (org.url) $('#' + kind + '-url').attr('href', org.url).show();
+						});
+					};
+					agencyLink({{ Js::from($cdAgencyUrl) }}, r.communityDistrict, 'cd');
+					agencyLink({{ Js::from($ccAgencyUrl) }}, r.cityCouncilDistrict, 'cc');
+			}, function () { addrSearchPopover('Not found, please try again') });
 		}
 
 		$(document).ready(function() {
-			orgSectionMapInit({!! json_encode($map) !!}, {!! $type ? "'{$type}'" : "''" !!});
+			if (DB_EMBED) return;   // no map to start (see mapAction)
+			orgSectionMapInit({{ Js::from($map) }}, {!! $type ? "'{$type}'" : "''" !!});
 
 			{{-- ⚠⚠ THIS BLOCK IS COMMENTED OUT DELIBERATELY AND MUST STAY THAT WAY,
 			     and the page draws its projects anyway. Checked 2026-09-14 because
@@ -330,7 +372,11 @@
 				var features = []
 				jj.data.forEach(function (j) {
 					try {
-						geo_json = JSON.parse(j['GEO_JSON'].replaceAll('""', '"').replaceAll('\\"', '"'))
+						// parseGeoJSON tries the value AS SERVED first. The two replaces
+						// this line used to apply broke 5 of the 3,082 projects (names like
+						// 6" sewers, Plaza "A"), which silently vanished from every district
+						// map; all 3,082 parse as served (measured 2026-09-29).
+						geo_json = parseGeoJSON(j['GEO_JSON'])
 						geo_json.properties['AG_ID'] = j['wegov-org-id']
 						features.push(geo_json)
 					} catch (error) {
@@ -342,6 +388,29 @@
 			});
 		}
 
+
+		// Capital projects from the spine (`/get/capital/geojson`, centroids), the source
+		// /projects and every other capital map read. ⚠ This map drew the retired
+		// series' GEO_JSON (`/get/capitalprojects/geojson`, ~10.8 MB of footprints)
+		// coloured by Ten-Year category, so its dots meant something else here.
+		$('#districtLegendPhases').html(capPhaseLegendHTML());
+		function showProjects(url) {
+			$.ajax({
+				url: url,
+				dataType: 'json',
+				success: function (fc) {
+					projectsMapDrawFeatures(capSpineFeatures(fc), false);
+					// The endpoint's own sentence: only some projects have a published
+					// location, and the map must not read as the whole programme.
+					$('#districtLegendCoverage').text(fc && fc.coverage && fc.coverage.note ? fc.coverage.note : '');
+					$('.map-loading').hide();
+				},
+				error: function () {
+					$('#districtLegendCoverage').text('Project locations could not be loaded. This is a problem with this page, not a statement about the capital programme.');
+					$('.map-loading').hide();
+				}
+			});
+		}
 
 		function changeToggle2 (type) {
 			var prev_type = ($('.btn.active').attr('id')) ? $('.btn.active').attr('id').replace('-button', '') : null;
@@ -356,6 +425,7 @@
 
 			['cd', 'cc', 'nta', 'sd'].forEach(function(i) {
 				if (i == type) {
+					boundaryLoad(type);   // its file loads now, not at map load (script.js)
 					map.setLayoutProperty(type + 'FL', 'visibility', 'visible');
 					map.setLayoutProperty(type + 'FS', 'visibility', 'visible');
 					map.setLayoutProperty(type + 'FH', 'visibility', 'visible');
@@ -385,13 +455,20 @@
 				//window.history.pushState(null, '', '{{ route('districts') }}');
 			}
 
+			var legendNames = {cd: 'Community districts', cc: 'City Council districts', nta: 'Neighborhoods (NTA)', sd: 'School districts'};
+			$('#districtLegendName').text(legendNames[type] || '');
+			$('#districtLegendFill').css({'background-color': zones[type], 'border-color': zones[type], 'opacity': 0.6});
+			$('#districtLegendProjects').prop('hidden', type == 'sd');
+			$('#districtLegendSchools').prop('hidden', type != 'sd');
+			if (type == 'sd') $('#districtLegendCoverage').text('');
+
 			$('#button-addon3 button').removeClass('active');
 			$(`#${type}-button`).addClass('active');
 
 			if (type == 'sd' && prev_type != 'sd') {
-				showObjects('{!! $schoolsUrl !!}')
+				showObjects({{ Js::from($schoolsUrl) }})
 			} else if (type != 'sd' && (prev_type == 'sd' || prev_type == null)) {
-				showObjects('{!! $prjUrl !!}');
+				showProjects({{ Js::from($prjUrl) }});
 			}
 
 		}
@@ -430,5 +507,5 @@
 	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/dataTables.buttons.min.js"></script>
 	<script type="text/javascript" language="javascript" src="https://cdn.datatables.net/buttons/1.6.5/js/buttons.colVis.min.js"></script>
 	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
-	<script type="application/ld+json">{!! json_encode($schema ?? []) !!}</script>
+	<script type="application/ld+json">@json($schema ?? [])</script>
 @endsection

@@ -17,9 +17,9 @@ So coverage is bounded by what NYC maps, and every consumer must say so rather
 than implying the rest are absent from the district.
 
 ⚠ THE SPATIAL JOIN IS DUCKDB, NOT POSTGIS. This Postgres has no PostGIS, and
-`enrich_fire_data.py` already established the pattern: `st_read` the boundary
-GeoJSON that `map.databook.nyc` already serves, attach Postgres, join, write
-back. Reusing it means one spatial mechanism in the codebase, not two.
+`enrich_fire_data.py` (retired 2026-10-01) established the pattern: `st_read`
+Databook's own boundary GeoJSON (served by nginx), attach Postgres,
+join, write back. This is now the codebase's one spatial mechanism.
 
 Usage:
     python build_capital_geography.py            # dry run
@@ -46,16 +46,16 @@ try:
 except ImportError:
     Config = None
 
-# The four boundary sets map.databook.nyc already serves, each carrying its
-# identifier in `nameCol`. ⚠ `cd` is borough+district ('306'), matching the
-# format the legacy crosswalk and the district pages already use — do not
-# "normalise" it to a bare number.
-BOUNDARIES = {
-    'cd':  'https://map.databook.nyc/data/cd.geojson',
-    'cc':  'https://map.databook.nyc/data/cc.geojson',
-    'sd':  'https://map.databook.nyc/data/sd.geojson',
-    'nta': 'https://map.databook.nyc/data/nta.geojson',
-}
+# The four boundary sets, Databook's OWN files (app/public/data/<kind>.geojson, the ones
+# /districts and /map draw), read from nginx inside the network; they were map.databook.nyc's
+# copies until 2026-11-12 (handoffs/MAP1-PARITY-2026-11.md: nothing here depends on map1).
+# Each carries its identifier in `nameCol`. ⚠ `cd` is borough+district ('306'), matching
+# the format the legacy crosswalk and the district pages already use — do not "normalise"
+# it to a bare number.
+BOUNDARY_BASE = (os.environ.get('BOUNDARY_GEOJSON_BASE') or 'http://nginx/data').rstrip('/')
+# The public address, if nginx is not reachable by its service name (a run outside compose).
+BOUNDARY_FALLBACK = 'https://databook.nyc/data'
+BOUNDARIES = {kind: f'{BOUNDARY_BASE}/{kind}.geojson' for kind in ('cd', 'cc', 'sd', 'nta')}
 
 GEOM_TABLE = 'capital_project_geometry'
 DIST_TABLE = 'capital_project_districts'
@@ -283,10 +283,17 @@ def build_districts(db):
         FROM pg.capitalprojectslist WHERE magencyacro IS NOT NULL AND trim(magencyacro) <> ''
     """)
     for kind, url in BOUNDARIES.items():
-        db.execute(f"""
-            CREATE OR REPLACE TABLE b AS
-            SELECT CAST(nameCol AS VARCHAR) AS dist, geom FROM st_read('{url}')
-        """)
+        try:
+            db.execute(f"""
+                CREATE OR REPLACE TABLE b AS
+                SELECT CAST(nameCol AS VARCHAR) AS dist, geom FROM st_read('{url}')
+            """)
+        except duckdb.Error:
+            url = f'{BOUNDARY_FALLBACK}/{kind}.geojson'
+            db.execute(f"""
+                CREATE OR REPLACE TABLE b AS
+                SELECT CAST(nameCol AS VARCHAR) AS dist, geom FROM st_read('{url}')
+            """)
         n = db.execute("SELECT count(*) FROM b").fetchone()[0]
         db.execute(f"""
             INSERT INTO dists

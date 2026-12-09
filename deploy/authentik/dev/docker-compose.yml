@@ -1,0 +1,182 @@
+# Identity dev harness: the REAL Authentik (the two approved blueprints) plus
+# databook.nyc's sign-in code, end to end, on the owner's Mac. Nothing here
+# touches prod or the shared local stack: its own project name, its own
+# Postgres, Redis and ports, and no fixed container names.
+#
+#   cd deploy/authentik/dev && cp .env.example .env    # fill: openssl rand -hex 24 (DATABOOK_SYNC_TOKEN: -hex 32)
+#   docker compose up -d --build
+#   docker compose exec -u www-data app php artisan migrate --database=accounts --force \
+#       --path=database/migrations/2026_10_01_000000_create_accounts_tables.php
+#   open http://localhost:18580/sign-in                # Mailpit: http://localhost:18025
+#
+# The api (this branch's) needs env.yaml (gitignored; db = databook_api /
+# ACCOUNTS_DB_PASS / databook / pg, fastapi.key = API_JWT_KEY) and a service JWT
+# for the app, minted once and put in .env as FAPI_KEY:
+#   docker compose exec -T api python -c "import datetime,yaml;from fastapi_login import LoginManager;\
+#     k=yaml.safe_load(open('/app/env.yaml'))['fastapi']['key'];print(LoginManager(k,'/login')\
+#     .create_access_token(data={'sub':'1'},expires=datetime.timedelta(days=30),scopes=['read','write']))"
+#   docker compose up -d app
+#
+# ⚠ localhost:18580 (the app) and localhost:19600 (the IdP) share cookies by host
+# (cookies ignore the port). Harmless here because the names differ
+# (databook_session vs authentik_session); prod uses two real hostnames.
+name: databook-idp-dev
+services:
+  pg:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: "${PG_PASS}"
+      AUTHENTIK_DB_PASS: "${AUTHENTIK_DB_PASS}"
+      ACCOUNTS_DB_PASS: "${ACCOUNTS_DB_PASS}"
+    volumes: ["./init:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 5s, retries: 20}
+
+  redis:
+    image: redis:alpine
+
+  mail:
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:18025:8025"]
+
+  # A stand-in OIDC provider for the social sign-in checks: its login page lets
+  # the check choose the claims (email, email_verified), so the "provider vouched"
+  # and "provider did not" paths can both be driven. Dev only.
+  mock-oidc:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    environment:
+      JSON_CONFIG: '{"interactiveLogin": true}'
+    ports: ["127.0.0.1:18082:8080"]
+
+  server:
+    image: ghcr.io/goauthentik/server:2026.8.3
+    command: server
+    environment: &ak
+      AUTHENTIK_SECRET_KEY: "${AUTHENTIK_SECRET_KEY}"
+      AUTHENTIK_POSTGRESQL__HOST: pg
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: "${AUTHENTIK_DB_PASS}"
+      AUTHENTIK_BOOTSTRAP_TOKEN: "${AUTHENTIK_BOOTSTRAP_TOKEN}"
+      AUTHENTIK_BOOTSTRAP_PASSWORD: "${AUTHENTIK_BOOTSTRAP_PASSWORD}"
+      AUTHENTIK_BOOTSTRAP_EMAIL: dev-admin@databook.test
+      AUTHENTIK_EMAIL__HOST: mail
+      AUTHENTIK_EMAIL__PORT: "1025"
+      AUTHENTIK_EMAIL__FROM: "Databook <accounts@databook.test>"
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+      AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
+      DATABOOK_WEB_CLIENT_SECRET: "${OIDC_CLIENT_SECRET}"
+      DATABOOK_WEB_REDIRECT: http://localhost:18580/auth/callback
+      # Sent by the WORKER, so it must resolve inside Docker (spike trap 6).
+      DATABOOK_WEB_BACKCHANNEL: http://app:8000/auth/backchannel-logout
+      # Where signing out lands (databook-branding.yaml's redirect).
+      DATABOOK_WEB_HOME: http://localhost:18580/
+      # The API token the app uses to keep databook-reviewers/-admins in step
+      # with its grants (blueprint: the databook-group-sync service account).
+      DATABOOK_SYNC_TOKEN: "${DATABOOK_SYNC_TOKEN}"
+      # Social sign-in (databook-social.yaml): the LinkedIn source is the generic
+      # OIDC path, pointed here at the mock provider below. The browser reaches it
+      # on localhost; Authentik's server reaches it on the compose network.
+      # Google and GitHub cannot be reached from here; placeholder keys only make
+      # the sources EXIST (Authentik refuses a blank client id, which would fail
+      # the whole databook-social blueprint), as they will on prod.
+      SOCIAL_GOOGLE_CLIENT_ID: harness-google
+      SOCIAL_GOOGLE_CLIENT_SECRET: harness-google-secret
+      SOCIAL_GITHUB_CLIENT_ID: harness-github
+      SOCIAL_GITHUB_CLIENT_SECRET: harness-github-secret
+      SOCIAL_LINKEDIN_CLIENT_ID: harness-linkedin
+      SOCIAL_LINKEDIN_CLIENT_SECRET: harness-secret
+      SOCIAL_LINKEDIN_AUTHORIZATION_URL: http://localhost:18082/default/authorize
+      SOCIAL_LINKEDIN_TOKEN_URL: http://mock-oidc:8080/default/token
+      SOCIAL_LINKEDIN_PROFILE_URL: http://mock-oidc:8080/default/userinfo
+    ports: ["127.0.0.1:19600:9000"]
+    volumes: ["../blueprints:/blueprints/custom:ro", "../templates:/templates:ro", "../branding:/web/dist/custom:ro", "../locale/en/django.mo:/locale/en/LC_MESSAGES/django.mo:ro"]
+    depends_on: {pg: {condition: service_healthy}}
+  worker:
+    image: ghcr.io/goauthentik/server:2026.8.3
+    command: worker
+    environment: *ak
+    volumes: ["../blueprints:/blueprints/custom:ro", "../templates:/templates:ro", "../branding:/web/dist/custom:ro", "../locale/en/django.mo:/locale/en/LC_MESSAGES/django.mo:ro"]
+    depends_on: {pg: {condition: service_healthy}}
+
+  app:
+    build: {context: ../../../app}
+    image: databook-laravel:identity-dev
+    # ⚠ Not `artisan serve`: it forwards only allowlisted env vars to its child
+    # (2026-09-29 handoff trap). The framework's router script, run FROM public/
+    # (it requires index.php relative to the working directory).
+    working_dir: /var/www/public
+    command: ["php", "-S", "0.0.0.0:8000",
+              "../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php"]
+    environment:
+      APP_NAME: Databook
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_KEY: "${APP_KEY}"
+      APP_URL: http://localhost:18580
+      LOG_CHANNEL: stderr
+      IDENTITY_ENABLED: "true"
+      OIDC_ISSUER: http://localhost:19600/
+      OIDC_INTERNAL_BASE: http://server:9000
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET}"
+      OIDC_REDIRECT_URI: http://localhost:18580/auth/callback
+      AUTHENTIK_API_TOKEN: "${DATABOOK_SYNC_TOKEN}"
+      SESSION_DRIVER: redis
+      CACHE_DRIVER: redis
+      REDIS_HOST: redis
+      ACCOUNTS_DB_HOST: pg
+      ACCOUNTS_DB_PASSWORD: "${ACCOUNTS_DB_PASS}"
+      # THIS branch's api (the `api` service below), so the workspace calls go
+      # through the real org_admin.gate: machine key + the person's token.
+      FAPI_ENTRY: http://api:8000
+      FAPI_PUBLIC_ENTRY: http://localhost:18581
+      # The service JWT, minted by the api's own login manager for users.id=1
+      # (see the header). Empty until minted; workspace pages then 401.
+      FAPI_KEY: "${FAPI_KEY:-}"
+      # The app's own email (invitations) goes to Mailpit, like Authentik's.
+      MAIL_MAILER: smtp
+      MAIL_HOST: mail
+      MAIL_PORT: "1025"
+      MAIL_ENCRYPTION: ""
+      MAIL_USERNAME: ""
+      MAIL_PASSWORD: ""
+      MAIL_FROM_ADDRESS: accounts@databook.test
+      MAIL_FROM_NAME: Databook
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    # Live code, over the image's own vendor/ (the committed vendor/ is stale).
+    # ⚠ The built-in server runs WITH opcache (revalidate_freq=60): an edited
+    # controller can be served stale for up to a minute. `docker restart` it.
+    volumes:
+      - ../../../app/app:/var/www/app:ro
+      - ../../../app/config:/var/www/config:ro
+      - ../../../app/routes:/var/www/routes:ro
+      - ../../../app/resources:/var/www/resources:ro
+      - ../../../app/public:/var/www/public:ro
+      - ../../../app/database:/var/www/database:ro
+    ports: ["127.0.0.1:18580:8000"]
+    depends_on: {pg: {condition: service_healthy}}
+
+  # This branch's api against an EMPTY data database: enough to exercise the
+  # workspace endpoints' gate end to end (queues read as errors, which the api
+  # reports per queue; decisions and links still record).
+  api:
+    build: {context: ../../../api}
+    image: databook-api:identity-dev
+    environment:
+      POSTGRES_HOST: pg
+      POSTGRES_USER: databook_api
+      POSTGRES_PASSWORD: "${ACCOUNTS_DB_PASS}"
+      POSTGRES_DB: databook
+      DATA_SCHEDULER_ENABLED: "0"
+      # Every trusted answer is spot-checked here, so checks/trusted_answers.py
+      # always has a check to confirm (prod: 0.1, the default in taskanswers.py).
+      SPOT_CHECK_RATE: "1"
+      SPENDING_DATA_BASE: /nonexistent
+      BUDGET_REVENUE_BASE: /nonexistent
+      OIDC_ISSUER: http://localhost:19600/
+      OIDC_AUDIENCE: databook-web
+      OIDC_JWKS_URL: http://server:9000/application/o/databook-web/jwks/
+      ACCOUNTS_DB: accounts
+    volumes: ["./env.yaml:/app/env.yaml:ro"]
+    ports: ["127.0.0.1:18581:8000"]
+    depends_on: {pg: {condition: service_healthy}}

@@ -109,7 +109,13 @@ class OrgChart
 			if ($key === '')
 				continue;
 
-			$org['_parent'] = $parentKey;
+			// ⚠ An org NYC's registry lists under SEVERAL parents (the Special
+			// Narcotics Prosecutor under all five District Attorneys) is placed
+			// under EACH of them — owner decision 2026-10-13. The API sends the
+			// full set as `parent_org_ids` (api/modules/jointparents.py); a row
+			// without it (an older API, the registry unavailable) has exactly
+			// its stored parent, as before.
+			$org['_parents'] = self::parentKeys($org, $parentKey);
 			$mm[$key] = $org + ['children' => []];
 
 			if ($key === self::ROOT_ID)
@@ -120,12 +126,41 @@ class OrgChart
 		// parent appearing after its child still gets it.
 		foreach ($mm as $key => $node)
 		{
-			$p = $node['_parent'] ?? null;
-			if ($p && isset($mm[$p]))
-				$mm[$p]['children'][$node['name']] = $key;
+			foreach ($node['_parents'] ?? [] as $p)
+				if ($p !== $key && isset($mm[$p]))
+					$mm[$p]['children'][$node['name']] = $key;
 		}
 
 		return $rootKey && isset($mm[$rootKey]) ? self::packnode($mm, $rootKey) : null;
+	}
+
+	/**
+	 * Every parent key a chart row hangs under: `parent_org_ids` when the API
+	 * sent a non-empty list, else the stored parent alone (or none).
+	 */
+	public static function parentKeys($org, $parentKey = null)
+	{
+		$ids = $org['parent_org_ids'] ?? null;
+		if (is_array($ids) && $ids)
+			return array_values(array_unique(array_map('strval', $ids)));
+		return $parentKey !== null ? [$parentKey] : [];
+	}
+
+	/**
+	 * "jointly with A and B": the OTHER parents of a jointly overseen org, as
+	 * shown under $underKey. Escaped here, because the node's name is raw HTML.
+	 */
+	public static function jointNote($node, $underKey)
+	{
+		$others = [];
+		foreach ($node['joint_parents'] ?? [] as $jp)
+			if ((string)($jp['id'] ?? '') !== (string)$underKey && ($jp['name'] ?? '') !== '')
+				$others[] = $jp['name'];
+		if (!$others)
+			return null;
+		$last = array_pop($others);
+		$list = $others ? implode(', ', $others) . ' and ' . $last : $last;
+		return 'Jointly with ' . $list;
 	}
 
 	/**
@@ -135,9 +170,15 @@ class OrgChart
 	 * because they are not organizations and have no profile page — a grouping
 	 * node and a person-role node respectively.
 	 */
-	protected static function packnode($dd, $key, $familyClass = null)
+	protected static function packnode($dd, $key, $familyClass = null, $parentKey = null, $path = [])
 	{
 		$node = $dd[$key];
+		// ⚠ The ancestors on THIS branch. A jointly overseen org makes the tree a
+		// DAG, and a registry parent that is also its own descendant (nothing
+		// guards those edges the way org_admin._would_cycle guards
+		// parent_org_id) would otherwise recurse until the stack blows and 500
+		// the whole chart. A node already on its own path is not drawn again.
+		$path[$key] = true;
 		$id = (string)($node['id'] ?? '');
 
 		$familyClass = in_array($id, self::FAMILY_COLORS, true)
@@ -149,14 +190,20 @@ class OrgChart
 
 		// Show NYC's official name where we hold one; the link and the profile
 		// stay on the id, and `name` remains the join key (see #173).
-		$label = ($node['display_name'] ?? null) ?: ($node['name'] ?? '');
+		// ⚠ Registry text (NYC's name), printed into markup sub.orgnode echoes raw: escaped
+		// here, the one place the node's HTML is built (review 2026-11-20 M18).
+		$label = htmlspecialchars(OrgName::shown($node), ENT_QUOTES, 'UTF-8');
 
 		$rr = [
+			'id' => $id,
 			'name' => $forceGray
 				? "<a>{$label}</a>"
-				: "<a href=\"/organization/{$id}\">{$label}</a>",
+				: '<a href="/organization/' . htmlspecialchars($id, ENT_QUOTES, 'UTF-8') . "\">{$label}</a>",
 			'className' => $forceGray ? 'node_def' : ($familyClass ?? 'node_black'),
 		];
+		$joint = self::jointNote($node, $parentKey);
+		if ($joint !== null)
+			$rr['joint'] = $joint;
 
 		if (!empty($node['children']))
 		{
@@ -168,8 +215,10 @@ class OrgChart
 			});
 			$children = [];
 			foreach (array_values($kids) as $childKey)
-				$children[] = self::packnode($dd, $childKey, $familyClass);
-			$rr['children'] = $children;
+				if (!isset($path[$childKey]))
+					$children[] = self::packnode($dd, $childKey, $familyClass, $key, $path);
+			if ($children)
+				$rr['children'] = $children;
 		}
 
 		return $rr;
@@ -206,14 +255,21 @@ class OrgChart
 		return [1, 0, $name];
 	}
 
-	/** Total nodes in a built tree — used for the view toggle's counts. */
-	public static function countNodes($node)
+	/**
+	 * Distinct ORGANIZATIONS in a built tree — used for the view toggle's counts.
+	 * A jointly overseen org is drawn once under each parent but is one org, so
+	 * it counts once (counting drawn nodes would add 11 for today's five).
+	 */
+	public static function countNodes($node, &$seen = null)
 	{
 		if (!$node)
 			return 0;
-		$n = 1;
+		$top = $seen === null;
+		if ($top)
+			$seen = [];
+		$seen[isset($node['id']) ? (string)$node['id'] : '_n' . count($seen)] = true;
 		foreach ($node['children'] ?? [] as $c)
-			$n += self::countNodes($c);
-		return $n;
+			self::countNodes($c, $seen);
+		return count($seen);
 	}
 }

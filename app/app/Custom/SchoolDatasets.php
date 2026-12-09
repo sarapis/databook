@@ -6,25 +6,24 @@ use App\Custom\DatabookAPI;
 class SchoolDatasets
 {
 	public $dd = [
-		'schools' => [										# core dataset    182
+		'schools' => [										# core dataset: the school register (api modules/schoolregister)
 			'fullname' => 'Schools',
-			'table' => 'schoollocations',
-			'hdrs' => ['Location Name', 'Location Code', 'School District', 'Managed By', 'Category', 'Grades', 'Status', 'Address', 'Neighborhood'],
-			'visible' => [true, true, true, true, true, true, true, true, true],
+			'table' => 'school_register',
+			'hdrs' => ['School', 'Code', 'DBN', 'School District', 'Managed By', 'Level', 'Address'],
+			'visible' => [true, true, true, true, true, true, true],
 			'flds' => [
-					'function (r) { return `<a href="/s/${r.location_code}-${slug(r.location_name)}">${r.location_name}</a>` }', 
-					'"location_code"', 
-					'function (r) { return `<a href="/d/sd-${r[\'Geographical_District_code\']}-school-district-${r[\'Geographical_District_code\']}/schools">${r[\'Geographical_District_code\']}</a>` }', 
-					//'"Geographical_District_code"', 
-					'"Managed_by_name"', '"Location_Category_Description"', '"Grades_text"', '"Status_descriptions"', '"primary_address_line_1"', '"NTA_Name"'
-				], 
+					'function (r) { return `<a href="/s/${escHtml(r.location_code)}-${slug(r.name)}">${escHtml(r.name)}</a>` }',
+					'"location_code"', '"dbn"',
+					'function (r) { return r.geo_district ? `<a href="/d/sd-${escHtml(r.geo_district)}-school-district-${escHtml(r.geo_district)}/schools">${escHtml(r.geo_district)}</a>` : \'\' }',
+					'"managed"', '"level"', '"address"'
+				],
 			'hide_on_map_open' => '',
-			'sort' => ['"location_code"', '"Grades_text"'],
-			'filters' => [2 => null, 3 => null, 4 => null, 6 => null],
-			'description' => '2019 - 2020 School Locations',
+			'sort' => ['"name"', '"location_code"'],
+			'filters' => [3 => null, 4 => null, 5 => null],
+			'description' => 'Every school with a DOE School Quality Report in the newest school year, placed on its building (DOE Building Space Usage) at the Facilities Database\'s address. Rebuilt monthly.',
 			'details' => [],
-			'map' => ['sd' => 'Geographical_District_code'],
-			'DBNkey' => 'system_code',
+			'map' => ['sd' => 'geo_district'],
+			'DBNkey' => 'dbn',
 		],
 
 		'attendance' => [								// 255
@@ -37,7 +36,7 @@ class SchoolDatasets
 			'filters' => [],				// filters - fld no => def value or null if empty
 			'details' => [],
 			'sort' => ['DBN', 'Year'],
-			'DBNkey' => 'system_code',		// system_code for datasets related to schools by DBN like 26Q495, location_code - by location code Q495
+			'DBNkey' => 'dbn',		// dbn: datasets keyed by DBN (26Q495); bldg: by the school's SCA building (K430's may be K805); bbl: by tax lot
 		],
 
 		'graduation' => [					// mjm3-8dw8 — docs/GRADUATION-INGEST-PLAN.md
@@ -66,7 +65,7 @@ class SchoolDatasets
 			'details' => [],
 			'sort' => ['Cohort Year', 'Category'],
 			// DBN, because "Geographic Subdivision" holds a DBN at School grain.
-			'DBNkey' => 'system_code',
+			'DBNkey' => 'dbn',
 		],
 
 		'enrollment' => [					// 253
@@ -80,7 +79,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['Year', 'Total Enrollment'],
-			'DBNkey' => 'system_code',
+			'DBNkey' => 'dbn',
 		],
 		
 		'building-enrollment-capacity' => [				// 275
@@ -90,13 +89,13 @@ class SchoolDatasets
 			'hdrs' => ['Data As Of', 'Bldg ID', 'Bldg Name', 'Bldg Enroll', 'Target Bldg Cap', 'Target Bldg Util', 'No. of Cluster / Spec Rms Reported +', 'No. of Cluster Rms Needed +'],
 			'visible' => [true, true, true, true, true, true, true, true],
 			'flds' => ['"Data As Of"', '"Bldg ID"', '"Bldg Name"', '"Bldg Enroll"', '"Target Bldg Cap"', '"Target Bldg Util"', 
-						'function (r) { return r["No. of Cluster / Spec Rms Reported +"] }',
-						'function (r) { return r["No. of Cluster Rms Needed +"] }',
+						'function (r) { return escHtml(r["No. of Cluster / Spec Rms Reported +"]) }',
+						'function (r) { return escHtml(r["No. of Cluster Rms Needed +"]) }',
 					   ],
 			'filters' => [],
 			'details' => [],
 			'sort' => ['Bldg ID', 'Data As Of'],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 		
 		'organization-enrollment-capacity' => [			// 275 same as previous!!
@@ -109,7 +108,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['Bldg ID', 'Data As Of'],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 
 		'race-ethnicity-gender' => [					// 253
@@ -121,7 +120,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['DBN', 'Year'],
-			'DBNkey' => 'system_code',
+			'DBNkey' => 'dbn',
 		],
 
 		'other-demographics' => [					// 253
@@ -133,7 +132,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['DBN', 'Year'],
-			'DBNkey' => 'system_code',
+			'DBNkey' => 'dbn',
 		],
 
 		'student-housing' => [					// 254
@@ -145,7 +144,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['DBN', 'DBN'],
-			'DBNkey' => 'system_code',
+			'DBNkey' => 'dbn',
 		],
 
 		'guidance-counsellors' => [					// 252
@@ -157,7 +156,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['DBN', 'DBN'],
-			'DBNkey' => 'system_code',
+			'DBNkey' => 'dbn',
 		],
 
 		'health-code-violations' => [					// 251
@@ -169,7 +168,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => [],
-			'DBNkey' => 'Borough_block_lot',
+			'DBNkey' => 'bbl',
 		],
 		
 		'active-projects' => [					// 190
@@ -183,7 +182,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => ['Building ID', 'Building ID'],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 		
 		'project-schedules' => [					// 258
@@ -199,7 +198,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => [],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 		
 		'programs' => [					// 259
@@ -213,7 +212,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => [],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 		
 		'current-plan' => [					// 271
@@ -222,12 +221,12 @@ class SchoolDatasets
 			'hdrs' => ['Program Name', 'Building ID', 'Constr.Start FY', 'Description'],
 			'visible' => [true, true, true, true],
 			'flds' => ['"Program Name"', '"Building ID"', 
-							'function (r) { return r["Constr.Start FY"] }',
+							'function (r) { return escHtml(r["Constr.Start FY"]) }',
 							'"Description"'],
 			'filters' => [],
 			'details' => [],
 			'sort' => ['Building ID', 'Building ID'],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 		
 		'added-projects' => [					// 277
@@ -239,7 +238,7 @@ class SchoolDatasets
 			'filters' => [],
 			'details' => [],
 			'sort' => [],
-			'DBNkey' => 'location_code',
+			'DBNkey' => 'bldg',
 		],
 		
 	];
@@ -354,12 +353,12 @@ class SchoolDatasets
 				// Check if dataset info exists before accessing it
 				if (isset($ii[$tbl])) {
 					// Check if school array has required keys
-					if (!empty($school) && isset($school['location_code']) && isset($school['location_name'])) {
+					if (!empty($school) && isset($school['location_code']) && isset($school['name'])) {
 						$rr[$tbl] = [
 							"<a href=\"{$ii[$tbl]['Citation URL']}\" target=\"_blank\" rel=\"nofollow\">{$ii[$tbl]['Name']}</a>",
-							'<a href="' . route('schoolSection', ['code' => $school['location_code'], 'slug' => Str::slug($school['location_name'], '-'), 'section' => $m]) . "\">{$this->list[$m]}</a>",
+							'<a href="' . route('schoolSection', ['code' => $school['location_code'], 'slug' => Str::slug($school['name'], '-'), 'section' => $m]) . "\">{$this->list[$m]}</a>",
 							$this->dd[$m]['description'] ?? $ii[$tbl]['Descripton'],
-							$ii[$tbl]['Last Updated'],
+							\App\Custom\DateText::date($ii[$tbl]['Last Updated'] ?? null) ?? '',
 							\App\Custom\ProjectsDatasets::countCell(str_replace('/', '_', $tbl), $counts),
 						];
 					} else {
@@ -368,16 +367,16 @@ class SchoolDatasets
 							"<a href=\"{$ii[$tbl]['Citation URL']}\" target=\"_blank\" rel=\"nofollow\">{$ii[$tbl]['Name']}</a>",
 							$this->list[$m] ?? ucwords(str_replace('-', ' ', $m)),
 							$this->dd[$m]['description'] ?? $ii[$tbl]['Descripton'],
-							$ii[$tbl]['Last Updated'],
+							\App\Custom\DateText::date($ii[$tbl]['Last Updated'] ?? null) ?? '',
 							\App\Custom\ProjectsDatasets::countCell(str_replace('/', '_', $tbl), $counts),
 						];
 					}
 				} else {
 					// Provide fallback data when dataset info is missing
-					if (!empty($school) && isset($school['location_code']) && isset($school['location_name'])) {
+					if (!empty($school) && isset($school['location_code']) && isset($school['name'])) {
 						$rr[$tbl] = [
 							"Dataset: " . ucwords(str_replace('_', ' ', $tbl)),
-							'<a href="' . route('schoolSection', ['code' => $school['location_code'], 'slug' => Str::slug($school['location_name'], '-'), 'section' => $m]) . "\">{$this->list[$m]}</a>",
+							'<a href="' . route('schoolSection', ['code' => $school['location_code'], 'slug' => Str::slug($school['name'], '-'), 'section' => $m]) . "\">{$this->list[$m]}</a>",
 							$this->dd[$m]['description'] ?? "No description available",
 							"N/A",
 							\App\Custom\ProjectsDatasets::countCell(str_replace('/', '_', $tbl), $counts),
@@ -393,7 +392,7 @@ class SchoolDatasets
 					}
 				}
 				// Only set URL if school data is available
-				if (!empty($school) && isset($school[$this->dd[$m]['DBNkey']])) {
+				if (!empty($school) && !empty($school[$this->dd[$m]['DBNkey']])) {
 					$uu[$tbl] = $all 
 							? DatabookAPI::url("/get/schools/pstats-records_no/all/{$tbl}")
 							: DatabookAPI::url("/get/schools/pstats-records_no/{$school[$this->dd[$m]['DBNkey']]}/{$tbl}");

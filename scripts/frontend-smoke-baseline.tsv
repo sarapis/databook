@@ -14,13 +14,257 @@
 # /agreements (owner decision) and the old path now 302s, exactly as /expiring
 # and /licenses already do. Both rows are listed, so the redirect itself is
 # covered and a future change that turns it into a 404 fails here.
+# ⚠ UPDATED 2026-10-12, INTENDED: renamed back (owner). /sites/digital-services/
+# master-agreements serves the page (200) and /agreements 301s there.
+# ⚠ UPDATED 2026-10-13 for an INTENDED change: /sites/databook-maintenance/mcp-tools and
+# /chat-sections (MaintenanceCatalog). They read no database (the MCP server's source
+# and two seed files), and each is 200 with the api stopped too ("could not be read"):
+# OBSERVED on a local app container; no row moved.
+# ⚠ UPDATED 2026-10-13 for an INTENDED change: /sites/databook-maintenance is now a
+# route of its own (PublicEvals::home, the site's Home tiles). With no live version of
+# the site, as on CI, it hands over to ProjectSite::home, which 404s exactly as the
+# generic route did: OBSERVED on a local app container before publishing; no row moved.
+# ⚠ UPDATED 2026-10-13 for an INTENDED change: the Databook Maintenance site's public
+# evals (/sites/databook-maintenance/evals and /test-questions; PublicEvals). Each is
+# 200 with no public run (its empty state) and with the api down (its "could not be
+# read" alert): both OBSERVED on a local app container, not assumed; no existing row moved.
+# ⚠ UPDATED 2026-10-13 for an INTENDED change: the Civil Service Reform project site's
+# analysis pages (/sites/civil-service-reform/titles and /descriptions; Titles::systemAnalysis,
+# descriptionsAnalysis). With no dashboard_data.json, as on CI, each is 200 with its
+# "not available" alert; /title-stats, which 404ed for want of that file, now 301s to the
+# titles page. All OBSERVED on a local app container with the file removed, not assumed.
+# ⚠ UPDATED 2026-09-30 for an INTENDED change: three identity routes were added
+# (/sign-in, /auth/callback, /my/account; docs/VOLUNTEER-ANNOTATION-PLAN.md
+# Phase 1). CI runs without IDENTITY_ENABLED, so each 404s by design. OBSERVED
+# on an app container with identity off, not assumed; no existing row moved.
+# ⚠ UPDATED 2026-09-30 for an INTENDED change: /about/privacy and
+# /about/terms were added. They 404 until the owner approves the text
+# (TERMS_PUBLISHED; App\Http\Controllers\Legal). OBSERVED on an app container
+# with the defaults, not assumed; no existing row moved.
+# ⚠ UPDATED 2026-10-01 for an INTENDED change: /my/contributions was added
+# (volunteer contributions, plan §5). With identity off it 404s by design
+# (RequireWorkspaceRole: no volunteer surface exists without identity), pinned
+# by Tests\Feature\ContributeTest; no existing row moved.
+# ⚠ UPDATED 2026-10-05 for an INTENDED change: /ask was added (Ask Databook,
+# the chat page). With identity or the chat off (ASK_ENABLED) it 404s by design
+# (abort_unless in Ask::show), pinned by Tests\Feature\AskTest::
+# test_the_page_and_ticket_404_unless_identity_and_the_chat_are_on; no existing row moved.
+# ⚠ UPDATED 2026-10-05 for an INTENDED change: /my was added (the signed-in
+# dashboard, MyDashboard). With identity off it 404s by design (abort_unless
+# identity.enabled), pinned by Tests\Feature\MyDashboardTest::
+# test_with_identity_off_there_is_no_dashboard; no existing row moved.
+# ⚠ UPDATED 2026-10-06 for an INTENDED change: /my/ai-tools was added (your own
+# AI tool and personal MCP keys, AiTools). With identity off it 404s by design
+# (abort_unless identity.enabled), pinned by Tests\Feature\AiToolsTest::
+# test_identity_off_nothing_exists; no existing row moved.
+# ⚠ UPDATED 2026-10-07 for an INTENDED change: the Renewal Review Queue and Data
+# health moved into the Workspace (owner): /research/digital-reform/contracts/review
+# (and /export) and /about/data now 301 to /review/renewals(/export) and
+# /review/data-health, whatever identity is set to. OBSERVED in the app with identity
+# off and on: Tests\Feature\ContributeTest::test_the_old_public_addresses_move_to_the_workspace_with_their_filters
+# and DataHealthAdminTest::test_the_page_is_in_the_workspace_for_anyone_signed_in_without_the_buttons.
+# ⚠ UPDATED 2026-10-07 for an INTENDED change: /my/volunteer was added (applying to
+# volunteer: names, why, the contributor release; VolunteerApply). With identity off
+# it 404s by design (abort_unless identity.enabled, like /my/ai-tools): OBSERVED over
+# HTTP in an app image built from the branch with IDENTITY_ENABLED=false (404, beside
+# /my/ai-tools' 404); no existing row moved.
+# ⚠ UPDATED 2026-10-08 for an INTENDED change: /my/projects and /my/resources were added
+# (the central pages of the Workspace menu's Projects and Resources sections; WorkspaceHub).
+# They carry workspace:person, which with identity off and no basic-auth user answers
+# 403, as /review/glossary does: OBSERVED in the app by
+# Tests\Feature\WorkspaceShellTest::test_with_identity_off_the_central_pages_are_refused;
+# no existing row moved.
+# ⚠ UPDATED 2026-10-16 for an INTENDED change: /connect/authorize was added (a project
+# site's connector, the OAuth approval page; SiteConnect, decision 47). With identity off it
+# 404s by design (abort_unless identity.enabled, like /my/ai-tools), OBSERVED by
+# Tests\Feature\SiteConnectTest::test_with_identity_off_there_is_no_approval_page; no
+# existing row moved.
+# ⚠ UPDATED 2026-10-02 for an INTENDED change: /signed-out was added (where
+# signing out ends). With identity off it 404s by design (enabledOr404),
+# pinned by Tests\Feature\IdentityTest::test_every_identity_route_404s_while_identity_is_off;
+# no existing row moved.
+# ⚠ UPDATED 2026-10-11 for an INTENDED change: the Digital Services analysis moved from /research/digital-reform to
+# /sites/digital-services (its project site's artifacts; docs/PROJECT-SITES-PLAN.md
+# decision 20). The same 15 routes, the same handlers, each row's OBSERVED status
+# carried over unchanged; only the path moved, so the rows move to where the
+# extractor now sorts them. The old root is a literal 301 the sweep probes (new row,
+# 301, as nginx answers it too); the old subpaths are one parameterised 301 it skips.
+# ⚠ UPDATED 2026-10-11 for an INTENDED change: /workspace was added (the public Workspace
+# page, WorkspaceLanding: with identity off, as on CI, it renders for everyone, 200 whatever
+# the api says), and /sites 301s there (Tests\Feature\SiteArtifactTest,
+# WorkspaceLandingTest); no existing row moved.
+# ⚠ UPDATED 2026-10-11 for an INTENDED change: /sites/digital-services/products/open-source
+# 301s to Products (#open-source): the evaluation moved into the Workspace, /review/open-source
+# (plan decision 23; the sweep skips /review/*). No other row moved.
+# ⚠ UPDATED 2026-11-02 for an INTENDED change: /sites/digital-services/products/open-source is
+# its own page again, open source the City RUNS (owner); on CI's empty stack it renders its
+# unavailable state, 200. No other row moved.
+# ⚠ UPDATED 2026-10-23 for an INTENDED change: Civil Service Reform's Specifications and Low-paying
+# titles moved under its Titles tab (/sites/civil-service-reform/titles/specifications, /titles/low-pay;
+# the same handlers, so the same 200 the old rows observed), and the old paths 301 there
+# (test_a_renamed_path_keeps_a_row_for_its_redirect). No other row moved.
+# ⚠ UPDATED 2026-10-23 for an INTENDED change: /sites is the Projects page (ProjectsIndex), no
+# longer a 301 to /workspace. It renders 200 whatever the api answers (an unavailable api says so
+# on the page: SiteArtifactTest::test_sites_says_so_when_the_api_cannot_answer). No other row moved.
+# ⚠ UPDATED 2026-10-21 for an INTENDED change: /sites/digital-services/opportunities was added
+# (docs/OPPORTUNITIES-PLAN.md step 3). It renders 200 whatever the api answers (an unavailable
+# list says so), OBSERVED by Tests\Feature\OpportunitiesPageTest::test_an_unavailable_list_says_so;
+# no existing row moved.
+# ⚠ UPDATED 2026-10-27 for an INTENDED change: /sitemap.xml is routed again (App\Http\Controllers\Sitemap;
+# robots.txt named sitemaps on the retired databook.wegov.nyc host). It renders 200 whatever the api
+# answers (a group the api cannot answer is left out), OBSERVED by
+# Tests\Feature\SitemapTest::test_it_lists_the_menu_pages_and_never_fails_when_the_api_cannot_answer;
+# no existing row moved.
+# ⚠ UPDATED 2026-10-27 for an INTENDED change: /about/methods was added (Sources and methods,
+# site-wide; App\Http\Controllers\Methods). It renders 200 whatever the api answers (the dataset
+# tables are left out), OBSERVED by
+# Tests\Feature\MethodsPageTest::test_it_renders_every_section_when_the_api_cannot_answer;
+# no existing row moved.
+# ⚠ UPDATED 2026-11-24 for an INTENDED change: /help was added, the short address of the Ops
+# site's Help pages (docs/HELP-PLAN.md D1). It 301s to /sites/ops/help whatever the api answers,
+# OBSERVED by Tests\Feature\HelpRouteTest::test_help_is_the_ops_sites_help_document;
+# no existing row moved.
 # status	url
+# ⚠ UPDATED 2026-10-21 for an INTENDED change: /ask/archived was added (the chat's
+# archived conversations, docs/SITE-SHELL-AND-CHAT-PLAN.md §6 D). With identity or the chat
+# off it 404s by design (abort_unless in Ask::archived, like /ask), OBSERVED by
+# Tests\Feature\AskTest::test_the_archived_page_and_the_menus_404_unless_identity_and_the_chat_are_on;
+# no existing row moved.
+# ⚠ UPDATED 2026-11-24 for an INTENDED change: the chat moved from /ask to /chat (owner). /chat,
+# /chat/archived and /chat/artifacts 404 with identity or the chat off, as /ask and its pages did;
+# /ask itself is now a 301 to /chat (Ask::moved, whatever is switched on), and every /ask/... path
+# redirects through one route that the smoke cannot probe (it has a parameter). OBSERVED by
+# Tests\Feature\AskTest::test_the_old_ask_addresses_move_to_chat_with_their_query_and_method.
+# ⚠ UPDATED 2026-11-22 for an INTENDED change: /ask/artifacts was added (the chat's saved artifacts,
+# design study 2026-11-21 A4). With identity or the chat off it 404s by design (AskArtifacts::on, like
+# /ask), OBSERVED by Tests\Feature\AskTest::test_the_artifact_pages_404_unless_identity_and_the_chat_are_on;
+# no existing row moved.
+# ⚠ UPDATED 2026-10-27 for an INTENDED change: Budget, Revenue and Payroll moved from
+# /procurement/* to the Finances section (/finances, owner). The old paths 301 there (rows kept),
+# and /finances is new.
+# ⚠ UPDATED 2026-10-28 for an INTENDED change: the one left menu (docs/ONE-MENU-PLAN.md) retired
+# the Workspace's Resources section, so /my/resources 301s through WorkspaceMoves (to the
+# review glossary) whatever identity is set to, OBSERVED with identity off by
+# Tests\Feature\WorkspaceShellTest::test_with_identity_off_the_central_pages_are_refused; no
+# other row moved.
+# ⚠ UPDATED 2026-10-29 for an INTENDED change: Databook Maintenance is Databook Ops and its
+# site runs About (docs/ONE-MENU-PLAN.md §4-5). Its public pages moved from
+# /sites/databook-maintenance/{evals,test-questions,mcp-tools,chat-sections} to /about/…, same
+# controllers, 200 as before with the api unreachable; /about/about 301s to /about; /about is
+# still 200 (no Ops site live: the old page). The old rows went (those addresses 301 now, by a
+# route the scan does not list). OBSERVED by Tests\Feature\OpsAboutTest with the api refusing
+# every connection, as on CI's empty stack; no other row moved.
+# ⚠ UPDATED 2026-10-29 for an INTENDED change: /organizations is the section's overview (owner),
+# no longer a 302 to /organizations/agencies (only an old link with a query string still
+# redirects). 200 with the api unreachable, OBSERVED by
+# Tests\Feature\OrgsOverviewTest::test_with_the_api_down_it_still_leads_to_every_list; no other
+# row moved.
+# ⚠ UPDATED 2026-10-30 for an INTENDED change: /my/reports was added (a person's own reports of
+# a problem with a page, docs/REPORT-A-PROBLEM-PLAN.md). Behind workspace:person like
+# /my/projects, so with identity off it is refused before its controller: 403, OBSERVED by
+# Tests\Feature\PageReportTest::test_with_identity_off_your_reports_is_refused_like_my_projects;
+# no other row moved.
+# ⚠ UPDATED 2026-10-30 for an INTENDED change: one page for everything a person sent (owner).
+# /my/contributions is every signed-in person's (workspace:person, was workspace:volunteer), so
+# with identity off it is refused like /my/projects: 404 -> 403. /my/reports 301s to its
+# section there (no gate). OBSERVED by Tests\Feature\PageReportTest::
+# test_with_identity_off_my_contributions_is_refused_like_my_projects; no other row moved.
+# ⚠ UPDATED 2026-11-02 for an INTENDED change: /my/notifications was added (every email Databook
+# sends a person, each with its switch; docs/CONTRIBUTION-LOOP-PLAN.md §5.5). Behind workspace:person
+# like /my/contributions, so with identity off it is refused before its controller: 403, OBSERVED by
+# Tests\Feature\NotificationsTest::test_with_identity_off_notifications_is_refused_like_my_contributions;
+# no other row moved.
+# ⚠ UPDATED 2026-10-30 for an INTENDED change: Databook Ops and About are separate again (owner).
+# The Ops site's public pages moved back from /about/{evals,test-questions,mcp-tools,chat-sections}
+# to /sites/ops/…, same controllers, 200 as before with the api unreachable; /sites/ops is 404
+# there (no Ops site live), as /sites/databook-maintenance was; /about is About's own page (200).
+# The /about/… rows went (they 301 now, by a route the scan does not list). OBSERVED by
+# Tests\Feature\OpsAboutTest with the api refusing every connection; no other row moved.
+# ⚠ UPDATED 2026-11-04 for an INTENDED change: Data health moved to the Databook Ops site as a
+# members-only page (owner): /sites/ops/data-health, behind `project-member:ops`, which with
+# identity off and no basic-auth user answers 403, as workspace:person does. OBSERVED by
+# Tests\Feature\DataHealthAdminTest::test_the_page_is_the_ops_sites_and_for_its_members_only;
+# /review/data-health and /about/data now 301 to it; no other row moved.
+# ⚠ UPDATED 2026-11-09 for an INTENDED change: /feeds/solicitations.atom, the public feed of new
+# solicitations (FOLLOWING-PLAN §6, routers/follows.py). On an empty database the api answers an
+# empty feed (OBSERVED: an api-image container against a fresh Postgres 17 database), which the
+# app renders as a valid Atom document: 200. No existing row moved.
+# ⚠ UPDATED 2026-11-09 for an INTENDED change: /my/updates and /my/following (FOLLOWING-PLAN §6a), behind
+# workspace:person like /my/notifications: with identity off they answer 403, OBSERVED by
+# Tests\Feature\NotificationsTest::test_with_identity_off_notifications_is_refused_like_my_contributions; no row moved.
+# ⚠ UPDATED 2026-11-09 for an INTENDED change: the Styleguide moved from About to the Databook Ops
+# site (owner). /sites/ops/styleguide(/components|/provenance) render the same views, framed as Ops
+# artifacts, 200 with the api unreachable as the other public Ops pages; /styleguide(/…) now 301 to
+# them. OBSERVED by Tests\Feature\OpsAboutTest::test_the_styleguide_is_the_ops_sites; no other row moved.
+# ⚠ UPDATED 2026-11-09 for an INTENDED change: /my/place, Where I live (MyPlace), behind workspace:person
+# like /my/following: with identity off it answers 403, OBSERVED by
+# Tests\Feature\MyPlaceTest::test_signed_out_it_asks_you_to_sign_in_and_with_identity_off_it_is_closed; no row moved.
+# ⚠ UPDATED 2026-12-02 for an INTENDED change: /my/work, the Work tab (MyWork), behind workspace:person like
+# /my/place: with identity off it answers 403, OBSERVED by
+# Tests\Feature\MyWorkTest::test_signed_out_it_asks_you_to_sign_in_and_with_identity_off_it_is_closed; no row moved.
+# ⚠ UPDATED 2026-12-02 for an INTENDED change: /my/welcome, the optional step after sign-up (MyWelcome), behind
+# workspace:person like /my/work: with identity off it answers 403, OBSERVED by
+# Tests\Feature\MyWelcomeTest::test_signed_out_it_asks_you_to_sign_in_and_with_identity_off_it_is_closed; no row moved.
+# ⚠ UPDATED 2026-12-03 for an INTENDED change: /my/place (Where I live) became Places at /my/places (MyPlaces),
+# behind workspace:person: 403 with identity off; /my/place now only 301s there, outside the gate. OBSERVED by
+# Tests\Feature\MyPlaceTest::test_signed_out_it_asks_you_to_sign_in_and_with_identity_off_it_is_closed; no other row moved.
+# ⚠ UPDATED 2026-12-03 for an INTENDED change: /my/updates/map, Your feed on the map (MyFollowing::updatesMap), behind
+# workspace:person like /my/updates: 403 with identity off, OBSERVED by
+# Tests\Feature\MyDashboardTest::test_the_map_page_is_closed_signed_out_and_with_identity_off; no row moved.
+# ⚠ UPDATED 2026-12-03 for an INTENDED change: the Feed (/my) took in /my/updates (owner: "get rid of Updates").
+# /my/updates and /my/updates/map now only 301 (to /my and to /my/map), outside the gate: 301 with identity off;
+# /my/map, the map page's new address, is behind workspace:person: 403 with identity off. OBSERVED by
+# Tests\Feature\MyDashboardTest::test_updates_and_its_map_moved_to_the_feed_with_301s and
+# ::test_the_map_page_is_closed_signed_out_and_with_identity_off; no other row moved.
+# ⚠ UPDATED 2026-11-15 for an INTENDED change: /a/continue, where Authentik's databook-answer-link flow hands
+#   back (AnswerLink; docs/QUESTIONS-ANSWER-FLOW-PLAN.md §8.1). 404 while identity is off, as /sign-in.
+# ⚠ UPDATED 2026-11-16 for an INTENDED change: /my/questions was added (My Questions, the
+# questions suggested to the signed-in person). Same middleware as /my/following and /my/place
+# (workspace:person), which 403 on CI's identity-off stack; recorded as theirs. No row moved.
+# ⚠ UPDATED 2026-12-03 for an INTENDED change: Tasks (/my/tasks, docs/TASKS-PLAN.md §3) replaced My Projects and
+# My Questions, whose addresses now 301 through WorkspaceMoves (403 -> 301). /my/tasks is workspace:person: 403 with
+# identity off, OBSERVED by Tests\Feature\WorkspaceShellTest::test_with_identity_off_the_central_pages_are_refused.
+# ⚠ UPDATED 2026-11-23 for an INTENDED change: /my/feedback was added (My feedback, the person's ratings of
+# Ask Databook answers; docs/ASK-FEEDBACK-PLAN.md F2). workspace:person: with identity off it answers 403,
+# OBSERVED by Tests\Feature\AskTest::test_an_artifact_version_is_rated_from_its_page_and_my_feedback_lists_and_withdraws. No row moved.
+# ⚠ UPDATED 2026-11-23 for an INTENDED change: /sites/ops/ask-feedback was added (the Ops site's summary of
+# Ask Databook ratings; docs/ASK-FEEDBACK-PLAN.md F5). Public, 200 with the api unreachable (it says so), like
+# /sites/ops/evals: OBSERVED by Tests\Feature\OpsAboutTest::test_with_no_ops_site_about_is_its_own_page_and_the_evals_answer.
+# ⚠ UPDATED 2026-11-24 for an INTENDED change (docs/WORKSPACE-REGROUP-PLAN.md §4): the org register and
+# Security analysis moved to the Databook Ops site, /sites/ops/org-register (`project-member:ops`) and
+# /sites/ops/security (`project-member:ops,manager`), which with identity off answer 403 as Data health does.
+# OBSERVED by Tests\Feature\OpsPagesMoveTest::test_with_identity_off_the_moved_pages_are_refused; /admin/orgs
+# and /admin/security now 301 there (closures the scan does not list); no other row moved.
+# ⚠ UPDATED 2026-11-25 for an INTENDED change (docs/WORKSPACE-REGROUP-PLAN.md Q1): Evals, Test questions and
+# Ask feedback moved from the Ops site to Improve Databook AI's, /sites/databook-ai/{evals,test-questions,ask-feedback};
+# the same controllers and views, so 200 with the api unreachable as before. OBSERVED by
+# Tests\Feature\AiSiteMoveTest::test_the_evals_pages_answer_on_the_ai_site_and_their_old_addresses_move; the
+# /sites/ops/{ask-feedback,evals} rows now read 301 (/sites/ops/test-questions takes an optional id, so the scan
+# does not list it).
+# ⚠ UPDATED 2026-12-02 for an INTENDED change (docs/WORKSPACE-PLAN.md §6): /my/about, About Me (MyAbout), behind
+# workspace:person like /my/place: with identity off it answers 403, OBSERVED by
+# Tests\Feature\MyAboutTest::test_signed_out_it_sends_you_to_sign_in_and_with_identity_off_it_is_closed; no row moved.
+# ⚠ UPDATED 2026-12-04 for an INTENDED change: /my/account/data, Download your data (Identity::downloadData), which
+# 404s with identity off like /my/account (enabledOr404), OBSERVED by
+# Tests\Feature\DownloadMyDataTest::test_with_identity_off_it_is_404_and_signed_out_it_sends_you_to_sign_in; no row moved.
+# ⚠ UPDATED 2026-12-07 for an INTENDED change (docs/PROJECT-NEWS-PLAN.md §8): the News section's views /news/all,
+# /news/boards, /news/calendar, /news/council and /news/my-feed. Each renders 200 with the api unreachable (it says
+# the news is briefly unavailable), OBSERVED by Tests\Feature\NewsPageTest::test_the_api_down_the_city_record_part_still_renders
+# and ::test_my_feed_explains_the_feed_and_offers_an_account_signed_out; no row moved.
+# ⚠ UPDATED 2026-12-08 for an INTENDED change: /sign-up (Identity::signUp, My Feed's "Create your free account"),
+# 404 while identity is off, as /sign-in (IdentityTest::test_sign_up_opens_the_sign_up_flow_and_comes_back_signed_in).
 200	/
+404	/a/continue
 200	/about
-200	/about/data
-500	/about/log
-200	/about/tables
+301	/about/data
+503	/about/log
+200	/about/methods
+404	/about/privacy
+503	/about/tables
+404	/about/terms
+301	/ask
 200	/auctions
+404	/auth/callback
 302	/capital
 301	/capital-archive
 301	/capital-archive/commitments
@@ -28,17 +272,68 @@
 302	/capital/commitments
 200	/capital/minor-projects
 302	/capital/projects
+404	/chat
+404	/chat/archived
+404	/chat/artifacts
+404	/connect/authorize
 200	/council
 200	/districts
+200	/feeds/solicitations.atom
+200	/finances
+200	/finances/budget
+200	/finances/payroll
+200	/finances/revenue
+200	/glossary
+200	/glossary.md
+301	/help
 200	/jobs
 200	/jobs-dashboard
 200	/jobs-exams
+200	/jobs/from-my-title
+301	/map
+403	/maps
+403	/maps/buildings-lots
+403	/maps/capital-planning
+403	/maps/city-council
+403	/maps/city-facilities
+403	/maps/flood
+403	/maps/housing-development
+403	/maps/public-safety
+403	/maps/schools
 200	/mcp
+404	/my
+403	/my/about
+404	/my/account
+404	/my/account/data
+404	/my/ai-tools
+403	/my/contributions
+403	/my/feedback
+403	/my/following
+403	/my/map
+403	/my/notifications
+301	/my/place
+403	/my/places
+301	/my/projects
+301	/my/questions
+301	/my/reports
+301	/my/resources
+403	/my/tasks
+301	/my/updates
+301	/my/updates/map
+404	/my/volunteer
+403	/my/welcome
+403	/my/work
 200	/new-home
-200	/notices
-500	/notices/events.ics
-500	/notices/news.rss
-302	/organizations
+200	/news
+200	/news/all
+200	/news/boards
+200	/news/calendar
+200	/news/council
+200	/news/my-feed
+301	/notices
+503	/notices/events.ics
+503	/notices/news.rss
+200	/organizations
 200	/organizations/agencies
 200	/organizations/all
 200	/organizations/chart
@@ -46,16 +341,18 @@
 200	/people
 200	/procurement
 200	/procurement/agencies
-200	/procurement/budget
+301	/procurement/budget
 200	/procurement/contracts
 200	/procurement/data-sources
+200	/procurement/data-sources.md
 302	/procurement/nycha
 302	/procurement/nycha/budget
 302	/procurement/nycha/contracts
 302	/procurement/nycha/revenue
 302	/procurement/nycha/spending
-200	/procurement/payroll
-200	/procurement/revenue
+301	/procurement/payroll
+301	/procurement/revenue
+200	/procurement/review-priority
 200	/procurement/solicitations
 200	/procurement/transactions
 200	/procurement/transactions/search
@@ -67,26 +364,60 @@
 200	/projects/categories
 200	/projects/commitments
 200	/projects/types
-200	/research/digital-reform
-200	/research/digital-reform/agreements
-200	/research/digital-reform/call-centers
-200	/research/digital-reform/contracts
-200	/research/digital-reform/contracts/review
-200	/research/digital-reform/contracts/review/export
-200	/research/digital-reform/data
-302	/research/digital-reform/expiring
-302	/research/digital-reform/licenses
-302	/research/digital-reform/master-agreements
-200	/research/digital-reform/products
-200	/research/digital-reform/products/open-source
-200	/research/digital-reform/search
-200	/research/digital-reform/vendors
+301	/research/digital-reform
 200	/schools
 200	/schoolsXHR/geojson
 200	/search
 200	/search/suggest
-200	/styleguide
-200	/styleguide/components
-404	/title-stats
+404	/sign-in
+404	/sign-up
+404	/signed-out
+200	/sitemap.xml
+200	/sites
+301	/sites/civil-service-reform/descriptions
+200	/sites/civil-service-reform/exams
+301	/sites/civil-service-reform/low-pay
+200	/sites/civil-service-reform/titles
+200	/sites/civil-service-reform/titles/low-pay
+200	/sites/civil-service-reform/titles/specifications
+200	/sites/databook-ai/ask-feedback
+200	/sites/databook-ai/evals
+200	/sites/databook-ai/test-questions
+200	/sites/digital-services
+200	/sites/digital-services/agencies
+301	/sites/digital-services/agreements
+200	/sites/digital-services/call-centers
+200	/sites/digital-services/contracts
+301	/sites/digital-services/contracts/review
+301	/sites/digital-services/contracts/review/export
+200	/sites/digital-services/data
+302	/sites/digital-services/expiring
+302	/sites/digital-services/licenses
+200	/sites/digital-services/master-agreements
+200	/sites/digital-services/opportunities
+200	/sites/digital-services/products
+200	/sites/digital-services/products/open-source
+200	/sites/digital-services/reconcile
+200	/sites/digital-services/search
+200	/sites/digital-services/story
+200	/sites/digital-services/vendors
+200	/sites/digital-services/web-estate
+404	/sites/ops
+301	/sites/ops/ask-feedback
+200	/sites/ops/chat-sections
+403	/sites/ops/data-health
+301	/sites/ops/evals
+200	/sites/ops/mcp-tools
+403	/sites/ops/org-register
+403	/sites/ops/security
+200	/sites/ops/styleguide
+200	/sites/ops/styleguide/components
+200	/sites/ops/styleguide/provenance
+301	/styleguide
+301	/styleguide/components
+301	/styleguide/provenance
+301	/title-stats
 200	/titles
 301	/titles-overview
+200	/titles/compare
+200	/workspace

@@ -1,32 +1,45 @@
 """
-Payroll domain (CheckbookNYC parity) — DuckDB over a single Parquet, the annual
-rollup built by build_budget_revenue_parquet.py (domain "payroll") from
-extractors/checkbook_payroll.py.
+Payroll — the Finances section's Payroll page, from NYC Open Data's Citywide
+Payroll (k397-673e, `payrolldata`), read through the two tables
+build_org_workforce.py builds after every payroll load:
 
-Grain: (fiscal_year, agency, title, payroll_type). Amounts are pre-summed
-(gross/base/overtime/other are additive); `records` = payment-row count (NOT a
-distinct-employee headcount — the feed has no employee id); avg annual salary is
-derived from salary_sum/salary_count over positive-salary rows only.
+    payroll_fy_agency   fiscal year x identity (the org, else the payroll's own
+                        agency name), every payrolldata row counted
+    payroll_fy_title    the same, x title
 
-Schema-tolerant like budget_revenue: every endpoint returns `available: false`
-with an empty shape until the Parquet is ingested. Cached daily; DuckDB memory
-bounded; defaults to the latest fully-closed FY.
+⚠⚠ WHY NOT CHECKBOOK ANY MORE (owner, 2026-10-27). This page used to read
+Checkbook's payroll, which reports uniformed overtime as $0 and files it under
+other payments: Police Officer, Sergeant, Lieutenant and Firefighter all read
+overtime 0. Measured FY2025: NYPD overtime $145M there against $1.09B here,
+citywide $795M against $2.92B, while civilian agencies agree (DOT $102M / $103M).
+Open Data is also what the org Workforce tab and the MCP salary tools read, so the
+site now has ONE payroll.
+
+Money, named for what it is: `regular` is Regular Gross Paid (NOT total pay),
+`overtime` is Total OT Paid, `other` is Total Other Pay, and `total_pay` is the sum
+of the three. `people` is a distinct person key (name + agency start date) WITHIN
+one agency, so a citywide sum counts someone twice only if two agencies paid them
+in the year. `avg_annual_base` averages Base Salary over the `per Annum` rows.
+
+Every endpoint answers `available: false` with an empty shape while the tables are
+absent (a fresh box, before the first build), never a 500.
 """
 from __future__ import annotations
 
-import os
 import io
 import csv
-import time
 import math
-import asyncio
 import datetime
+import logging
 from typing import Optional
 
-import duckdb
+import asyncpg
+from cachetools import TTLCache
 from fastapi import APIRouter, HTTPException, Response
 
-from modules.duckpool import to_duckdb_thread
+from postgrex import PostgresModelAsync
+from modules import agencyalias
+from modules.errfmt import exc_str
 # ⚠ IMPORTED, NOT REIMPLEMENTED — `_fy_of` is the site's one definition of the NYC
 # fiscal year (Jul 1-Jun 30, labelled by end year). routers/licenses.py imports it
 # for exactly this purpose; a second copy here could drift and would then disagree
@@ -34,267 +47,285 @@ from modules.duckpool import to_duckdb_thread
 from routers.oce import _fy_of
 
 router = APIRouter(prefix="/oce/payroll", tags=["payroll"])
+logger = logging.getLogger("routers.payroll")
 
-_BASE = os.environ.get("BUDGET_REVENUE_BASE", "https://nyc-databook-spending.s3.amazonaws.com")
-_FILE = "payroll/payroll.parquet"
+SOURCE = "NYC Open Data Citywide Payroll (k397-673e)"
+AGENCY_TABLE = "payroll_fy_agency"
+TITLE_TABLE = "payroll_fy_title"
 
-_CACHE: dict = {}
-_CACHE_TTL = 86400
-_avail_cache: dict = {"ts": 0.0, "val": None}
+_MEMO_TTL = 3600  # the tables change once per payroll load; an hour bounds staleness
+# ⚠ BOUNDED. Keys embed the caller's q/agency, so a plain dict grew one entry per
+# distinct search for an hour with no eviction (Alix's full review 2026-11-10,
+# M15). Same TTL, least recently used evicted past maxsize. Only the event loop
+# touches it (Postgres, no thread offload), so it needs no lock.
+# Guarded by test_bounded_request_caches.py.
+_MEMO_MAX = 512
+_MEMO: TTLCache = TTLCache(maxsize=_MEMO_MAX, ttl=_MEMO_TTL)
+_MISS = object()
 
-# avg annual salary (headcount-free): total reported salary / rows that reported one.
-_AVGSAL = "CASE WHEN SUM(salary_count) > 0 THEN SUM(salary_sum)/SUM(salary_count) ELSE 0 END"
+_AVG = "CASE WHEN sum(annual_base_count) > 0 THEN sum(annual_base_sum) / sum(annual_base_count) END"
 
-
-def _src() -> str:
-    return f"read_parquet('{_BASE.rstrip('/')}/{_FILE}')"
-
-
-def _con():
-    con = duckdb.connect()
-    con.execute("INSTALL httpfs; LOAD httpfs;")
-    con.execute("SET memory_limit='1GB'; SET threads=2;")
-    return con
-
-
-def _available() -> bool:
-    now = time.time()
-    if now - _avail_cache["ts"] < 300 and _avail_cache["val"] is not None:
-        return _avail_cache["val"]
-    ok = False
-    try:
-        con = _con()
-        con.execute(f"SELECT 1 FROM {_src()} LIMIT 1").fetchone()
-        con.close()
-        ok = True
-    except Exception:
-        ok = False
-    _avail_cache["val"] = ok
-    _avail_cache["ts"] = now
-    return ok
+_EMPTY = {"available": False, "source": SOURCE, "latest_year": None, "totals": {},
+          "by_year": [], "partial": [], "by_agency": [], "by_title": []}
+_EMPTY_PAGE = {"available": False, "source": SOURCE, "data": [], "total": 0, "page": 1, "pages": 1}
 
 
-async def _cached(key: str, fn):
-    """Cache wrapper; a MISS is offloaded to the dedicated DuckDB executor.
+# Records whose agency the build took from the Payroll Number because the City
+# published the row with no agency name (build_org_workforce: FY2026, 2026-11-30).
+# Read through to_jsonb so a table built before the column existed reads 0, never
+# an error: the api may start before the tables are rebuilt.
+_BY_NUMBER = "coalesce((to_jsonb(a) ->> 'named_by_number')::int, 0)"
 
-    ⚠ This used to call fn() inline, which meant a cold DuckDB scan ran ON THE
-    EVENT LOOP and stalled every other request in the process for its duration —
-    including asyncpg's socket reads and timers, which is one of the ways the
-    2026-07-27 connect TimeoutError bursts were produced. The api restarts daily
-    at 04:00 UTC (cron), so the cache is cold every morning and the first visitor
-    to each endpoint paid that stall. See modules/duckpool.py.
-    """
-    hit = _CACHE.get(key)
-    if hit and (time.time() - hit["ts"]) < _CACHE_TTL:
-        return hit["data"]
-    data = await to_duckdb_thread(fn)
-    _CACHE[key] = {"data": data, "ts": time.time()}
+
+async def _rows(sql: str, params=()):
+    return await PostgresModelAsync.select_safe(sql, list(params))
+
+
+async def _memo(key: str, make):
+    """An hour's memo of an awaited result. Postgres, not DuckDB: nothing to offload."""
+    hit = _MEMO.get(key, _MISS)
+    if hit is not _MISS:
+        return hit
+    data = await make()
+    _MEMO[key] = data
     return data
 
 
-def _latest_full_fy(max_year):
-    if max_year is None:
-        return None
-    today = datetime.date.today()
-    settled = today.year if today.month >= 10 else today.year - 1
-    return min(settled, int(max_year))
+def _f(v) -> float:
+    return float(v) if v is not None else 0.0
 
 
-_EMPTY = {"available": False, "latest_year": None, "totals": {}, "by_year": [],
-          "partial": [], "by_agency": [], "by_title": [], "by_payroll_type": []}
+def _split_years(rows, cur_fy: int):
+    """(complete, partial) by the CLOCK, not by MAX(fiscal_year).
+
+    Open Data publishes whole years, so normally there is no partial year at all;
+    the split stays because a mid-year load would otherwise draw a few months of pay
+    as a collapse. Partial years are REPORTED, never dropped: `by_year` + `partial`
+    accounts for every year in the table."""
+    yrs = [{"year": int(r["fiscal_year"]), "total_pay": _f(r["total_pay"]), "overtime": _f(r["ot"])}
+           for r in rows if r.get("fiscal_year") is not None]
+    return [y for y in yrs if y["year"] < cur_fy], [y for y in yrs if y["year"] >= cur_fy]
 
 
-def _query_summary() -> dict:
-    con = _con()
-    src = _src()
-    latest = _latest_full_fy(con.execute(f"SELECT MAX(fiscal_year) FROM {src}").fetchone()[0])
-    g, b, ot, oth, rec, avgsal = con.execute(
-        f"SELECT COALESCE(SUM(gross),0), COALESCE(SUM(base),0), COALESCE(SUM(overtime),0), "
-        f"COALESCE(SUM(other),0), COALESCE(SUM(records),0), {_AVGSAL} FROM {src} WHERE fiscal_year = ?",
-        [latest]
-    ).fetchone()
-    # ⚠ Every OTHER query here is scoped to `latest`; this one deliberately spans the
-    # whole lake, which is what makes it the one place a partial year can be drawn as
-    # though it were complete. The refresh pulls the IN-PROGRESS FY every month, so as
-    # soon as it lands there is a year in here with a couple of months of pay in it —
-    # FY2027 measured $6.85B against FY2026's $35.25B, which renders as a collapse in
-    # City payroll rather than as a year that has not finished. Split by the clock, not
-    # by MAX(fiscal_year): the lake can carry future-dated rows, so a max-based rule
-    # marks a year complete that is not. Same treatment, and the same reason, as
-    # licenses._window: EXCLUDED from the bars, REPORTED in `partial`, never dropped.
-    by_year = con.execute(
-        f"SELECT fiscal_year, COALESCE(SUM(gross),0), COALESCE(SUM(overtime),0) "
-        f"FROM {src} GROUP BY fiscal_year ORDER BY fiscal_year"
-    ).fetchall()
-    cur_fy = _fy_of(datetime.date.today().isoformat()) or 0
-    _yr = [(int(y), float(gg), float(oo)) for (y, gg, oo) in by_year if y is not None]
-    complete_years = [r for r in _yr if r[0] < cur_fy]
-    partial_years = [r for r in _yr if r[0] >= cur_fy]
-    by_agency = con.execute(
-        f"SELECT agency, COALESCE(SUM(gross),0) g, COALESCE(SUM(overtime),0) ot, "
-        f"COALESCE(SUM(records),0) r FROM {src} WHERE fiscal_year = ? AND agency IS NOT NULL "
-        f"GROUP BY agency ORDER BY g DESC LIMIT 15", [latest]
-    ).fetchall()
-    by_title = con.execute(
-        f"SELECT title, COALESCE(SUM(gross),0) g, {_AVGSAL} a FROM {src} "
-        f"WHERE fiscal_year = ? AND title IS NOT NULL GROUP BY title ORDER BY g DESC LIMIT 15", [latest]
-    ).fetchall()
-    by_ptype = con.execute(
-        f"SELECT COALESCE(payroll_type,'(unspecified)'), COALESCE(SUM(gross),0) g, COALESCE(SUM(overtime),0) ot "
-        f"FROM {src} WHERE fiscal_year = ? GROUP BY payroll_type ORDER BY g DESC", [latest]
-    ).fetchall()
-    con.close()
+def _latest(complete) -> Optional[int]:
+    return max((y["year"] for y in complete), default=None)
+
+
+def _money(r: dict) -> dict:
+    """One row's money and counts, named for what each is."""
+    out = {"total_pay": _f(r.get("total_pay")), "regular": _f(r.get("regular")),
+           "overtime": _f(r.get("ot")), "other": _f(r.get("other")),
+           "people": int(r.get("people") or 0), "records": int(r.get("records") or 0)}
+    avg = r.get("avg_annual_base")
+    out["avg_annual_base"] = float(avg) if avg is not None else None
+    return out
+
+
+def _shape_summary(years, totals, by_agency, by_title, cur_fy) -> dict:
+    complete, partial = _split_years(years, cur_fy)
+    latest = _latest(complete)
+    t = _money(totals or {})
+    t["ot_share"] = (t["overtime"] / t["total_pay"]) if t["total_pay"] else 0.0
     return {
-        "available": True,
-        "latest_year": int(latest) if latest else None,
-        "totals": {"gross": float(g), "base": float(b), "overtime": float(ot),
-                   "other": float(oth), "records": int(rec), "avg_salary": float(avgsal),
-                   "ot_share": (float(ot) / float(g)) if g else 0.0},
-        "by_year": [{"year": y, "gross": gg, "overtime": oo}
-                    for (y, gg, oo) in complete_years],
-        # The fiscal year(s) still in progress. Served so the page can say so, and so
-        # `by_year` + `partial` still accounts for every year in the lake — a chart that
-        # silently drops rows reads as the whole inventory. A test pins the closure.
-        "partial": [{"year": y, "gross": gg, "overtime": oo}
-                    for (y, gg, oo) in partial_years],
-        "by_agency": [{"agency": a, "gross": float(gg), "overtime": float(oo), "records": int(r)}
-                      for (a, gg, oo, r) in by_agency],
-        "by_title": [{"title": t, "gross": float(gg), "avg_salary": float(a)} for (t, gg, a) in by_title],
-        "by_payroll_type": [{"payroll_type": p, "gross": float(gg), "overtime": float(oo)}
-                            for (p, gg, oo) in by_ptype],
+        "available": True, "source": SOURCE, "latest_year": latest,
+        "totals": t,
+        "by_year": complete,
+        "partial": partial,
+        "by_agency": [{"org_id": r.get("org_id"), "agency": r.get("agency_name"), **_money(r)} for r in by_agency],
+        "by_title": [{"title": r.get("title"), **_money(r)} for r in by_title],
     }
 
 
+async def _year_rows():
+    return await _rows(
+        f"SELECT fiscal_year, sum(total_pay) AS total_pay, sum(ot) AS ot "
+        f"FROM {AGENCY_TABLE} GROUP BY fiscal_year ORDER BY fiscal_year")
+
+
+async def _resolve_fy(fiscal_year: Optional[int]) -> Optional[int]:
+    if fiscal_year:
+        return int(fiscal_year)
+    complete, _ = _split_years(await _year_rows(), _fy_of(datetime.date.today().isoformat()) or 0)
+    return _latest(complete)
+
+
+async def _query_summary(fiscal_year: Optional[int] = None) -> dict:
+    cur_fy = _fy_of(datetime.date.today().isoformat()) or 0
+    years = await _year_rows()
+    newest = _latest(_split_years(years, cur_fy)[0])
+    # `fiscal_year` moves the tiles, agencies and titles together (the Finances
+    # pages' year picker); `latest_year` stays the default year.
+    known = {int(y["fiscal_year"]) for y in years if y.get("fiscal_year") is not None}
+    latest = int(fiscal_year) if fiscal_year and int(fiscal_year) in known else newest
+    if latest is None:
+        return {**_EMPTY, "available": True}
+    totals = (await _rows(
+        f"SELECT sum(total_pay) AS total_pay, sum(regular) AS regular, sum(ot) AS ot, "
+        f"sum(other) AS other, sum(people) AS people, sum(records) AS records, {_AVG} AS avg_annual_base "
+        f"FROM {AGENCY_TABLE} WHERE fiscal_year = $1", [latest]))[0]
+    by_agency = await _rows(
+        f"SELECT org_id, agency_name, total_pay, regular, ot, other, people, records, "
+        f"CASE WHEN annual_base_count > 0 THEN annual_base_sum / annual_base_count END AS avg_annual_base "
+        f"FROM {AGENCY_TABLE} WHERE fiscal_year = $1 "
+        f"ORDER BY total_pay DESC NULLS LAST, agency_name LIMIT 15", [latest])
+    # A title held at several agencies is ONE row here: summed across them.
+    by_title = await _rows(
+        f"SELECT title, sum(total_pay) AS total_pay, sum(regular) AS regular, sum(ot) AS ot, "
+        f"sum(other) AS other, sum(people) AS people, sum(records) AS records, {_AVG} AS avg_annual_base "
+        f"FROM {TITLE_TABLE} WHERE fiscal_year = $1 "
+        f"GROUP BY title ORDER BY total_pay DESC NULLS LAST, title LIMIT 15", [latest])
+    out = _shape_summary(years, totals, by_agency, by_title, cur_fy)
+    out["latest_year"], out["fiscal_year"] = newest, latest
+    return out
+
+
 @router.get("/summary")
-async def payroll_summary():
-    if not _available():
-        return _EMPTY
+async def payroll_summary(fiscal_year: Optional[int] = None):
     try:
-        return await _cached("payroll:summary", _query_summary)
+        return await _memo(f"summary:{fiscal_year}", lambda: _query_summary(fiscal_year))
+    except asyncpg.exceptions.UndefinedTableError:
+        return _EMPTY
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Payroll summary failed: {exc}")
+        logger.error(f"[payroll] summary failed: {exc_str(exc)}")
+        raise HTTPException(status_code=500, detail="Payroll summary failed")
 
 
-_AGENCY_SORTS = {"gross": "gross", "overtime": "overtime", "records": "records",
-                 "avg_salary": "avg_salary", "agency": "agency"}
+# Sort keys -> SQL. The old Checkbook keys still map, so a bookmarked URL keeps working.
+_AGENCY_SORTS = {"total_pay": "total_pay", "gross": "total_pay", "regular": "regular", "base": "regular",
+                 "overtime": "ot", "other": "other", "people": "people", "records": "records",
+                 "avg_annual_base": "avg_annual_base", "avg_salary": "avg_annual_base",
+                 "agency": "agency_name"}
 
 
-def _query_agencies(fiscal_year, sort, order, page, limit) -> dict:
-    con = _con()
-    src = _src()
-    fy = fiscal_year or _latest_full_fy(con.execute(f"SELECT MAX(fiscal_year) FROM {src}").fetchone()[0])
-    col = _AGENCY_SORTS.get(sort, "gross")
+async def _org_names(ids) -> dict:
+    """{org id as text: the register's name} (agencyalias.org_names), so the Payroll
+    page names an agency as the Budget and Revenue pages and its own page do; the
+    payroll's own string ("DEPT OF ED PEDAGOGICAL") stays in `agency`."""
+    ids = [int(i) for i in ids if i and str(i).isdigit()]
+    if not ids:
+        return {}
+    try:
+        got = await agencyalias.org_names(PostgresModelAsync, ids, logger)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[payroll] org names unavailable: {exc_str(exc)}")
+        return {}
+    return {str(k): v for k, v in got.items()}
+
+
+async def _query_agencies(fiscal_year, sort, order, page, limit) -> dict:
+    fy = await _resolve_fy(fiscal_year)
+    if fy is None:
+        return {**_EMPTY_PAGE, "available": True, "fiscal_year": None}
+    col = _AGENCY_SORTS.get(sort, "total_pay")
     order_sql = "ASC" if order == "asc" else "DESC"
-    base = (
-        f"SELECT agency, COALESCE(SUM(gross),0) gross, COALESCE(SUM(base),0) base, "
-        f"COALESCE(SUM(overtime),0) overtime, COALESCE(SUM(other),0) other, "
-        f"COALESCE(SUM(records),0) records, {_AVGSAL} avg_salary "
-        f"FROM {src} WHERE fiscal_year = ? AND agency IS NOT NULL GROUP BY agency"
-    )
-    total = con.execute(f"SELECT COUNT(*) FROM ({base}) t", [fy]).fetchone()[0]
-    rows = con.execute(
-        f"{base} ORDER BY {col} {order_sql} NULLS LAST LIMIT ? OFFSET ?",
-        [fy, int(limit), (max(page, 1) - 1) * int(limit)]
-    ).fetchall()
-    cols = [d[0] for d in con.description]
-    con.close()
-    data = [dict(zip(cols, r)) for r in rows]
-    for d in data:
-        for k in ("gross", "base", "overtime", "other", "avg_salary"):
-            d[k] = float(d[k] or 0)
-        d["records"] = int(d["records"] or 0)
-    return {"available": True, "fiscal_year": int(fy), "data": data, "total": total,
-            "page": page, "pages": math.ceil(total / limit) if limit else 1}
+    total = int((await _rows(f"SELECT count(*) AS n FROM {AGENCY_TABLE} WHERE fiscal_year = $1", [fy]))[0]["n"])
+    rows = await _rows(
+        f"SELECT org_id, agency_name, total_pay, regular, ot, other, people, records, "
+        f"CASE WHEN annual_base_count > 0 THEN annual_base_sum / annual_base_count END AS avg_annual_base, "
+        f"{_BY_NUMBER} AS named_by_number "
+        f"FROM {AGENCY_TABLE} a WHERE fiscal_year = $1 "
+        f"ORDER BY {col} {order_sql} NULLS LAST, agency_name LIMIT $2 OFFSET $3",
+        [fy, int(limit), (max(page, 1) - 1) * int(limit)])
+    names = await _org_names([r.get("org_id") for r in rows])
+    return {"available": True, "source": SOURCE, "fiscal_year": fy,
+            "data": [{"org_id": r.get("org_id"), "agency": r.get("agency_name"),
+                      "name": names.get(str(r.get("org_id"))), **_money(r),
+                      "named_by_payroll_number": bool(r.get("named_by_number"))} for r in rows],
+            "total": total, "page": page, "pages": math.ceil(total / limit) if limit else 1}
 
 
 @router.get("/agencies")
-async def payroll_agencies(fiscal_year: Optional[int] = None, sort: str = "gross",
+async def payroll_agencies(fiscal_year: Optional[int] = None, sort: str = "total_pay",
                            order: str = "desc", page: int = 1, limit: int = 50):
-    if not _available():
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
     limit = max(1, min(limit, 200))
-    key = f"payroll:agencies:{fiscal_year}:{sort}:{order}:{page}:{limit}"
+    key = f"agencies:{fiscal_year}:{sort}:{order}:{page}:{limit}"
     try:
-        return await _cached(key, lambda: _query_agencies(fiscal_year, sort, order, page, limit))
+        return await _memo(key, lambda: _query_agencies(fiscal_year, sort, order, page, limit))
+    except asyncpg.exceptions.UndefinedTableError:
+        return _EMPTY_PAGE
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Payroll agencies failed: {exc}")
+        logger.error(f"[payroll] agencies failed: {exc_str(exc)}")
+        raise HTTPException(status_code=500, detail="Payroll agencies failed")
 
 
-# --- record explorer: the rollup rows (agency / title / payroll_type) -----------
-_REC_SORTS = {"gross": "gross", "overtime": "overtime", "base": "base", "records": "records",
-              "avg_salary": "avg_salary", "title": "title", "agency": "agency"}
+# --- record explorer: one row per agency and title -----------------------------
+_REC_SORTS = {**_AGENCY_SORTS, "title": "title"}
 
 
-def _query_records(fiscal_year, q, agency, payroll_type, sort, order, page, limit) -> dict:
-    con = _con()
-    src = _src()
-    fy = fiscal_year or _latest_full_fy(con.execute(f"SELECT MAX(fiscal_year) FROM {src}").fetchone()[0])
-    where = ["fiscal_year = ?"]
-    params: list = [fy]
+def _like_escape(s: str) -> str:
+    """A caller's text as a LITERAL inside an ILIKE pattern (Postgres's escape character is `\\`)."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _records_where(fy, q, agency):
+    """(WHERE sql, params). `agency` is an org id (digits) or the payroll's own name."""
+    where, params = ["fiscal_year = $1"], [fy]
     if agency:
-        where.append("agency = ?"); params.append(agency)
-    if payroll_type:
-        where.append("payroll_type = ?"); params.append(payroll_type)
+        agency = agency.strip()
+        if agency.isdigit():
+            params.append(agency); where.append(f"org_id = ${len(params)}")
+        else:
+            params.append(agency); where.append(f"agency_name = ${len(params)}")
     if q:
-        where.append("(title ILIKE ? OR agency ILIKE ?)")
-        like = f"%{q}%"; params += [like, like]
-    where_sql = "WHERE " + " AND ".join(where)
-    # avg_salary is per-row here (salary_sum/salary_count) since the rollup grain
-    # is already agency/title/payroll_type.
-    sel = ("agency, title, payroll_type, gross, base, overtime, other, records, "
-           "CASE WHEN salary_count > 0 THEN salary_sum/salary_count ELSE 0 END AS avg_salary, "
-           "salary_min, salary_max")
-    col = _REC_SORTS.get(sort, "gross")
+        params.append(f"%{_like_escape(q.strip())}%")   # a LITERAL: review 2026-11-14 L28
+        n = len(params)
+        where.append(f"(title ILIKE ${n} OR agency_name ILIKE ${n})")
+    return "WHERE " + " AND ".join(where), params
+
+
+async def _query_records(fiscal_year, q, agency, sort, order, page, limit) -> dict:
+    fy = await _resolve_fy(fiscal_year)
+    if fy is None:
+        return {**_EMPTY_PAGE, "available": True, "fiscal_year": None}
+    where_sql, params = _records_where(fy, q, agency)
+    col = _REC_SORTS.get(sort, "total_pay")
     order_sql = "ASC" if order == "asc" else "DESC"
-    total = con.execute(f"SELECT COUNT(*) FROM {src} {where_sql}", params).fetchone()[0]
-    rows = con.execute(
-        f"SELECT {sel} FROM {src} {where_sql} ORDER BY {col} {order_sql} NULLS LAST LIMIT ? OFFSET ?",
-        params + [int(limit), (max(page, 1) - 1) * int(limit)]
-    ).fetchall()
-    cols = [d[0] for d in con.description]
-    con.close()
-    data = []
-    for r in rows:
-        d = dict(zip(cols, r))
-        for k in ("gross", "base", "overtime", "other", "avg_salary", "salary_min", "salary_max"):
-            d[k] = float(d[k]) if d.get(k) is not None else 0.0
-        d["records"] = int(d["records"] or 0)
-        data.append(d)
-    return {"available": True, "fiscal_year": int(fy), "data": data, "total": total,
-            "page": page, "pages": math.ceil(total / limit) if limit else 1}
+    total = int((await _rows(f"SELECT count(*) AS n FROM {TITLE_TABLE} {where_sql}", params))[0]["n"])
+    n = len(params)
+    # ⚠ agency_name, title break ties: within one fiscal year they are the table's grain.
+    rows = await _rows(
+        f"SELECT org_id, agency_name, title, total_pay, regular, ot, other, people, records, "
+        f"CASE WHEN annual_base_count > 0 THEN annual_base_sum / annual_base_count END AS avg_annual_base "
+        f"FROM {TITLE_TABLE} {where_sql} "
+        f"ORDER BY {col} {order_sql} NULLS LAST, agency_name, title LIMIT ${n + 1} OFFSET ${n + 2}",
+        params + [int(limit), (max(page, 1) - 1) * int(limit)])
+    return {"available": True, "source": SOURCE, "fiscal_year": fy,
+            "data": [{"org_id": r.get("org_id"), "agency": r.get("agency_name"), "title": r.get("title"),
+                      **_money(r)} for r in rows],
+            "total": total, "page": page, "pages": math.ceil(total / limit) if limit else 1}
 
 
 @router.get("/records")
 async def payroll_records(fiscal_year: Optional[int] = None, q: Optional[str] = None,
-                          agency: Optional[str] = None, payroll_type: Optional[str] = None,
-                          sort: str = "gross", order: str = "desc", page: int = 1, limit: int = 25):
-    if not _available():
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+                          agency: Optional[str] = None, sort: str = "total_pay",
+                          order: str = "desc", page: int = 1, limit: int = 25):
     limit = max(1, min(limit, 200))
-    key = f"payroll:rec:{fiscal_year}:{q}:{agency}:{payroll_type}:{sort}:{order}:{page}:{limit}"
+    key = f"rec:{fiscal_year}:{q}:{agency}:{sort}:{order}:{page}:{limit}"
     try:
-        return await _cached(key, lambda: _query_records(fiscal_year, q, agency, payroll_type, sort, order, page, limit))
+        return await _memo(key, lambda: _query_records(fiscal_year, q, agency, sort, order, page, limit))
+    except asyncpg.exceptions.UndefinedTableError:
+        return _EMPTY_PAGE
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Payroll records failed: {exc}")
+        logger.error(f"[payroll] records failed: {exc_str(exc)}")
+        raise HTTPException(status_code=500, detail="Payroll records failed")
 
 
 _EXPORT_CAP = 50000
-_EXPORT_COLS = ["fiscal_year", "agency", "title", "payroll_type", "gross", "base",
-                "overtime", "other", "records", "avg_salary", "salary_min", "salary_max"]
+_EXPORT_COLS = ["fiscal_year", "org_id", "agency", "title", "total_pay", "regular",
+                "overtime", "other", "people", "records", "avg_annual_base"]
 
 
 @router.get("/records/export")
 async def payroll_records_export(fiscal_year: Optional[int] = None, q: Optional[str] = None,
-                                 agency: Optional[str] = None, payroll_type: Optional[str] = None,
-                                 sort: str = "gross", order: str = "desc"):
-    if not _available():
-        raise HTTPException(status_code=404, detail="Payroll not available")
+                                 agency: Optional[str] = None, sort: str = "total_pay",
+                                 order: str = "desc"):
     try:
-        d = await to_duckdb_thread(
-            _query_records, fiscal_year, q, agency, payroll_type, sort, order, 1,
-            _EXPORT_CAP)
+        d = await _query_records(fiscal_year, q, agency, sort, order, 1, _EXPORT_CAP)
+    except asyncpg.exceptions.UndefinedTableError:
+        raise HTTPException(status_code=404, detail="Payroll not available")
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Payroll export failed: {exc}")
+        logger.error(f"[payroll] export failed: {exc_str(exc)}")
+        raise HTTPException(status_code=500, detail="Payroll export failed")
     fy = d.get("fiscal_year")
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -305,4 +336,5 @@ async def payroll_records_export(fiscal_year: Optional[int] = None, q: Optional[
     return Response(content=buf.getvalue(), media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="nyc-payroll-fy{fy or "latest"}.csv"',
         "X-Row-Count": str(len(d.get("data", []))), "X-Row-Cap": str(_EXPORT_CAP),
+        "X-Source": SOURCE,
     })

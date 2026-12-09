@@ -1,0 +1,344 @@
+{
+ "manifest": {
+  "docs": [
+   {
+    "nav": 0,
+    "date": null,
+    "menu": "project",
+    "slug": "start",
+    "type": "doc",
+    "title": "Start here",
+    "author": null,
+    "nav_id": "start",
+    "source": "README.md",
+    "partial": false,
+    "headings": [
+     {
+      "id": "how",
+      "text": "How this site works",
+      "level": 1,
+      "explicit": true
+     },
+     {
+      "id": "what",
+      "text": "What is on the site",
+      "level": 2,
+      "explicit": true
+     },
+     {
+      "id": "take-part",
+      "text": "How to take part",
+      "level": 2,
+      "explicit": true
+     }
+    ],
+    "sample": false
+   },
+   {
+    "nav": 10,
+    "date": null,
+    "menu": null,
+    "slug": "overview",
+    "type": "doc",
+    "title": "What this project does",
+    "author": null,
+    "nav_id": "overview",
+    "source": "overview.md",
+    "partial": false,
+    "headings": [
+     {
+      "id": "what",
+      "text": "What this project does",
+      "level": 1,
+      "explicit": true
+     },
+     {
+      "id": "where",
+      "text": "Where the work happens",
+      "level": 2,
+      "explicit": true
+     },
+     {
+      "id": "volunteers",
+      "text": "How volunteers help",
+      "level": 2,
+      "explicit": true
+     }
+    ],
+    "sample": true
+   },
+   {
+    "nav": 20,
+    "date": null,
+    "menu": null,
+    "slug": "reviewing-renewals",
+    "type": "doc",
+    "title": "Reviewing a contract up for renewal",
+    "author": null,
+    "nav_id": "reviewing-renewals",
+    "source": "reviewing-renewals.md",
+    "partial": false,
+    "headings": [
+     {
+      "id": "review",
+      "text": "Reviewing a contract up for renewal",
+      "level": 1,
+      "explicit": true
+     },
+     {
+      "id": "steps",
+      "text": "The steps",
+      "level": 2,
+      "explicit": true
+     },
+     {
+      "id": "visibility",
+      "text": "Who sees a review",
+      "level": 2,
+      "explicit": true
+     }
+    ],
+    "sample": true
+   },
+   {
+    "nav": 30,
+    "date": null,
+    "menu": null,
+    "slug": "open-source-alternatives",
+    "type": "doc",
+    "title": "Judging an open-source alternative",
+    "author": null,
+    "nav_id": "open-source-alternatives",
+    "source": "open-source-alternatives.md",
+    "partial": false,
+    "headings": [
+     {
+      "id": "judging",
+      "text": "Judging an open-source alternative",
+      "level": 1,
+      "explicit": true
+     },
+     {
+      "id": "criteria",
+      "text": "What to check",
+      "level": 2,
+      "explicit": true
+     },
+     {
+      "id": "support",
+      "text": "Support is part of the price",
+      "level": 2,
+      "explicit": true
+     }
+    ],
+    "sample": true
+   },
+   {
+    "nav": 2000,
+    "date": "2026-10-10",
+    "menu": null,
+    "slug": "decisions/2026-10-10-sample-content",
+    "type": "decision",
+    "title": "The site starts with sample content",
+    "author": null,
+    "nav_id": "decisions/2026-10-10-sample-content",
+    "source": "decisions/2026-10-10-sample-content.md",
+    "partial": false,
+    "headings": [
+     {
+      "id": "sample",
+      "text": "The site starts with sample content",
+      "level": 2,
+      "explicit": true
+     }
+    ],
+    "sample": false
+   },
+   {
+    "nav": 2010,
+    "date": "2026-10-10",
+    "menu": null,
+    "slug": "decisions/2026-10-10-govoss-source",
+    "type": "decision",
+    "title": "Open-source facts come from govoss",
+    "author": null,
+    "nav_id": "decisions/2026-10-10-govoss-source",
+    "source": "decisions/2026-10-10-govoss-source.md",
+    "partial": false,
+    "headings": [
+     {
+      "id": "govoss",
+      "text": "Open-source facts come from govoss",
+      "level": 2,
+      "explicit": true
+     }
+    ],
+    "sample": false
+   }
+  ],
+  "counts": {
+   "documents": 6,
+   "questions": 5,
+   "visible": 5,
+   "resolved": 0,
+   "open": 5
+  },
+  "quotes": [],
+  "figures": [],
+  "project": {
+   "id": "digital-services",
+   "name": "Digital Services",
+   "sample": [
+    "overview",
+    "reviewing-renewals",
+    "open-source-alternatives"
+   ],
+   "tagline": "How the City buys and runs technology, and what could replace licensed software."
+  },
+  "audiences": {
+   "public": {
+    "name": "Anyone signed in",
+    "describes": "Any signed-in Databook person can answer."
+   },
+   "members": {
+    "name": "Project members",
+    "describes": "Only members of the Digital Services project can see and answer."
+   }
+  },
+  "questions": [
+   {
+    "id": "digital-services:government-evidence",
+    "doc": "open-source-alternatives",
+    "see": [
+     {
+      "url": "https://govoss.cat",
+      "kind": "external",
+      "name": "govoss",
+      "label": "the govoss catalogue of government open source"
+     }
+    ],
+    "why": "an adopter listed in a catalogue is not the same as a production\nsystem serving the public. The bar decides how many alternatives we can\nrecommend.",
+    "body": "<p>What is the least evidence we should accept that another government runs an\nopen-source product?</p>",
+    "slug": "government-evidence",
+    "asked": "r1",
+    "group": "criteria",
+    "hidden": false,
+    "margin": true,
+    "number": 1,
+    "section": "criteria",
+    "audience": "public",
+    "resolved": null,
+    "section_title": "What to check"
+   },
+   {
+    "id": "digital-services:support-contracts",
+    "doc": "open-source-alternatives",
+    "see": [],
+    "why": "an estimate makes a recommendation more useful and much easier to\nget wrong. Leaving it out is safer but may make the recommendation easy to\ndismiss.",
+    "body": "<p>Should a recommendation include an estimate of what support would cost, or only\npoint out that support would be needed?</p>",
+    "slug": "support-contracts",
+    "asked": "r1",
+    "group": "criteria",
+    "hidden": false,
+    "margin": true,
+    "number": 2,
+    "section": "support",
+    "audience": "public",
+    "resolved": null,
+    "section_title": "Support is part of the price"
+   },
+   {
+    "id": "digital-services:first-agencies",
+    "doc": "overview",
+    "see": [
+     {
+      "url": "https://databook.nyc/research/digital-reform/contracts/review",
+      "kind": "external",
+      "name": "renewal-queue",
+      "label": "the Renewal Review Queue"
+     }
+    ],
+    "why": "the queue is long, and a review done before a renewal is decided\nis worth far more than one done after. Knowing where a review could still change\nan outcome tells us where to start.",
+    "body": "<p>Which agencies' renewals should volunteers review first?</p>",
+    "slug": "first-agencies",
+    "asked": "r1",
+    "group": "scope",
+    "hidden": false,
+    "margin": true,
+    "number": 3,
+    "section": "where",
+    "audience": "public",
+    "resolved": null,
+    "section_title": "Where the work happens"
+   },
+   {
+    "id": "digital-services:review-time",
+    "doc": "overview",
+    "see": [],
+    "why": "it decides how we describe the task when inviting volunteers, and\nwhether a first review should be split into smaller steps.",
+    "body": "<p>How long should a first review of one contract take, for someone new to the\nproject?</p>",
+    "slug": "review-time",
+    "asked": "r1",
+    "group": "scope",
+    "hidden": false,
+    "margin": true,
+    "number": 4,
+    "section": "volunteers",
+    "audience": "public",
+    "resolved": null,
+    "section_title": "How volunteers help"
+   },
+   {
+    "id": "digital-services:evidence-of-need",
+    "doc": "reviewing-renewals",
+    "see": [
+     {
+      "url": "https://databook.nyc/research/digital-reform/contracts/review",
+      "kind": "external",
+      "name": "renewal-queue",
+      "label": "the Renewal Review Queue"
+     }
+    ],
+    "why": "most reviews turn on this, and today each reviewer decides it for\nthemselves. A shared standard would make reviews comparable.",
+    "body": "<p>What evidence should count as showing that an agency still needs what a contract\nbuys?</p>",
+    "slug": "evidence-of-need",
+    "asked": "r1",
+    "group": "method",
+    "hidden": false,
+    "margin": true,
+    "number": 5,
+    "section": "steps",
+    "audience": "public",
+    "resolved": null,
+    "section_title": "The steps"
+   }
+  ],
+  "asked_rounds": {
+   "r1": {
+    "new": true,
+    "label": "Sample questions, October 2026",
+    "opened": "2026-10-10T00:00:00.000Z"
+   }
+  }
+ },
+ "fragments": {
+  "start": "<h1 id=\"how\">How this site works</h1>\n<p>This is the site for Databook's <strong>Digital Services</strong> project: how the City of New\nYork buys and runs technology, which contracts are coming up for renewal, and\nwhere open-source software could replace what the City licenses.</p>\n<p>\u26a0\ufe0f <strong>Most documents here are sample content for now.</strong> They were written to build\nthe first version of the site and say so at the top. Real findings will replace\nthem one at a time.</p>\n<h2 id=\"what\">What is on the site</h2>\n<ul>\n<li><strong>Documents</strong> explain how the project works and what it has found.</li>\n<li><strong>Questions</strong> sit beside the passage that raised them, each with a number that\nnever changes. A question is either open to anyone signed in to Databook or to\nproject members only.</li>\n<li><strong>Decisions</strong> record what was decided, and what replaced an earlier decision.</li>\n<li><strong>Activity</strong> lists what changed and when.</li>\n</ul>\n<h2 id=\"take-part\">How to take part</h2>\n<ol>\n<li><strong>Sign in to Databook.</strong> Anyone signed in can answer the open questions and\ncomment.</li>\n<li><strong>Join the project</strong> from the Workspace to work on its tasks, such as reviewing\ncontracts up for renewal.</li>\n<li><strong>Connect your AI assistant.</strong> Databook's MCP server lets an assistant such as\nClaude read this project and, with your personal key, suggest changes. Create\na key under My account, AI tools.</li>\n</ol>\n<p>Suggested changes to the documents go to the project's reviewers first. Nothing\nan assistant suggests changes a document until a person accepts it.</p>\n",
+  "overview": "<h1 id=\"what\">What this project does</h1>\n<p>The Digital Services project looks at the technology the City pays for and asks\ntwo questions about each contract: does the City still need what it buys, and is\nthere a credible open alternative?</p>\n<h2 id=\"where\">Where the work happens</h2>\n<p>The project draws on two Databook pages. The\n<a href=\"https://databook.nyc/research/digital-reform/contracts/review\">Renewal Review Queue</a>\nlists technology contracts that end soon, with what each one has paid and what\nit was for. The\n<a href=\"https://databook.nyc/research/digital-reform/products/open-source\">open-source products page</a>\nlists licensed products alongside open-source software that other governments\nalready run.</p>\n<aside class=\"q q-open\" id=\"q3\" data-question=\"digital-services:first-agencies\" data-number=\"3\" data-audience=\"public\"><header class=\"q-head\"><a class=\"q-num\" href=\"/sites/digital-services/questions#q3\">Q3</a> <span class=\"q-audience\">public</span></header><div class=\"q-body\"><p>Which agencies' renewals should volunteers review first?</p></div><div class=\"q-why\"><strong>Why asked:</strong>the queue is long, and a review done before a renewal is decided\nis worth far more than one done after. Knowing where a review could still change\nan outcome tells us where to start.</div><p class=\"q-see\">Context: <a href=\"https://databook.nyc/research/digital-reform/contracts/review\" rel=\"noreferrer\" target=\"_blank\">the Renewal Review Queue \u2197</a></p><div class=\"q-answers\" data-answers-for=\"digital-services:first-agencies\"></div></aside><h2 id=\"volunteers\">How volunteers help</h2>\n<p>Volunteers review one contract at a time, record what they found, and suggest\nwhere an open alternative might fit. Reviewers check each contribution before it\ncounts. Over time, the reviews add up to a picture of where the City's technology\nspending could change.</p>\n<aside class=\"q q-open\" id=\"q4\" data-question=\"digital-services:review-time\" data-number=\"4\" data-audience=\"public\"><header class=\"q-head\"><a class=\"q-num\" href=\"/sites/digital-services/questions#q4\">Q4</a> <span class=\"q-audience\">public</span></header><div class=\"q-body\"><p>How long should a first review of one contract take, for someone new to the\nproject?</p></div><div class=\"q-why\"><strong>Why asked:</strong>it decides how we describe the task when inviting volunteers, and\nwhether a first review should be split into smaller steps.</div><div class=\"q-answers\" data-answers-for=\"digital-services:review-time\"></div></aside>",
+  "reviewing-renewals": "<h1 id=\"review\">Reviewing a contract up for renewal</h1>\n<p>A review answers one question: should the City renew this contract as it stands?\nIt does not need to be long. It needs to say what was looked at.</p>\n<h2 id=\"steps\">The steps</h2>\n<ol>\n<li><strong>Read the contract record.</strong> Its Databook page shows the vendor, the agency,\nthe term, what was committed and what has been paid.</li>\n<li><strong>Find out what it buys.</strong> The title is often vague. The purpose recorded in\nCheckbook, the City Record notice and the commodity code usually say more.</li>\n<li><strong>Compare paid with committed.</strong> A contract that has paid little of what was\ncommitted may be buying something the agency no longer uses.</li>\n<li><strong>Look for an alternative.</strong> If it buys licensed software, check whether an\nopen-source product does the same job, and who runs it.</li>\n<li><strong>Record an opinion and the evidence.</strong> Agree, disagree or unsure, with the\npages and documents that support it.</li>\n</ol>\n<aside class=\"q q-open\" id=\"q5\" data-question=\"digital-services:evidence-of-need\" data-number=\"5\" data-audience=\"public\"><header class=\"q-head\"><a class=\"q-num\" href=\"/sites/digital-services/questions#q5\">Q5</a> <span class=\"q-audience\">public</span></header><div class=\"q-body\"><p>What evidence should count as showing that an agency still needs what a contract\nbuys?</p></div><div class=\"q-why\"><strong>Why asked:</strong>most reviews turn on this, and today each reviewer decides it for\nthemselves. A shared standard would make reviews comparable.</div><p class=\"q-see\">Context: <a href=\"https://databook.nyc/research/digital-reform/contracts/review\" rel=\"noreferrer\" target=\"_blank\">the Renewal Review Queue \u2197</a></p><div class=\"q-answers\" data-answers-for=\"digital-services:evidence-of-need\"></div></aside><h2 id=\"visibility\">Who sees a review</h2>\n<p>A review is private to its author and the project's reviewers until it is\naccepted. Accepted reviews count toward a contract's public summary only once\nenough people have reviewed it.</p>\n",
+  "open-source-alternatives": "<h1 id=\"judging\">Judging an open-source alternative</h1>\n<p>An open-source product is a credible alternative only if it does the same job,\nsomeone keeps it working, and the City could move to it at a cost it can bear.</p>\n<h2 id=\"criteria\">What to check</h2>\n<ul>\n<li><strong>Does it do the job?</strong> Compare what the City uses the licensed product for,\nnot every feature it has.</li>\n<li><strong>Who runs it in government?</strong> The\n<a href=\"https://govoss.cat\">govoss catalogue</a> lists public bodies known to run each\nproject. A product no government runs is a research lead, not a recommendation.</li>\n<li><strong>Is it alive?</strong> Recent releases and an active repository matter more than its\npopularity.</li>\n<li><strong>What would moving cost?</strong> Data migration, retraining and support all count,\nand support may itself be bought.</li>\n<li><strong>How good is the fit?</strong> Record it as a drop-in, needs work, or inspiration\nonly, and say why.</li>\n</ul>\n<aside class=\"q q-open\" id=\"q1\" data-question=\"digital-services:government-evidence\" data-number=\"1\" data-audience=\"public\"><header class=\"q-head\"><a class=\"q-num\" href=\"/sites/digital-services/questions#q1\">Q1</a> <span class=\"q-audience\">public</span></header><div class=\"q-body\"><p>What is the least evidence we should accept that another government runs an\nopen-source product?</p></div><div class=\"q-why\"><strong>Why asked:</strong>an adopter listed in a catalogue is not the same as a production\nsystem serving the public. The bar decides how many alternatives we can\nrecommend.</div><p class=\"q-see\">Context: <a href=\"https://govoss.cat\" rel=\"noreferrer\" target=\"_blank\">the govoss catalogue of government open source \u2197</a></p><div class=\"q-answers\" data-answers-for=\"digital-services:government-evidence\"></div></aside><h2 id=\"support\">Support is part of the price</h2>\n<p>Open-source software is free to use, but running it well is not. Many\ngovernments pay a company to support the software they run, and that is often\nthe honest comparison with a licence.</p>\n<aside class=\"q q-open\" id=\"q2\" data-question=\"digital-services:support-contracts\" data-number=\"2\" data-audience=\"public\"><header class=\"q-head\"><a class=\"q-num\" href=\"/sites/digital-services/questions#q2\">Q2</a> <span class=\"q-audience\">public</span></header><div class=\"q-body\"><p>Should a recommendation include an estimate of what support would cost, or only\npoint out that support would be needed?</p></div><div class=\"q-why\"><strong>Why asked:</strong>an estimate makes a recommendation more useful and much easier to\nget wrong. Leaving it out is safer but may make the recommendation easy to\ndismiss.</div><div class=\"q-answers\" data-answers-for=\"digital-services:support-contracts\"></div></aside>",
+  "decisions/2026-10-10-govoss-source": "<h2 id=\"govoss\">Open-source facts come from govoss</h2>\n<p><strong>Decision.</strong> Facts about an open-source product, such as its licence and which\ngovernments run it, come from the <a href=\"https://govoss.cat\">govoss catalogue</a>, read live.\nDatabook keeps only the link between a City contract and a product, and the\nproject's own judgement of fit.</p>\n<p><strong>Why.</strong> The catalogue is maintained in one place and updated by its own process.\nCopying its facts into this project would mean two versions that slowly\ndisagree.</p>\n<p><strong>Cost.</strong> When the catalogue is wrong or incomplete, this project is too until\nthe catalogue is corrected, so corrections go there.</p>\n",
+  "decisions/2026-10-10-sample-content": "<h2 id=\"sample\">The site starts with sample content</h2>\n<p><strong>Decision.</strong> The first version of this site is built on synthetic sample\ndocuments about reviewing contracts and judging open-source alternatives. Each is\nmarked as sample on its page, and real work replaces them one at a time.</p>\n<p><strong>Why.</strong> The site needed content to be built and tested against, and the\nproject's real findings are still being written. Building against sample content\nlets the site exist now.</p>\n<p><strong>Cost.</strong> Sample content can be mistaken for findings. So every sample page says\nwhat it is, the project stays out of search engines while any sample remains,\nand a sample document may state no figures at all.</p>\n"
+ },
+ "noindex": true,
+ "sample": [
+  "open-source-alternatives",
+  "overview",
+  "reviewing-renewals"
+ ],
+ "version": {
+  "id": 4,
+  "git_commit": "5826c541c55541996b94f6916269e9e05711726b",
+  "sha256": "c274fd42ea22817b78bfe4368dd4857ab4fc0c8cb8c7eda461810284d4a0b4ea",
+  "published_at": "2026-10-11 02:45:46.947886+00:00"
+ }
+}

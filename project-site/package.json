@@ -1,0 +1,17 @@
+{
+  "name": "databook-project-site",
+  "private": true,
+  "type": "module",
+  "description": "Project sites on Databook: the compiler (pinned from sarapis/collab-template, SOURCE.md) and its gate. Pages are rendered by Databook; see docs/PROJECT-SITES-PLAN.md.",
+  "workspaces": [
+    "compile"
+  ],
+  "scripts": {
+    "test": "node --test compile/test/*.test.js conformance/*.test.js test/*.test.js",
+    "pin": "node scripts/template-pin.mjs",
+    "compile": "node compile/src/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

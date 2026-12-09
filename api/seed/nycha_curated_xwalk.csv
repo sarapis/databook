@@ -13,7 +13,7 @@
 # passport_supplier_id may be a NO-MATCH marker ("-") recording that a human
 # looked and found no match. That is a DECISION, not an absence: it both prevents
 # linking and stops the pair re-entering the review queue on every rebuild.
-# 103 links, 110 recorded no-matches.
+# 107 links, 113 recorded no-matches.
 nycha_vendor_name,passport_supplier_id,note
 UNITED CLAIM SERVICE INC.,1650522,reviewed 2026-07-25: confirmed same vendor
 B.C. PAINTING CORP.,1623878,reviewed 2026-07-25: confirmed same vendor
@@ -228,3 +228,10 @@ MANAGEMENT CONCEPTS INC,-,"reviewed 2026-07-25: NOT Labor Management Concepts, I
 "MOTION CONTROL ENGINEERING, INC.",-,reviewed 2026-07-25: NOT NOISE CONTROL ENGINEERING LLC (#1831870)
 HD SUPPLY CONSTRUCTION LTD,-,"reviewed 2026-07-25: NOT HD Supply Construction Supply Group, Inc. (#1903333)"
 LAW OFFICES SUZANNE M CARTER LLC,1835489,reviewed 2026-07-25: confirmed same vendor (owner-approved)
+H2M ARCHITECTS+ENGINEERS,-,reviewed 2026-10-07 in the Workspace: NOT Mimar Architects & Engineers (#1832046)
+MAGNUSSON ARCHITECTURE & PLANNING P.C.,1702378,reviewed 2026-10-07 in the Workspace: confirmed same vendor
+"TAYLOR GROUP PLUMBING, HEATING, MECHANICAL & SPRINKLER, INC.",1647550,reviewed 2026-10-07 in the Workspace: confirmed same vendor
+"TECTONIC ENGINEERING CONSULTANTS,",-,reviewed 2026-10-07 in the Workspace: NOT Protection Engineering Consultants LLC (#2030895)
+URS ARCHITECTURE & ENGINEERING-NY PC,1634463,reviewed 2026-10-07 in the Workspace: confirmed same vendor
+DK CONNECTIONS,-,reviewed 2026-10-08 in the Workspace: NOT LDJ Connections LLC (#2091856)
+ROBINSON'S INDUSTRIAL GAS & EQUIPMENT CORP,1650078,reviewed 2026-10-08 in the Workspace: confirmed same vendor

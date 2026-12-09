@@ -35,6 +35,17 @@ import asyncpg  # noqa: E402
 MODEL = "gemini-3.1-flash-lite"
 BATCH_SIZE = 25
 CONCURRENCY = 4
+# --dry-run: call Gemini on a few families and print what it returned; write NOTHING
+# (no DDL, no seed apply, no insert). Every write goes through _write, whose first
+# statement checks this (test_gemini_dry_runs.py).
+DRY_RUN = False
+DRY_RUN_LIMIT = 6
+
+
+async def _write(conn, sql, *args):
+    if DRY_RUN:
+        return
+    await conn.execute(sql, *args)
 USAGE = []
 
 # Same table as the classifier -- keep in step if that one changes.
@@ -165,25 +176,31 @@ def load_curated_summaries():
 
 
 async def main():
-    global MODEL
+    global MODEL, DRY_RUN
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="redo families that already have one")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--model", default=MODEL, help=f"default {MODEL}")
+    ap.add_argument("--dry-run", action="store_true",
+                    help=f"call the model on {DRY_RUN_LIMIT} families (or --limit), print the "
+                         "summaries, write nothing; already-described families are included")
     args = ap.parse_args()
     MODEL = args.model
+    DRY_RUN = args.dry_run
+    if DRY_RUN and not args.limit:
+        args.limit = DRY_RUN_LIMIT
 
     conn = await asyncpg.connect(**dbcreds.settings(Config.db))
     try:
         for stmt in DDL.strip().split(";"):
             if stmt.strip():
-                await conn.execute(stmt)
+                await _write(conn, stmt)
 
         # Apply the hand-written seed FIRST, so those families are already
         # curated and the generator skips them below.
         hand = load_curated_summaries()
         for fam, summ in hand.items():
-            await conn.execute("""
+            await _write(conn, """
                 INSERT INTO license_family_description
                     (family, summary, model, curated, generated_at)
                 VALUES ($1, $2, 'hand-written', true, now())
@@ -191,27 +208,43 @@ async def main():
                   SET summary = EXCLUDED.summary, model = 'hand-written',
                       curated = true, generated_at = now()
             """, fam, summ[:400])
-        if hand:
+        if hand and not DRY_RUN:
             print(f"Applied {len(hand)} hand-written summaries from the seed.")
 
-        rows = await conn.fetch("""
-            SELECT lf.family,
-                   count(*)                                        AS n,
-                   array_agg(DISTINCT e.license_purpose)           AS purposes,
-                   array_agg(DISTINCT c.contract_title)            AS titles
-            FROM digital_contract_enrichment e
-            JOIN license_family lf ON lf.product_raw = e.license_product
-            JOIN (SELECT DISTINCT ON (contract_id) contract_id, contract_title
-                  FROM contracts WHERE contract_id IS NOT NULL
-                  ORDER BY contract_id) c ON c.contract_id = e.contract_id
-            WHERE e.is_license AND NOT lf.is_generic
-            GROUP BY lf.family
+        # ⚠ PLUS the Checkbook-only master agreements (2026-10-01): 180 families exist only
+        # through them, and the grounding is the same kind of evidence -- the purpose the
+        # City recorded (Checkbook's) and the classifier's licence purpose.
+        cb = await conn.fetchval("SELECT to_regclass('public.checkbook_master_enrichment') IS NOT NULL "
+                                 "AND to_regclass('public.checkbook_masters') IS NOT NULL")
+        cb_union = ("""
+                UNION ALL
+                SELECT lf.family, ce.license_purpose, m.purpose
+                FROM checkbook_master_enrichment ce
+                JOIN checkbook_masters m ON m.contract_id = ce.contract_id
+                JOIN license_family lf ON lf.product_raw = ce.license_product
+                WHERE NOT m.in_passport AND ce.tech_relevant AND ce.is_license AND NOT lf.is_generic"""
+                    if cb else "")
+        rows = await conn.fetch(f"""
+            SELECT family, count(*) AS n,
+                   array_agg(DISTINCT purpose) AS purposes,
+                   array_agg(DISTINCT title)   AS titles
+            FROM (
+                SELECT lf.family, e.license_purpose AS purpose, c.contract_title AS title
+                FROM digital_contract_enrichment e
+                JOIN license_family lf ON lf.product_raw = e.license_product
+                JOIN (SELECT DISTINCT ON (contract_id) contract_id, contract_title
+                      FROM contracts WHERE contract_id IS NOT NULL
+                      ORDER BY contract_id) c ON c.contract_id = e.contract_id
+                WHERE e.is_license AND NOT lf.is_generic
+                {cb_union}
+            ) q
+            GROUP BY family
         """)
         fams = [{"family": r["family"], "n": r["n"],
                  "purposes": [p for p in (r["purposes"] or []) if p],
                  "titles": [t for t in (r["titles"] or []) if t]} for r in rows]
 
-        if not args.force:
+        if not args.force and not DRY_RUN:
             done = {r["family"] for r in await conn.fetch(
                 "SELECT family FROM license_family_description")}
             fams = [f for f in fams if f["family"] not in done]
@@ -239,12 +272,14 @@ async def main():
         db_lock = asyncio.Lock()
         written = [0]
         skipped = [0]
+        failed = [0]
 
         async def run(idx, batch):
             async with sem:
                 try:
                     results = await asyncio.to_thread(_describe_batch, batch)
                 except Exception as exc:  # noqa: BLE001
+                    failed[0] += 1
                     print(f"  batch {idx}: ERROR {exc!r}", flush=True)
                     return
                 for r in results:
@@ -258,8 +293,10 @@ async def main():
                         # than storing a filler sentence.
                         skipped[0] += 1
                         continue
+                    if DRY_RUN:
+                        print(f"  [dry run] {fam}: {summ[:160]}", flush=True)
                     async with db_lock:
-                        await conn.execute("""
+                        await _write(conn, """
                             INSERT INTO license_family_description
                                 (family, summary, model, generated_at)
                             VALUES ($1,$2,$3, now())
@@ -272,10 +309,28 @@ async def main():
                 print(f"  …{written[0]} written", flush=True)
 
         await asyncio.gather(*(run(i, b) for i, b in enumerate(batches)))
+        # ⚠ A run that accomplished nothing must not report success (the sibling
+        # classifiers learned this 2026-08-11, when spent credits made every batch
+        # 429 and the monthly cron would have pinged SUCCESS). This one returned 0
+        # whatever happened until 2026-10-01.
+        if failed[0]:
+            print(f"  ⚠ {failed[0]} of {len(batches)} batches FAILED")
+        if batches and failed[0] == len(batches):
+            print(f"FAIL: every one of {len(batches)} batches errored — nothing was "
+                  f"described. Check API credit and quota first.")
+            _report_spend(len(fams))
+            return 1
+        if DRY_RUN:
+            _report_spend(len(fams))
+            if not written[0] and not skipped[0]:
+                print("FAIL (dry run): the model returned no summaries")
+                return 1
+            print(f"Dry run: {written[0]} summaries, {skipped[0]} blank, NOTHING written.")
+            return 1 if failed[0] else 0
         print(f"Done. {written[0]} summaries written, {skipped[0]} left blank "
               f"(recorded descriptions too vague).")
         _report_spend(len(fams))
-        return 0
+        return 1 if failed[0] else 0
     finally:
         await conn.close()
 

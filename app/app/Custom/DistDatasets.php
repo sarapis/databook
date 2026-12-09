@@ -12,7 +12,7 @@ class DistDatasets
 			'flds' => [ 
 						'function (r) { return toDashDate(r["Publication"]) }', 
 						'"Borough"', '"Community Board"', '"Priority"', '"Tracking  Code"', '"Request"', '"wegov-cd-id"', '"wegov-nta-code"',
-						'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/requests">${r["wegov-org-name"]}</a>` }',
+						'function (r) { return `<a href="/o/${r["wegov-org-id"]}-${slug(r["wegov-org-name"])}/requests">${escHtml(r["wegov-org-name"])}</a>` }',
 					  ], 
 			'sort' => ['"Publication"', '"Borough"',],
 			'filters' => [0 => '2020-07-01', 1 => null, 2 => null, 3 => null],
@@ -66,12 +66,14 @@ class DistDatasets
 
 		'city-council-discretionary' => [								#nyccouncildiscretionaryfunding
 			'fullname' => 'New York City Council Discretionary Funding',
-			'table' => 'nyccouncildiscretionaryfunding',
+			// FY2009-FY2027 from the Council's disclosure (2026-10-19; api/modules/discretionarygeo.py).
+			// The City's Open Data copy, nyccouncildiscretionaryfunding, stopped at FY2021.
+			'table' => 'council_discretionary_public',
 			'hdrs' => ['Fiscal Year', 'Source', 'Council Member', 'Legal Name of Organization', 'Status', 'Amount ($)', 'Borough', 'Council District', 'NTA'],
 			'visible' => [true, true, true, true, true, true, true, true, false],
 			'flds' => [
 					'"Fiscal Year"', '"Source"', '"Council Member"', 
-					'function (r) { return `<a href="https://projects.propublica.org/nonprofits/organizations/${r["EIN"]}" target="_blank" rel="nofollow">${r["Legal Name of Organization"]}</a>` }',
+					'function (r) { return `<a href="https://projects.propublica.org/nonprofits/organizations/${escHtml(r["EIN"])}" target="_blank" rel="nofollow">${escHtml(r["Legal Name of Organization"])}</a>` }',
 					'"Status"', '"Amount ($)"', '"Borough"', '"Council District"', '"NTA"'
 				], 
 			'sort' => ['"Fiscal Year"', '"Source"'],
@@ -128,17 +130,17 @@ class DistDatasets
 			'flds' => [
 					// ⚠ THE CANONICAL, AGENCY-CONCATENATED ID — 1,160 bare FMS ids are
 					// carried by more than one agency across 2,371 rows.
-					'function (r) { return `<a href="/p/${r.id}_${slug(r.description)}">${r.id}</a>` }',
+					'function (r) { return `<a href="/p/${escHtml(r.id)}_${slug(r.description)}">${escHtml(r.id)}</a>` }',
 					// ⚠ 4,568 spine rows carry no `wegov_org_id`, so the agency is not
 					// always a link; rendering one anyway produced `/o/-`.
-					'function (r) { return r["wegov_org_id"] ? `<a href="/o/${r["wegov_org_id"]}-${slug(r["agency_name"])}/projects">${r["agency_name"]}</a>` : (r["agency_name"] || r["agency_acro"] || "") }',
+					'function (r) { return r["wegov_org_id"] ? `<a href="/o/${r["wegov_org_id"]}-${slug(r["agency_name"])}/projects">${escHtml(r["agency_name"])}</a>` : escHtml(r["agency_name"] || r["agency_acro"]) }',
 					// ⚠⚠ EVERY CELL RETURNS A STRING, NEVER null — a null hands
 					// DataTables something it tries to sort and search, which threw
 					// `n.slice is not a function` while the rows still RENDERED.
-					'function (r) { return r["description"] || "" }',
-					'function (r) { return r["type_category"] || "" }',
+					'function (r) { return escHtml(r["description"]) }',
+					'function (r) { return escHtml(r["type_category"]) }',
 					// ⚠ A blank phase means NYC publishes no schedule, not "no phase".
-					'function (r) { return r["current_phase"] || "Not published" }',
+					'function (r) { return escHtml(r["current_phase"] || "Not published") }',
 					// ⚠ `data-content` is the SORT KEY — money columns are not monotonic
 					// in their visible text. Multiplier 1, not 1000.
 					'function (r) { return `<span data-content="${toFin(r["planned_total_usd"], 1)}">${toFinShortK(r["planned_total_usd"], 1)}</span>` }',
@@ -178,19 +180,20 @@ class DistDatasets
 
 		'schools' => [
 			'fullname' => 'Schools',
-			'table' => 'schoollocations',
-			'hdrs' => ['Location Name', 'Location Code', 'Managed By', 'Category', 'Grades', 'Status', 'Address', 'Neighborhood'],
-			'visible' => [true, true, true, true, true, true, true, true],
+			// the school register (api modules/schoolregister): current schools, in the district where they sit
+			'table' => 'school_register',
+			'hdrs' => ['School', 'Code', 'DBN', 'Managed By', 'Level', 'Address'],
+			'visible' => [true, true, true, true, true, true],
 			'flds' => [
-					'function (r) { return `<a href="/s/${r.location_code}-${slug(r.location_name)}">${r.location_name}</a>` }', 
-					'"location_code"', '"Managed_by_name"', '"Location_Category_Description"', '"Grades_text"', '"Status_descriptions"', '"primary_address_line_1"', '"NTA_Name"'
-				], 
+					'function (r) { return `<a href="/s/${escHtml(r.location_code)}-${slug(r.name)}">${escHtml(r.name)}</a>` }',
+					'"location_code"', '"dbn"', 'function (r) { return r.charter ? \'Charter\' : \'DOE\' }', '"level"', '"address"'
+				],
 			'hide_on_map_open' => '',
-			'sort' => ['"location_code"', '"Grades_text"'],
-			'filters' => [2 => null, 5 => null, ],
-			'description' => '2019 - 2020 School Locations',
+			'sort' => ['"name"', '"location_code"'],
+			'filters' => [3 => null, 4 => null],
+			'description' => 'Every school with a DOE School Quality Report in the newest school year, in the geographic district where it sits (a charter or District 75 school included), placed by DOE Building Space Usage and the Facilities Database.',
 			'details' => [],
-			'map' => ['sd' => 'Geographical_District_code'],
+			'map' => ['sd' => 'geo_district'],
 		],
 
 		'school-projects' => [
@@ -232,7 +235,7 @@ class DistDatasets
 			'sort' => ['"Cohort Year"', '"Category"'],
 			'details' => [],
 			// ⚠ A district id here is a BARE NUMBER (1-32), the same shape as
-			// schoollocations.Geographical_District_code — verified, all 32 present.
+			// school_register.geo_district — verified, all 32 present.
 			'map' => ['sd' => 'Geographic Subdivision'],
 		],
 
@@ -324,7 +327,200 @@ class DistDatasets
 		'school-projects' => 'School Construction',
 		'graduation' => 'Graduation',
 	];
-	
+
+	// ⚠⚠ LIVE NYC OPEN DATA TABS — NOT TABLES IN DATABOOK'S DATABASE. Each is read
+	// at request time by the api (`api/routers/districtdata.py`), which owns the
+	// per-dataset district filters in `api/modules/opendata.py`. The first
+	// section of the site sourced that way; the per-dataset decision is in
+	// docs/MAP-CONVERGENCE-PLAN.md ("Per-dataset sourcing").
+	// ⚠ `types` MUST MATCH the api registry's `where` keys, or a tab appears that
+	// the api 404s (or one the api serves never appears) —
+	// `api/tests/test_district_data_frontend.py` pins the two together.
+	// `cols`: [header, field, kind]; kind is date (ISO, shown as YYYY-MM-DD) or text.
+	// `filters`: column indexes that get a dropdown.
+	const OPEN_DATA = [
+		'311-requests' => [
+			'label' => '311 Requests', 'fullname' => '311 Service Requests from 2020 to Present', 'socrata' => 'erm2-nwe9',
+			'types' => ['cd', 'cc'],
+			'cols' => [['Created', 'created_date', 'date'], ['Complaint', 'complaint_type', 'text'], ['Descriptor', 'descriptor', 'text'], ['Agency', 'agency', 'text'], ['Status', 'status', 'text'], ['Address', 'incident_address', 'text'], ['Closed', 'closed_date', 'date']],
+			'filters' => [1, 3, 4],
+		],
+		'restaurant-inspections' => [
+			'label' => 'Restaurant Inspections', 'fullname' => 'DOHMH New York City Restaurant Inspection Results', 'socrata' => '43nn-pn8j',
+			'types' => ['cd', 'cc'],
+			'cols' => [['Inspected', 'inspection_date', 'date'], ['Restaurant', 'dba', 'text'], ['Cuisine', 'cuisine_description', 'text'], ['Grade', 'grade', 'text'], ['Violation', 'violation_description', 'text'], ['Building', 'building', 'text'], ['Street', 'street', 'text']],
+			'filters' => [2, 3],
+		],
+		'dob-permits' => [
+			'label' => 'DOB Permits', 'fullname' => 'DOB NOW: Build – Approved Permits', 'socrata' => 'rbx6-tga4',
+			'store' => 'copy', 'types' => ['cd', 'cc', 'nta'],
+			'cols' => [['Issued', 'issued_date', 'date'], ['Work Type', 'work_type', 'text'], ['Description', 'job_description', 'text'], ['No.', 'house_no', 'text'], ['Street', 'street_name', 'text'], ['Owner', 'owner_business_name', 'text'], ['Est. Cost', 'estimated_job_costs', 'text'], ['Status', 'permit_status', 'text']],
+			'filters' => [1, 7],
+		],
+		'dob-job-filings' => [
+			'label' => 'DOB Job Filings', 'fullname' => 'DOB Job Application Filings', 'socrata' => 'ic3t-wcy2',
+			'store' => 'copy', 'types' => ['cd', 'cc'],
+			'cols' => [['Last Action', 'latest_action_date', 'date'], ['Job Type', 'job_type', 'text'], ['Status', 'job_status_descrp', 'text'], ['No.', 'house__', 'text'], ['Street', 'street_name', 'text'], ['Building Type', 'building_type', 'text'], ['Job #', 'job__', 'text']],
+			'filters' => [1, 2],
+		],
+		'hpd-violations' => [
+			'label' => 'HPD Violations', 'fullname' => 'Housing Maintenance Code Violations', 'socrata' => 'wvxf-dwi5',
+			'store' => 'copy', 'types' => ['cd', 'cc', 'nta'],
+			'cols' => [['Inspected', 'inspectiondate', 'date'], ['Class', 'class', 'text'], ['Violation', 'novdescription', 'text'], ['No.', 'housenumber', 'text'], ['Street', 'streetname', 'text'], ['Apt', 'apartment', 'text'], ['Status', 'currentstatus', 'text']],
+			'filters' => [1, 6],
+		],
+		'rodent-inspections' => [
+			'label' => 'Rodent Inspections', 'fullname' => 'Rodent Inspection', 'socrata' => 'p937-wjvj',
+			'store' => 'copy', 'types' => ['cd', 'cc', 'nta'],
+			'cols' => [['Inspected', 'inspection_date', 'date'], ['Type', 'inspection_type', 'text'], ['Result', 'result', 'text'], ['No.', 'house_number', 'text'], ['Street', 'street_name', 'text']],
+			'filters' => [1, 2],
+		],
+		'evictions' => [
+			'label' => 'Evictions', 'fullname' => 'Evictions', 'socrata' => '6z8x-wfk4',
+			'types' => ['cd', 'cc'],
+			'cols' => [['Executed', 'executed_date', 'date'], ['Address', 'eviction_address', 'text'], ['Apt', 'eviction_apt_num', 'text'], ['Residential / Commercial', 'residential_commercial_ind', 'text'], ['Marshal', 'marshal_last_name', 'text'], ['Docket', 'docket_number', 'text']],
+			'filters' => [3],
+		],
+		'bedbug-reports' => [
+			'label' => 'Bedbug Reports', 'fullname' => 'Bedbug Reporting', 'socrata' => 'wz6d-d3jb',
+			'types' => ['cd', 'cc', 'nta'],
+			'cols' => [['Filed', 'filing_date', 'date'], ['No.', 'house_number', 'text'], ['Street', 'street_name', 'text'], ['Dwelling Units', 'of_dwelling_units', 'text'], ['Infested Units', 'infested_dwelling_unit_count', 'text'], ['Eradicated Units', 'eradicated_unit_count', 'text']],
+			'filters' => [],
+		],
+		'fire-dispatch' => [
+			'label' => 'Fire Dispatch', 'fullname' => 'Fire Incident Dispatch Data', 'socrata' => '8m42-w767',
+			'types' => ['cd', 'cc', 'sd'],
+			'cols' => [['Incident', 'incident_datetime', 'date'], ['Group', 'incident_classification_group', 'text'], ['Classification', 'incident_classification', 'text'], ['Alarm Box Location', 'alarm_box_location', 'text'], ['Highest Alarm', 'highest_alarm_level', 'text'], ['Response (sec)', 'incident_response_seconds_qy', 'text']],
+			'filters' => [1, 2],
+		],
+		// Added 2026-11-12/13 for the new district types; `types` lists the original pages that show one too
+		// (fire causes, DSNY tonnage, tree requests: owner, 2026-11-13). The rest are on the new pages only.
+		// Their pages read the tabs from the api's index; these entries name the columns (DistrictPage::columnLabels).
+		'nypd-complaints' => [
+			'label' => 'NYPD Complaints', 'fullname' => 'NYPD Complaint Data Current (Year To Date)', 'socrata' => '5uac-w243', 'store' => 'copy',
+			'types' => [],
+			'cols' => [['Reported', 'rpt_dt', 'date'], ['Offence', 'ofns_desc', 'text'], ['Description', 'pd_desc', 'text'], ['Level', 'law_cat_cd', 'text'], ['Completed', 'crm_atpt_cptd_cd', 'text'], ['Premises', 'prem_typ_desc', 'text'], ['Complaint', 'cmplnt_num', 'text']],
+			'filters' => [1, 3],
+		],
+		'nypd-arrests' => [
+			'label' => 'NYPD Arrests', 'fullname' => 'NYPD Arrest Data (Year to Date)', 'socrata' => 'uip8-fykc',
+			'types' => [],
+			'cols' => [['Arrested', 'arrest_date', 'date'], ['Offence', 'ofns_desc', 'text'], ['Description', 'pd_desc', 'text'], ['Level', 'law_cat_cd', 'text'], ['Arrest', 'arrest_key', 'text']],
+			'filters' => [1, 3],
+		],
+		'shootings' => [
+			'label' => 'Shootings', 'fullname' => 'Shootings (2006-Present)', 'socrata' => '5ucz-vwe8',
+			'types' => [],
+			'cols' => [['Date', 'occur_date', 'date'], ['Time', 'occur_time', 'text'], ['Inside/outside', 'loc_of_occur_desc', 'text'], ['Location type', 'loc_classfctn_desc', 'text'], ['Location', 'location_desc', 'text'], ['Incident', 'incident_key', 'text']],
+			'filters' => [3],
+		],
+		'hate-crimes' => [
+			'label' => 'Hate Crimes', 'fullname' => 'NYPD Hate Crimes', 'socrata' => 'bqiq-cu78', 'store' => 'copy',
+			'types' => [],
+			'cols' => [['Recorded', 'record_create_date', 'date'], ['Offence', 'offense_description', 'text'], ['Bias motive', 'bias_motive_description', 'text'], ['Category', 'offense_category', 'text'], ['Level', 'law_code_category_description', 'text'], ['Complaint', 'full_complaint_id', 'text']],
+			'filters' => [2, 3],
+		],
+		'fire-causes' => [
+			'label' => 'Fire Causes', 'fullname' => 'Bureau of Fire Investigations - Fire Causes', 'socrata' => 'ii3r-svjz', 'store' => 'copy',
+			'types' => ['cd'],
+			'cols' => [['Incident', 'incident_datetime', 'date'], ['Classification', 'incident_classification', 'text'], ['Cause', 'cause_fire_description', 'text'], ['Category', 'fire_code_category', 'text'], ['Case', 'case_number', 'text']],
+			'filters' => [1, 3],
+		],
+		'dsny-tonnage' => [
+			'label' => 'DSNY Tonnage', 'fullname' => 'DSNY Monthly Tonnage Data', 'socrata' => 'ebb7-mvp5', 'store' => 'copy',
+			'types' => ['cd'],
+			'cols' => [['Month', 'month', 'text'], ['Refuse (tons)', 'refusetonscollected', 'text'], ['Paper (tons)', 'papertonscollected', 'text'], ['Metal, glass, plastic (tons)', 'mgptonscollected', 'text'], ['Organics (tons)', 'resorganicstons', 'text'], ['Leaves (tons)', 'leavesorganictons', 'text']],
+			'filters' => [],
+		],
+		'tree-requests' => [
+			'label' => 'Tree Requests', 'fullname' => 'Forestry Service Requests', 'socrata' => 'mu46-p9is', 'store' => 'copy',
+			'types' => ['cd', 'cc'],
+			'cols' => [['Created', 'createddate', 'date'], ['Type', 'complainttype', 'text'], ['Detail', 'descriptor1', 'text'], ['Status', 'srstatus', 'text'], ['Resolution', 'srresolution', 'text'], ['Number', 'buildingnumber', 'text'], ['Street', 'streetname', 'text'], ['Request', 'complaintnumber', 'text']],
+			'filters' => [1, 3],
+		],
+	];
+
+	// The dropdown's label on the district page (owner's wording, 2026-09-29).
+	const OPEN_DATA_MENU = 'More Data';
+
+	public function __construct()
+	{
+		foreach (self::OPEN_DATA as $key => $s)
+		{
+			$flds = [];
+			foreach ($s['cols'] as $c)
+				$flds[] = $c[2] == 'date'
+					// nowrap: a date broke across two lines in the narrow first column.
+					// DBDate writes the one date format; db-tables.js sorts it as a date.
+					? 'function (r) { return "<span class=\\"text-nowrap\\">" + escHtml(DBDate.date((r["' . $c[1] . '"] || "").slice(0, 10)) || "") + "</span>" }'
+					: '"' . $c[1] . '"';
+			$flts = [];
+			foreach ($s['filters'] as $i)
+				$flts[$i] = null;
+			$this->dd[$key] = [
+				'source' => 'opendata',
+				'fullname' => $s['fullname'],
+				'socrata' => $s['socrata'],
+				'hdrs' => array_column($s['cols'], 0),
+				'visible' => array_fill(0, count($s['cols']), true),
+				'flds' => $flds,
+				'sort' => ['"' . $s['cols'][0][1] . '"', '"' . $s['cols'][0][1] . '"'],
+				'filters' => $flts,
+				// The view expands row details from this; a live tab has none.
+				'details' => [],
+				// Newest first, as the api returns them; DataTables' default is
+				// column 0 ASCENDING, which would reverse the live order.
+				'dtOrder' => [[0, 'desc']],
+				// ⚠ Copied tabs (`store: copy` — worst live query over 10s, owner
+				// decision 2026-09-29) are read from Databook's daily copy, so they
+				// must not claim to be live.
+				'description' => ($s['store'] ?? 'live') == 'copy'
+					? 'From NYC Open Data, copied into Databook daily: the newest 1,000 records for this district, with the exact total. The full dataset is linked below.'
+					: 'Live from NYC Open Data: the newest 1,000 records for this district, refreshed every few hours. The full dataset is linked below.',
+				'map' => array_fill_keys($s['types'], true),
+			];
+			$this->list[$key] = $s['label'];
+		}
+		$this->dd['census'] = [
+			'source' => 'census',
+			'fullname' => 'NYC Population FactFinder (ACS 2020–2024)',
+			// "Margin", not "Margin of error": headers do not wrap, and the long
+			// one made the table 37px wider than a 390px phone. Every cell reads "± n".
+			'hdrs' => ['Topic', 'Indicator', 'Estimate', 'Margin'],
+			'visible' => [true, true, true, true],
+			'flds' => [
+				'"group"', '"indicator"',
+				// ⚠ Formatted text, so the table is not sortable (`ordering`): a
+				// column whose visible text is not monotonic in its value sorts
+				// wrongly without data-order, and the rows are already grouped.
+				'function (r) { return censusEstimate(r) }',
+				// ⚠ Decimal indicators (median age, household size) have margins
+				// below 1 (±0.46, ±0.06); rounding them to "± 0" read as an exact
+				// figure, so they keep one decimal place, as their estimates do.
+				'function (r) { if (r.moe == null) return ""; return "± " + (r.format === "decimal" ? Number(r.moe).toFixed(1) : Math.round(r.moe).toLocaleString()) }',
+			],
+			'sort' => ['"group"', '"indicator"'],
+			'filters' => [0 => null],
+			// Topic hidden below 576px (owner, 2026-09-29): on a phone the table
+			// was wider than the screen and pushed the margin off it. The Topic
+			// filter dropdown still narrows by topic there.
+			'colClass' => [0 => 'd-none d-sm-table-cell'],
+			'details' => [],
+			'ordering' => false,
+			'pageLength' => 50,   // every indicator on one page
+			'description' => 'American Community Survey 2020–2024 five-year estimates from NYC Planning\'s Population FactFinder. Neighborhoods use NYC Planning\'s own NTA figures and community districts its Community District Tabulation Area (a tract-built equivalent of the district). Council and school districts have no such geography, so they are approximated from the census tracts whose interior lies inside the district. Greyed estimates with an asterisk are ones NYC Planning marks as unreliable.',
+			'map' => ['cd' => true, 'cc' => true, 'nta' => true, 'sd' => true],
+		];
+		$this->list['census'] = 'Census';
+		foreach (['cd', 'cc', 'nta', 'sd'] as $type)
+		{
+			$this->menu[$type][] = 'census';
+			$od = array_values(array_filter(array_keys(self::OPEN_DATA), fn ($k) => in_array($type, self::OPEN_DATA[$k]['types'])));
+			if ($od)
+				$this->menu[$type][self::OPEN_DATA_MENU] = $od;
+		}
+	}
+
 	public $menu = [
 		'cd' => [
 			'city-council-discretionary',
@@ -477,7 +673,7 @@ class DistDatasets
 	{
 		$stats_datasets = [
 			
-			'nyccouncildiscretionaryfunding' => [																				# table => route
+			'council_discretionary_public' => [																				# table => route
 				route('districtsPreset', ['id'=>$id, 'type'=>$type, 'dslug'=>'-', 'section'=>'city-council-discretionary']),
 				'Discretionary Funding'
 			],
@@ -546,7 +742,7 @@ class DistDatasets
 				route('districtsPreset', ['id'=>$id, 'type'=>'sd', 'dslug'=>'-', 'section'=>'enrollment-past']),
 				'District'
 			],
-			'schoollocations' => [
+			'school_register' => [
 				route('districtsPreset', ['id'=>$id, 'type'=>'sd', 'dslug'=>'-', 'section'=>'schools']),
 				'District'
 			],
@@ -588,16 +784,19 @@ class DistDatasets
 				'Last Updated' => '4/6/2023 11:00pm'
 			],
 		];
-		foreach ($dd as $d)
+		foreach ((is_array($dd) ? $dd : []) as $d)
 			$ii[strtolower(str_replace('.csv', '', $d['Output Path']))] = $d;
 		foreach ($dslist ?? array_keys($stats_datasets) as $tbl)
 		{
+			// A table with no dataset_registry row (council_discretionary_public until its
+			// loader's first --apply) is left out of the panel, as OrgsDatasets does, never a 500.
+			if (!isset($ii[$tbl], $stats_datasets[$tbl])) continue;
 			$route = $stats_datasets[$tbl];
 			$rr[$tbl] = [
 				"<a href=\"{$ii[$tbl]['Citation URL']}\" target=\"_blank\" rel=\"nofollow\">{$ii[$tbl]['Name']}</a>",
 				'<a href="' . $route[0] . "\">{$route[1]}</a>",
 				$ii[$tbl]['Descripton'],
-				$ii[$tbl]['Last Updated'],
+				\App\Custom\DateText::date($ii[$tbl]['Last Updated'] ?? null) ?? '',
 				\App\Custom\ProjectsDatasets::countCell($tbl, $counts),
 			];
 		}

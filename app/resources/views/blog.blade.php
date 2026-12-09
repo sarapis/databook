@@ -1,8 +1,7 @@
 @extends('layout')
 
 @section('head')
-    <meta name="description" content="Blog posts and updates from WeGovNYC Databook." />
-    <meta rel="canonical" href="{!! route('blog') !!}" />
+    <meta name="description" content="Blog posts and updates from Databook NYC." />
 @endsection
 
 @section('menubar')
@@ -57,7 +56,7 @@
                     </div>
                     <div class="col-md-5 d-flex">
                         <div class="db-card-body d-flex flex-column justify-content-center" style="padding: var(--db-space-4);">
-                            <div class="db-eyebrow" style="margin-bottom: var(--db-space-15);">Featured · {{ $featured['category'] ?? 'Update' }} · {{ strtoupper(date('M d, Y', strtotime($featured['originalPublishDate'] ?? $featured['publishedAt']))) }}</div>
+                            <div class="db-eyebrow" style="margin-bottom: var(--db-space-15);">Featured · {{ $featured['category'] ?? 'Update' }} · {{ \App\Custom\DateText::date($featured['originalPublishDate'] ?? $featured['publishedAt']) }}</div>
                             <h2 class="db-card-title" style="font-size: var(--db-text-2xl); line-height: var(--db-leading-tight); margin-bottom: var(--db-space-15);">{{ $featured['title'] }}</h2>
                             <p style="color: var(--db-text-muted); margin-bottom: var(--db-space-3);">
                                 {{ \Illuminate\Support\Str::limit(strip_tags($featured['description'] ?? $featured['content'] ?? ''), 200) }}
@@ -95,7 +94,7 @@
                             <div class="db-card-body d-flex flex-column flex-grow-1" style="padding: var(--db-space-2);">
                                 <div class="d-flex align-items-center mb-2" style="gap: var(--db-space-1);">
                                     <span class="db-badge {{ $catBadge($article['category'] ?? null) }}">{{ $article['category'] ?? 'Update' }}</span>
-                                    <small style="color: var(--db-text-muted); font-size: var(--db-text-2xs);">{{ date('M d, Y', strtotime($article['originalPublishDate'] ?? $article['publishedAt'])) }}</small>
+                                    <small style="color: var(--db-text-muted); font-size: var(--db-text-2xs);">{{ \App\Custom\DateText::date($article['originalPublishDate'] ?? $article['publishedAt']) }}</small>
                                 </div>
                                 <h5 class="db-card-title">{{ $article['title'] }}</h5>
                                 <p class="flex-grow-1" style="color: var(--db-text-muted); font-size: var(--db-text-sm);">

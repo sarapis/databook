@@ -2,8 +2,7 @@
 
 
 @section('head')
-	<meta name="description" content="{-- $snippet --}" />
-	<meta rel="canonical" href="{--!! $canonicalUrl !!--}" />
+	<meta name="description" content="{{ ($slist[$section] ?? 'Profile') . ' at ' . ($school['name'] ?? 'this school') . ', a New York City public school, from the City\'s ' . ($details['fullname'] ?? 'open') . ' data.' }}" />
 @endsection
 
 
@@ -19,8 +18,8 @@
 	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
 
 	<script>
-		var datasets = {!! json_encode(array_values($datasets)) !!}
-		var tblStatsUrls = {!! json_encode($tblStatsUrls) !!}
+		var datasets = {{ Js::from(array_values($datasets)) }}
+		var tblStatsUrls = {{ Js::from($tblStatsUrls) }}
 		function details(r) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
 			  @foreach ((array)$details['details'] as $h=>$f)
@@ -35,12 +34,12 @@
 			
 			datatable = $('#myTable').DataTable({
 				ajax: function (url, cb) {
-					fapireq("{!! $url !!}", cb);
+					fapireq({{ Js::from($url) }}, cb);
 			    },
 					
 				/*	
 				ajax: {
-					url: '{!! $url !!}',
+					url: {{ Js::from($url) }},
 					dataSrc: 'rows'
 				},
 				*/
@@ -57,7 +56,7 @@
 				     different claims. An elementary school has no graduating
 				     cohort by definition; saying "no data" invites the reader to
 				     think something is missing. Default is unchanged. --}}
-				language: { emptyTable: {!! json_encode($details['emptyText'] ?? '<div class="db-empty"><div class="db-empty-icon"><i class="bi bi-inbox"></i></div><div class="db-empty-title">No data for this school</div><div class="db-empty-text">This dataset has no records for the selected school.</div></div>') !!} },
+				language: { emptyTable: {{ Js::from($details['emptyText'] ?? '<div class="db-empty"><div class="db-empty-icon"><i class="bi bi-inbox"></i></div><div class="db-empty-title">No data for this school</div><div class="db-empty-text">This dataset has no records for the selected school.</div></div>') }} },
 				dom: '<"toolbar container-flex"<"row">>Blfrtip',
 				columns: [
                     @if ($details['detFlag'])
@@ -102,51 +101,17 @@
 				@if ($details['filters'])
 					,
 					initComplete: function () {
-						this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-							var delim = {!! json_encode($details['fltDelim']) !!};
-							var column = this;
-							var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-								.appendTo($("div.toolbar .row"))
-								.on('change', function () {
-									var val = $(this).val()
-									column
-										.search(val ? val : '', false, false)
-										.draw();
-								});
-							select.wrap('<div class="drop_dowm_select col"></div>');
-							$('div.toolbar').insertAfter('#myTable_filter');
-
-							var tt = []
-							dd = column.data()
-
-							column.data().each(function (d, j) {
-								d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-								if (c in delim && typeof d == 'string') {
-									d.split(delim[c]).forEach(function (v, k) {
-										tt.push(v)
-									})
-								}
-								else
-									tt.push(d)
-							})
-							tt = [...new Set(tt)]
-
-							tt.sort().forEach(function (d, j) {
-								select.append('<option value="'+d+'">'+d+'</option>')
-							});
-
-							// ⚠ The DEFAULT VALUE half of `filters`. SchoolDatasets has
-							// documented `fld no => def value or null if empty` since it was
-							// written, and until 2026-09-21 only the KEYS were read — every
-							// declared default was silently inert. Applied only when a
-							// non-null value is declared, so every existing section (all of
-							// which declare null) behaves exactly as before.
-							var defs = {!! json_encode($details['fltDefaults']) !!};
-							if (defs[c] !== undefined && defs[c] !== null) {
-								select.val(defs[c]);
-								column.search(defs[c] ? defs[c] : '', false, false).draw();
-							}
+						// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+						// Ids stay filter-<col>, so the presets below still find them by id.
+						// ⚠ fltDefaults is the DEFAULT VALUE half of `filters` (declared null almost
+						// everywhere, so inert there). The builder picks the exact option, else the
+						// first containing it, and searches that option's value.
+						var flt = DBTable.columnFilters(this.api(), {
+							columns: [{{ $details['fltsCols'] }}],
+							delims: {{ Js::from($details['fltDelim']) }},
+							defaults: {{ Js::from($details['fltDefaults']) }},
 						});
+						if (Object.keys(flt).length) { $('div.toolbar').insertAfter('#myTable_filter'); }
 						setTimeout(function(){
 							initPopovers();
 						}, 1000);
@@ -156,7 +121,7 @@
 
 				@if ($details['order'] ?? null)
 					,
-					order: {!! json_encode($details['order']) !!}
+					order: {{ Js::from($details['order']) }}
 				@endif
 			});
 
@@ -231,23 +196,21 @@
 
 
 			// school on map
-			@if ($school['LATITUDE'])
+			@if (($school['lat'] ?? null) !== null)
 				
 				//var bounds = [[feature.properties.W, feature.properties.S], [feature.properties.E, feature.properties.N]]
-				var bounds = [[{{ $school['LONGITUDE'] - 0.04 }}, {{ $school['LATITUDE'] - 0.04 }}], [{{ $school['LONGITUDE'] + 0.04 }}, {{ $school['LATITUDE'] + 0.04 }}]]
-				var features = [{"type":"Feature","geometry":{"type":"Point","coordinates":[{{ $school['LONGITUDE'] }},{{ $school['LATITUDE'] }}]}}]
+				var bounds = [[{{ (float) $school['lng'] - 0.04 }}, {{ (float) $school['lat'] - 0.04 }}], [{{ (float) $school['lng'] + 0.04 }}, {{ (float) $school['lat'] + 0.04 }}]]
+				var features = [{"type":"Feature","geometry":{"type":"Point","coordinates":[{{ (float) $school['lng'] }},{{ (float) $school['lat'] }}]}}]
 				//console.log(features)
 			
-				mapboxgl.accessToken = 'pk.REPLACE_WITH_YOUR_MAPBOX_TOKEN';
-
-				map = new mapboxgl.Map({
+				map = new maplibregl.Map({
 					container: 'map',
-					style: 'mapbox://styles/mapbox/light-v10',
-					center: [{{ $school['LONGITUDE'] }},{{ $school['LATITUDE'] }}],
+					style: DBBasemap.style(),
+					center: [{{ (float) $school['lng'] }},{{ (float) $school['lat'] }}],
 					zoom: 10
 				});
 				
-				map.addControl(new mapboxgl.NavigationControl());
+				map.addControl(new maplibregl.NavigationControl());
 
 				map.on('load', function () {
 					map.addSource('route', {
@@ -267,8 +230,8 @@
 							'line-cap': 'round'
 						},
 						'paint': {
-							'line-color': '#53777a',
-							'line-width': 6
+							'line-color': DBMapTheme.primary(),
+							'line-width': DBMapTheme.feature.line
 						},
 						'filter': ['==', '$type', 'LineString']
 					});
@@ -278,8 +241,10 @@
 						'type': 'circle',
 						'source': 'route',
 						'paint': {
-							'circle-radius': 6,
-							'circle-color': '#53777a'
+							'circle-radius': DBMapTheme.point.radius,
+							'circle-color': DBMapTheme.primary(),
+							'circle-stroke-color': DBMapTheme.white(),
+							'circle-stroke-width': DBMapTheme.point.stroke
 						},
 						'filter': ['==', '$type', 'Point']
 					});
@@ -289,8 +254,8 @@
 						'type': 'fill',
 						'source': 'route',
 						'paint': {
-							'fill-color': '#53777a',
-							'fill-opacity': 1
+							'fill-color': DBMapTheme.primary(),
+							'fill-opacity': DBMapTheme.feature.fill
 						},
 						'filter': ['==', '$type', 'Polygon']
 					});
@@ -323,7 +288,7 @@
 				     distinguish "we could not ask" from "it answered with nothing".
 				     ⚠ The tile lists are PASSED IN, not forked into a second copy:
 				     this page has no `schools_no` and does have `povetry_perc`. --}}
-				fapireq('{!! $schoolStatsUrl !!}', function (resp) {
+				fapireq({{ Js::from($schoolStatsUrl) }}, function (resp) {
 					schoolStatTiles(resp, 'schoolStatsNote', {
 						plain: ['povetry_perc'],
 						count: ['students_no', 'prj_no'],

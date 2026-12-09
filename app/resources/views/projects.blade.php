@@ -3,7 +3,6 @@
 
 @section('head')
 	<meta name="description" content="A webpage for every NYC-funded capital project" />
-	<meta rel="canonical" href="{!! route('projects') !!}" />
 @endsection
 
 
@@ -38,14 +37,7 @@
 	$fv        = function ($k) use ($f) { return $f[$k] ?? ''; };
 
 	$fmtN = function ($v) { return is_numeric($v) ? number_format((float) $v) : '—'; };
-	$fmtM = function ($v) {
-		if (!is_numeric($v)) return '—';
-		$v = (float) $v;
-		if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 2) . 'B';
-		if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-		if (abs($v) >= 1000) return '$' . number_format($v / 1000, 0) . 'K';
-		return '$' . number_format($v);
-	};
+	$fmtM = fn ($v) => \App\Custom\Money::short($v, '—');
 
 	// The row range this page shows, from the served page/per_page/total — never
 	// from count($rows), which would read "1-50 of 50" on the last page.
@@ -102,13 +94,10 @@
 
 	<div class="inner_container">
 		<div class="container">
-			<div class="row justify-content-center">
-				<div class="col-md-12 organization_data pb-1">
-					<div class="db-eyebrow">Projects</div>
-					<h1 class="db-profile-title">Capital Projects</h1>
-					<p class="lead">Capital projects are managed by city agencies and use city funds to produce, improve and maintain city infrastructure and assets like roads, sewers, schools and sanitation trucks, and more.</p>
-				</div>
-			</div>
+			<x-db.page-head title="Projects" tab="NYC capital projects"
+				description="Capital projects are City-funded work that builds, improves or maintains infrastructure and assets: roads, sewers, schools, sanitation trucks and more." />
+
+			@include('sub.capital-story-teaser')
 
 			@if (!$clOk)
 				{{-- ⚠ An unavailable section says so. A silently empty table reads
@@ -142,11 +131,11 @@
 					@if ($fv('budget_line') !== '')
 						<p class="mb-1 small">
 							Filtered to budget line <strong>{{ $fv('budget_line') }}</strong>.
-							<a href="{!! route('projects') !!}?{!! http_build_query(array_diff_key($f, ['budget_line' => ''])) !!}">Remove this filter</a>
+							<a href="{{ route('projects') }}?{{ http_build_query(array_diff_key($f, ['budget_line' => ''])) }}">Remove this filter</a>
 						</p>
 					@endif
 					<p class="text-muted small mb-0">
-						Every figure on this page is read from Databook’s capital project spine, which is built from the current Capital Commitment Plan, the Capital Projects Dashboard and the 2023 project detail data. <a href="{!! route('capital') !!}">See the programme overview</a> for what each money measure means — they are six separate measures, not stages of one pot.
+						Every figure on this page is read from Databook’s capital project spine, which is built from the current <x-db.term slug="capital-commitment-plan">Capital Commitment Plan</x-db.term>, the Capital Projects Dashboard and the 2023 project detail data. <a href="{{ route('capital') }}">See the programme overview</a> for what each money measure means — they are <x-db.term slug="capital-money-measures">six separate measures</x-db.term>, not stages of one pot.
 					</p>
 				</div>
 			</div>
@@ -183,13 +172,7 @@
                 $pMoney[$pm['key'] ?? ''] = $pm;
             }
             $pFmtN = function ($v) { return is_numeric($v) ? number_format((float) $v) : '—'; };
-            $pFmtB = function ($v) {
-                if (!is_numeric($v)) return '—';
-                $v = (float) $v;
-                if (abs($v) >= 1000000000) return '$' . number_format($v / 1000000000, 1) . 'B';
-                if (abs($v) >= 1000000) return '$' . number_format($v / 1000000, 1) . 'M';
-                return '$' . number_format($v);
-            };
+            $pFmtB = fn ($v) => \App\Custom\Money::short($v, '—');
             $pPlanned = $pMoney['planned_usd']['value'] ?? null;
             $pSpent   = $pMoney['spent_usd']['value'] ?? null;
 
@@ -262,8 +245,8 @@
 
 					<!-- Map-scoped loading overlay (not the full-page .loading) -->
 					<div id="mapLoadingOverlay" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.55); z-index:400; align-items:center; justify-content:center; flex-direction:column; border-radius:8px;">
-						<div style="width:40px; height:40px; border:3px solid rgba(255,255,255,0.3); border-top-color:#fff; border-radius:50%; animation:mapSpin 0.8s linear infinite;"></div>
-						<div style="color:#fff; margin-top:12px; font-size:14px; font-weight:500;">Loading project locations&hellip;</div>
+						<div style="width:40px; height:40px; border:3px solid rgba(255,255,255,0.3); border-top-color:var(--db-white); border-radius:50%; animation:mapSpin 0.8s linear infinite;"></div>
+						<div style="color:var(--db-white); margin-top:12px; font-size:14px; font-weight:500;">Loading project locations&hellip;</div>
 					</div>
 					<style>@keyframes mapSpin { to { transform: rotate(360deg); } }</style>
 
@@ -286,7 +269,7 @@
 					     so this page has been showing boundary toggles with no colour key
 					     at all. --}}
 					<div class="db-map-control" id="boundaries-control" style="top: var(--db-space-2); right: var(--db-space-2);">
-						<button type="button" class="db-btn db-btn-outline db-btn-sm" id="boundaries-toggle" aria-haspopup="true" aria-expanded="false" style="background:#fff;">
+						<button type="button" class="db-btn db-btn-outline db-btn-sm" id="boundaries-toggle" aria-haspopup="true" aria-expanded="false" style="background:var(--db-white);">
 							<i class="bi bi-bounding-box-circles"></i> Show District Boundaries <i class="bi bi-chevron-down db-caret"></i>
 						</button>
 						<div class="db-map-control-menu" id="boundaries_controls">
@@ -331,16 +314,7 @@
 				<div class="row mt-2 mb-4">
 					<div class="col-12">
 						<p id="mapCoverageNote" class="text-muted small mb-1">Loading project locations&hellip;</p>
-						<div id="mapLegend" class="small" style="display:none;">
-							<span class="me-3"><strong>Phase:</strong></span>
-							<span class="me-3"><span class="db-map-key" style="background:#ff7c7c"></span> Pre-Design</span>
-							<span class="me-3"><span class="db-map-key" style="background:#78c0a8"></span> Design</span>
-							<span class="me-3"><span class="db-map-key" style="background:#beedb9"></span> Construction Procurement</span>
-							<span class="me-3"><span class="db-map-key" style="background:#36c726"></span> Construction</span>
-							<span class="me-3"><span class="db-map-key" style="background:#f2c45a"></span> Close-out</span>
-							<span class="me-3"><span class="db-map-key" style="background:#53777a"></span> No schedule published</span>
-						</div>
-						<style>.db-map-key{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;margin-right:4px;}</style>
+						<div id="mapLegend" class="db-map-key-row small" style="display:none;"><span class="db-map-legend-row"><strong>Phase:</strong></span></div>
 					</div>
 				</div>
 
@@ -350,7 +324,7 @@
 			<div class="inner_container">
 
 				{{-- ================= FILTERS ================= --}}
-				<form method="GET" action="{!! route('projects') !!}" class="row g-2 align-items-end mb-3" id="capFilterForm">
+				<form method="GET" action="{{ route('projects') }}" class="row g-2 align-items-end mb-3" id="capFilterForm">
 					{{-- ⚠⚠ A GET FORM SUBMITS ONLY ITS OWN FIELDS, so a filter that arrives
 					     in the URL and has no control here is SILENTLY DROPPED the moment
 					     the reader touches any other filter. `budget_line` has no control
@@ -493,8 +467,8 @@
 						</div>
 					</div>
 					<div class="col-md-3">
-						<button type="submit" class="btn btn-sm btn-primary">Apply filters</button>
-						@if($anyFilter)<a href="{!! route('projects') !!}" class="btn btn-sm btn-outline-secondary">Clear</a>@endif
+						<button type="submit" class="db-btn db-btn-primary db-btn-sm">Apply filters</button>
+						@if($anyFilter)<a href="{{ route('projects') }}" class="db-btn db-btn-outline db-btn-sm">Clear</a>@endif
 					</div>
 				</form>
 
@@ -538,7 +512,21 @@
 									@endif
 								</td>
 								<td>{{ $r['type_category'] ?? '—' }}</td>
-								<td>{{ $r['current_phase'] ?? 'Not published' }}</td>
+								<td>
+									{{-- ⚠ Several agency projects under one id (defect 29, #789): the
+									     row's single phase is one of them, so the cell names the
+									     count and each one's phase instead. --}}
+									@if(!empty($r['agency_projects']['several']) && !empty($r['agency_projects']['rows']))
+										{{ count($r['agency_projects']['rows']) }} agency projects
+										<div class="text-muted small">
+											@foreach($r['agency_projects']['rows'] as $ap)
+												<div>{{ $ap['pid'] ?? '—' }}: {{ $ap['phase'] ?? 'not published' }}</div>
+											@endforeach
+										</div>
+									@else
+										{{ $r['current_phase'] ?? 'Not published' }}
+									@endif
+								</td>
 								<td class="text-end">{{ $fmtM($r['planned_total_usd'] ?? null) }}</td>
 								<td class="text-end">{{ $fmtM($r['commit_total_usd'] ?? null) }}</td>
 								<td class="text-end">{{ $fmtM($r['spent_total_usd'] ?? null) }}</td>
@@ -599,27 +587,16 @@
 	<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/1.6.5/css/buttons.dataTables.min.css"/>
 	<script src="https://typeahead.js.org/releases/latest/typeahead.bundle.js"></script>
 
+	@include('sub.address-districts-js')
 	<script>
 		// ⚠⚠ THE MAP'S URL IS BUILT BY THE CONTROLLER FROM THE SAME ARRAY THE LIST
 		// REQUEST USED. The page never assembles its own filter string — that is
 		// the second computation that let the map and the table disagree.
-		var CAP_GEOJSON_URL = '{!! $capGeojsonUrl !!}';
+		var CAP_GEOJSON_URL = {{ Js::from($capGeojsonUrl) }};
 
-		// Colour by the five standard phases the Dashboard publishes. Everything
-		// else it emits is a parenthesised status meaning "no schedule required",
-		// so it shares one neutral colour rather than being drawn as a phase.
-		const CAP_PHASE_COLORS = {
-			'pre-design': '#ff7c7c',
-			'design': '#78c0a8',
-			'construction procurement': '#beedb9',
-			'construction': '#36c726',
-			'close-out': '#f2c45a'
-		};
-
-		function capPhaseColor(phase) {
-			if (!phase) return '#53777a';
-			return CAP_PHASE_COLORS[String(phase).trim().toLowerCase()] || '#53777a';
-		}
+		// Phase colours, their key, the spine feature adapter and the pin popup are
+		// script.js's (CAP_PHASES, capSpineFeatures, mapPopup): one owner for every
+		// capital map, so a pin means the same phase on every page.
 
 		function getBounds(coords, bounds) {		// recursively walks over multilevel object calculating leaves-points coords
 			if (typeof coords[0][0] == 'object')
@@ -631,7 +608,7 @@
 			else {
 				return coords.reduce(function (bounds, coord) {
 							return bounds.extend(coord);
-						}, (typeof bounds == 'undefined') ? new mapboxgl.LngLatBounds(coords[0], coords[0]) : bounds
+						}, (typeof bounds == 'undefined') ? new maplibregl.LngLatBounds(coords[0], coords[0]) : bounds
 					);
 			}
 		}
@@ -643,43 +620,6 @@
 				$('#searchBtn').popover('hide')
 			}, 2000);
 		}
-
-		function mapPopup(e) {
-			var obj = e.features[0].properties;
-			var pid = (obj.agency_key || '') + (obj.fms_id || '');
-			var desc = obj.description || pid;
-			var money = (obj.planned_usd === null || obj.planned_usd === undefined || obj.planned_usd === '')
-				? 'Not published' : toFinShortK(parseFloat(obj.planned_usd) / 1000, 1);
-			var description = `<table><tbody>
-				<tr><th scope="row">Project</th><td><a href="/p/${encodeURIComponent(pid)}_${slug(desc)}">${desc}</a></td></tr>
-				<tr><th scope="row">Agency</th><td>${obj.agency || ''}</td></tr>
-				<tr><th scope="row">Category</th><td>${obj.category || 'Not published'}</td></tr>
-				<tr><th scope="row">Phase</th><td>${obj.phase || 'Not published'}</td></tr>
-				<tr><th scope="row">Planned commitments</th><td>${money}</td></tr>
-				<tr><th scope="row">Pin</th><td>${obj.geometry_kind === 'polygon' ? 'Centroid of the published outline, not an address' : 'Published point'}</td></tr>
-			</tbody></table>`;
-
-			var W = parseFloat(obj.W), S = parseFloat(obj.S), E = parseFloat(obj.E), N = parseFloat(obj.N);
-			if ([W, S, E, N].every(Number.isFinite) && (W || S || E || N)) {
-				map.fitBounds([[W, S], [E, N]], {
-					padding: [50, 50], maxZoom: 16, duration: 1000, animate: true, essential: true,
-				});
-			} else {
-				map.easeTo({
-					center: e.lngLat, zoom: Math.max(map.getZoom(), 14), duration: 1000, essential: true,
-				});
-			}
-
-			if (popup)
-				popup.remove();
-
-			popup = new mapboxgl.Popup()
-				.setLngLat(e.lngLat)
-				.setHTML(description)
-				.addTo(map);
-			initPopovers();
-		}
-
 
 		function addrSearchKeyPress() {
 			if(event.key === 'Enter') {
@@ -694,16 +634,7 @@
 				return
 			}
 
-			$.ajax({
-				url: 'https://api.nyc.gov/geo/geoclient/v1/search.json',
-				data: {input: addr},
-				headers: {'Ocp-Apim-Subscription-Key': '{{ config('apis.geoclient_key') }}'},
-				success: function (dd) {
-					if (dd.status != 'OK') {
-						addrSearchPopover('Not found, please try again')
-						return
-					}
-					r = dd.results[0].response
+			dbAddressLookup(addr, function (r) {
 					var addr = `${r.houseNumber} ${r.firstStreetNameNormalized}, ${r.uspsPreferredCityName}`.replace('  ', ' ').replace(' ,', '')
 					var description = `
 						<h4 style="font-size:18px;">${addr}</h4>
@@ -730,7 +661,7 @@
 							<tr><th scope="row">Congressional District</th><td>${r.congressionalDistrict}</td></tr>
 							<tr><th scope="row">Police Precinct</th><td>${r.policePrecinct}</td></tr>
 							<tr><th scope="row">Sanitation District</th><td>${r.sanitationDistrict}</td></tr>
-							<tr><th scope="row">Fire Battilion</th><td>${r.fireBattalion}</td></tr>
+							<tr><th scope="row">Fire Company</th><td>${r.fireCompany}</td></tr>
 							<tr><th scope="row">Health Center District</th><td>${r.healthCenterDistrict}</td></tr>
 						</tbody></table>`
 
@@ -744,18 +675,17 @@
 					if (popup)
 						popup.remove()
 
-					popup = new mapboxgl.Popup()
+					popup = new maplibregl.Popup()
 						.setLngLat([r.longitude,r.latitude])
 						.setHTML(description)
 						.addTo(map)
 
-				}
-			});
+			}, function () { addrSearchPopover('Not found, please try again') });
 		}
 
 		// ⚠⚠ THE FETCH AND THE MAP'S STYLE LOAD ARE A RACE, AND THE OLD PAGE HID
 		// IT BEHIND ITS OWN SLOWNESS. `projectsMapInit()` adds the `route` source
-		// inside mapbox's `load` event; `drawCapitalMap()` calls
+		// inside MapLibre's `load` event; `drawCapitalMap()` calls
 		// `projectsMapDrawFeatures`, which does `map.getSource('route').setData`.
 		// The old page fetched 13.7 MB, so the style always won and the race was
 		// invisible. A 1.68 MB centroid payload — or a filtered one of 12 kB —
@@ -781,7 +711,7 @@
 		$(document).ready(function() {
 			projectsMapInit();
 			// `load` may already have fired by the time this binds; `loaded()`
-			// covers that, and mapbox no-ops a late `on('load')` handler.
+			// covers that, and MapLibre no-ops a late `on('load')` handler.
 			if (typeof map !== 'undefined') {
 				if (map.loaded && map.loaded()) { CAP_MAP_READY = true; capDrawWhenReady(null); }
 				map.on('load', function () { CAP_MAP_READY = true; capDrawWhenReady(null); });
@@ -853,24 +783,14 @@
 				url: CAP_GEOJSON_URL,
 				dataType: 'json',
 				success: function (fc) {
-					var features = (fc && fc.features) ? fc.features : [];
-					features.forEach(function (ft) {
-						var c = ft.geometry && ft.geometry.coordinates;
-						if (!ft.properties) ft.properties = {};
-						// The shared draw helper reads W/S/E/N to fit the view; a
-						// centroid is its own bounding box.
-						if (c && c.length === 2) {
-							ft.properties.W = ft.properties.E = parseFloat(c[0]);
-							ft.properties.S = ft.properties.N = parseFloat(c[1]);
-						}
-						ft.properties.custom_color = capPhaseColor(ft.properties.phase);
-					});
+					var features = capSpineFeatures(fc);
 
 					// ⚠ The note is the SERVED sentence, printed as it came. It
 					// carries the denominator for the filters actually applied.
 					var cov = (fc && fc.coverage) ? fc.coverage : null;
 					$('#mapCoverageNote').text(cov && cov.note ? cov.note
 						: 'Location coverage is not available right now.');
+					if (!$('#mapLegend .db-map-legend-dot').length) $('#mapLegend').append(capPhaseLegendHTML());
 					$('#mapLegend').show();
 
 					window.CAP_MAP_COVERAGE = cov;
@@ -908,7 +828,7 @@
 	     `maintainAspectRatio:false` chart in an unsized box grows without bound
 	     (#61). --}}
 	@if(!empty($capitalSpend['values']))
-	<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+	@include('sub.chartjs')
 	<script>
 		(function () {
 			if (typeof Chart === 'undefined' || typeof DBChart === 'undefined') return;
@@ -919,10 +839,10 @@
 			new Chart(capEl, {
 				type: 'bar',
 				data: {
-					labels: {!! json_encode($capitalSpend['labels'] ?? []) !!},
+					labels: {{ Js::from($capitalSpend['labels'] ?? []) }},
 					datasets: [{
 						label: 'Capital Spending',
-						data: {!! json_encode($capitalSpend['values'] ?? []) !!},
+						data: {{ Js::from($capitalSpend['values'] ?? []) }},
 						backgroundColor: DBChart.navy, borderRadius: 4
 					}]
 				},

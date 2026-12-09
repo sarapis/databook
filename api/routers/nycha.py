@@ -13,16 +13,20 @@ on those instead.
 from __future__ import annotations
 
 import os
+import re
 import io
 import csv
 import time
 import math
+import threading
 import logging
 import datetime
 from typing import Optional
 
 import duckdb
+from cachetools import TTLCache
 from fastapi import APIRouter, HTTPException, Response
+from fastapi.responses import JSONResponse
 
 from modules.duckpool import to_duckdb_thread
 # ⚠ str() on the commonest exceptions (TimeoutError, KeyError, bare Exception) is
@@ -39,8 +43,18 @@ _FILES = {
     "nycha_contracts": "nycha_contracts/nycha_contracts.parquet",
 }
 
-_CACHE: dict = {}
 _CACHE_TTL = 86400  # daily-refreshed data
+# ⚠ BOUNDED. The keys embed the caller's q/sort/order/page, so a plain dict with
+# a 24h TTL and no eviction grew by one entry per distinct query string, for a
+# day, from any anonymous client (Alix's full review 2026-11-10, M15). A
+# TTLCache keeps the same TTL and evicts the least recently used past maxsize.
+# Not thread-safe on its own, and `_cached` runs on DuckDB pool threads: every
+# read, write and clear takes `_CACHE_LOCK` (never held across `fn()`).
+# Guarded by test_bounded_request_caches.py.
+_CACHE_MAX = 512
+_CACHE: TTLCache = TTLCache(maxsize=_CACHE_MAX, ttl=_CACHE_TTL)
+_CACHE_LOCK = threading.Lock()
+_MISS = object()
 _avail_cache: dict = {"ts": 0.0, "val": {}}
 
 
@@ -62,14 +76,41 @@ def _crosswalk_clause(alias: str):
 
 def _con():
     con = duckdb.connect()
-    con.execute("INSTALL httpfs; LOAD httpfs;")
+    # httpfs only for an S3 base. Loading it cost 0.10-0.21s per connection on prod (2026-11-22), and a
+    # local-lake contract page opened three connections: about half its 1.0-1.4s (performance #1142).
+    if _BASE.lower().startswith("http"):
+        con.execute("INSTALL httpfs; LOAD httpfs;")
     # Bound memory to the container budget (DuckDB otherwise grabs ~80% of HOST
     # RAM, ignoring the cgroup). Mirrors routers/budget_revenue.py.
     con.execute("SET memory_limit='1GB'; SET threads=2;")
     return con
 
 
+# Why a domain last read as not available: "absent" (not ingested) or "unreadable" (the read failed).
+_avail_why: dict = {}
+
+
+# A remote file that is not there, as httpfs words it: "…: 404 (Not Found)." or "… (HTTP 403)" (S3's
+# answer for a missing key). Any other error is a failed read, even one whose URL or byte count holds
+# "403" or "404" ("returned HTTP 500 for HTTP HEAD to '…/4030.parquet'" read as not ingested:
+# review 2026-11-20 L22).
+_MISSING_STATUS = re.compile(r"\bHTTP\s+40[34]\b|\b40[34]\s+\((?:Not Found|Forbidden)\)")
+
+
+def _absent(domain: str, exc: Exception) -> bool:
+    """A failed probe is "not ingested" only when the file is not there: a local base answers by the
+    file's existence, a remote one by a 404 (or S3's 403 for a missing key)."""
+    if not _BASE.lower().startswith("http"):
+        return not os.path.exists(f"{_BASE.rstrip('/')}/{_FILES.get(domain, domain)}")
+    return _MISSING_STATUS.search(exc_str(exc)) is not None
+
+
 def _available(domain: str) -> bool:
+    """Whether the domain's Parquet exists and reads (cached 5 min).
+
+    ⚠ A FAILED READ IS NOT "NOT INGESTED" (review 2026-11-14 M4): both were the empty
+    `available: false` 200, edge-cached 600s, and the failure was cached here for five minutes. A
+    failure is now "unreadable", never cached, and `_not_ready` answers it with a 503 `no-store`."""
     now = time.time()
     if now - _avail_cache["ts"] < 300 and domain in _avail_cache["val"]:
         return _avail_cache["val"][domain]
@@ -79,11 +120,55 @@ def _available(domain: str) -> bool:
         con.execute(f"SELECT 1 FROM read_parquet({_file(domain)}) LIMIT 1").fetchone()
         con.close()
         ok = True
-    except Exception:
-        ok = False
+    except Exception as exc:
+        if not _absent(domain, exc):
+            logger.warning(f"[nycha] {domain} parquet unreadable: {exc_str(exc)}")
+            _avail_why[domain] = "unreadable"
+            return False
+    _avail_why[domain] = "ok" if ok else "absent"
     _avail_cache["val"][domain] = ok
     _avail_cache["ts"] = now
     return ok
+
+
+def _not_ready(domain: str, empty: dict):
+    """None when the domain reads; else `empty` (a 200) when not ingested yet, or the same body as a
+    503 `no-store` when the read failed (review 2026-11-14 M4)."""
+    if _spending_available() if domain == "nycha_spending" else _available(domain):
+        return None
+    if _avail_why.get(domain) == "unreadable":
+        # `read_failed` lets a page say "could not be loaded", not "not yet available" (owner, 2026-11-16).
+        return JSONResponse(status_code=503, content={**empty, "read_failed": True}, headers={"Cache-Control": "no-store"})
+    return empty
+
+
+# The empty body of a paged list, the shape every list endpoint answers with.
+_LIST_EMPTY = {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+
+
+def _read_failed(what: str, exc: Exception, empty: dict) -> JSONResponse:
+    """A query that FAILED: the 503 `no-store` marked `read_failed`, the body a page reads as "could
+    not be loaded", never a 500 `{"detail": ...}`. reqOCE decodes any status, so that detail body was
+    truthy, the page's fallback never fired, and it read "not yet available" or "No contracts match
+    your filters" (review 2026-11-20 M11)."""
+    logger.error(f"[nycha] {what} failed: {exc_str(exc)}")
+    return JSONResponse(status_code=503, content={**empty, "read_failed": True}, headers={"Cache-Control": "no-store"})
+
+
+def _cache_get(key: str):
+    with _CACHE_LOCK:
+        return _CACHE.get(key, _MISS)
+
+
+def _cache_put(key: str, data) -> None:
+    with _CACHE_LOCK:
+        _CACHE[key] = data
+
+
+def clear_cache() -> None:
+    """Drop every cached answer (a review decision just changed what they show)."""
+    with _CACHE_LOCK:
+        _CACHE.clear()
 
 
 def _cached(key: str, fn):
@@ -94,11 +179,11 @@ def _cached(key: str, fn):
 
     ⚠ NEVER call this from an `async def`. Use `_cached_async`.
     """
-    hit = _CACHE.get(key)
-    if hit and (time.time() - hit["ts"]) < _CACHE_TTL:
-        return hit["data"]
+    hit = _cache_get(key)
+    if hit is not _MISS:
+        return hit
     data = fn()
-    _CACHE[key] = {"data": data, "ts": time.time()}
+    _cache_put(key, data)
     return data
 
 
@@ -126,11 +211,11 @@ async def _cached_async(key: str, fn):
     docstring describing the same stall; nycha.py simply never got the same
     treatment. Two files, one lesson, applied once.
     """
-    hit = _CACHE.get(key)
-    if hit and (time.time() - hit["ts"]) < _CACHE_TTL:
-        return hit["data"]
+    hit = _cache_get(key)
+    if hit is not _MISS:
+        return hit
     data = await to_duckdb_thread(fn)
-    _CACHE[key] = {"data": data, "ts": time.time()}
+    _cache_put(key, data)
     return data
 
 
@@ -178,12 +263,12 @@ def _query_budget_summary() -> dict:
     by_cat = con.execute(
         f"SELECT expense_category, {basis} AS b, COALESCE(SUM(actual_amount),0) sp "
         f"FROM {src} WHERE year = ? AND expense_category IS NOT NULL "
-        f"GROUP BY expense_category ORDER BY b DESC LIMIT 15", [latest]
+        f"GROUP BY expense_category ORDER BY b DESC, expense_category LIMIT 15", [latest]
     ).fetchall()
     by_fund = con.execute(
         f"SELECT funding_source, {basis} AS b, COALESCE(SUM(actual_amount),0) sp "
         f"FROM {src} WHERE year = ? AND funding_source IS NOT NULL "
-        f"GROUP BY funding_source ORDER BY b DESC LIMIT 15", [latest]
+        f"GROUP BY funding_source ORDER BY b DESC, funding_source LIMIT 15", [latest]
     ).fetchall()
     con.close()
     basis_total = float(m) if m else float(cm)
@@ -227,7 +312,7 @@ def _query_budget_units(fiscal_year: Optional[int], sort: str, order: str,
     )
     total = con.execute(f"SELECT COUNT(*) FROM ({base}) t", [fy]).fetchone()[0]
     rows = con.execute(
-        f"{base} ORDER BY {col} {order_sql} LIMIT ? OFFSET ?",
+        f"{base} ORDER BY {col} {order_sql}, unit LIMIT ? OFFSET ?",
         [fy, int(limit), (max(page, 1) - 1) * int(limit)]
     ).fetchall()
     con.close()
@@ -241,25 +326,25 @@ def _query_budget_units(fiscal_year: Optional[int], sort: str, order: str,
 
 @router.get("/budget/summary")
 async def nycha_budget_summary():
-    if not _available("nycha_budget"):
-        return _BUDGET_EMPTY
+    if (nr := _not_ready("nycha_budget", _BUDGET_EMPTY)) is not None:
+        return nr
     try:
         return await _cached_async("nycha:budget:summary", _query_budget_summary)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA budget summary failed: {exc}")
+        return _read_failed("budget summary", exc, _BUDGET_EMPTY)
 
 
 @router.get("/budget/units")
 async def nycha_budget_units(fiscal_year: Optional[int] = None, sort: str = "basis",
                              order: str = "desc", page: int = 1, limit: int = 50):
-    if not _available("nycha_budget"):
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_budget", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     limit = max(1, min(limit, 200))
     key = f"nycha:budget:units:{fiscal_year}:{sort}:{order}:{page}:{limit}"
     try:
         return await _cached_async(key, lambda: _query_budget_units(fiscal_year, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA budget units failed: {exc}")
+        return _read_failed("budget units", exc, _LIST_EMPTY)
 
 
 # --- Budget line record explorer --------------------------------------------
@@ -297,7 +382,11 @@ def _query_budget_records(fiscal_year, q, sort, order, page, limit) -> dict:
     total = con.execute(f"SELECT COUNT(*) FROM ({full}) t", params).fetchone()[0]
     col = _BUDGET_REC_SORTS.get(sort, "modified")
     order_sql = "ASC" if order == "asc" else "DESC"
-    rows = con.execute(f"{full} ORDER BY {col} {order_sql} NULLS LAST LIMIT ? OFFSET ?",
+    # ⚠ The line grain breaks ties: _budget_lines GROUPs BY exactly these columns, so
+    # they identify a record. Without it, rows tied on the sort column came back in
+    # whatever order DuckDB chose: OFFSET pages repeated or skipped a line, and the
+    # 50,000-row export kept different rows on different runs.
+    rows = con.execute(f"{full} ORDER BY {col} {order_sql} NULLS LAST, {_BUDGET_LINE_GRAIN} LIMIT ? OFFSET ?",
                        params + [int(limit), (max(page, 1) - 1) * int(limit)]).fetchall()
     cols = [d[0] for d in con.description]
     con.close()
@@ -315,14 +404,14 @@ def _query_budget_records(fiscal_year, q, sort, order, page, limit) -> dict:
 async def nycha_budget_records(fiscal_year: Optional[int] = None, q: Optional[str] = None,
                                sort: str = "modified", order: str = "desc",
                                page: int = 1, limit: int = 25):
-    if not _available("nycha_budget"):
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_budget", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     limit = max(1, min(limit, 200))
     key = f"nycha:budget:rec:{fiscal_year}:{q}:{sort}:{order}:{page}:{limit}"
     try:
         return await _cached_async(key, lambda: _query_budget_records(fiscal_year, q, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA budget records failed: {exc}")
+        return _read_failed("budget records", exc, _LIST_EMPTY)
 
 
 @router.get("/budget/records/export")
@@ -399,12 +488,12 @@ def _query_revenue_summary() -> dict:
     by_cat = con.execute(
         f"{lines} SELECT revenue_category, COALESCE(SUM(modified),0) m, COALESCE(SUM(recognized),0) rec "
         f"FROM lines WHERE year = ? AND revenue_category IS NOT NULL "
-        f"GROUP BY revenue_category ORDER BY rec DESC LIMIT 15", [latest]
+        f"GROUP BY revenue_category ORDER BY rec DESC, revenue_category LIMIT 15", [latest]
     ).fetchall()
     by_fund = con.execute(
         f"{lines} SELECT funding_source, COALESCE(SUM(recognized),0) rec "
         f"FROM lines WHERE year = ? AND funding_source IS NOT NULL "
-        f"GROUP BY funding_source ORDER BY rec DESC LIMIT 15", [latest]
+        f"GROUP BY funding_source ORDER BY rec DESC, funding_source LIMIT 15", [latest]
     ).fetchall()
     con.close()
     return {
@@ -443,7 +532,7 @@ def _query_revenue_sources(fiscal_year: Optional[int], sort: str, order: str,
     )
     total = con.execute(f"SELECT COUNT(*) FROM ({base}) t", [fy]).fetchone()[0]
     rows = con.execute(
-        f"{base} ORDER BY {col} {order_sql} LIMIT ? OFFSET ?",
+        f"{base} ORDER BY {col} {order_sql}, source LIMIT ? OFFSET ?",
         [fy, int(limit), (max(page, 1) - 1) * int(limit)]
     ).fetchall()
     con.close()
@@ -458,25 +547,25 @@ def _query_revenue_sources(fiscal_year: Optional[int], sort: str, order: str,
 
 @router.get("/revenue/summary")
 async def nycha_revenue_summary():
-    if not _available("nycha_revenue"):
-        return _REVENUE_EMPTY
+    if (nr := _not_ready("nycha_revenue", _REVENUE_EMPTY)) is not None:
+        return nr
     try:
         return await _cached_async("nycha:revenue:summary", _query_revenue_summary)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA revenue summary failed: {exc}")
+        return _read_failed("revenue summary", exc, _REVENUE_EMPTY)
 
 
 @router.get("/revenue/sources")
 async def nycha_revenue_sources(fiscal_year: Optional[int] = None, sort: str = "recognized",
                                 order: str = "desc", page: int = 1, limit: int = 50):
-    if not _available("nycha_revenue"):
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_revenue", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     limit = max(1, min(limit, 200))
     key = f"nycha:revenue:sources:{fiscal_year}:{sort}:{order}:{page}:{limit}"
     try:
         return await _cached_async(key, lambda: _query_revenue_sources(fiscal_year, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA revenue sources failed: {exc}")
+        return _read_failed("revenue sources", exc, _LIST_EMPTY)
 
 
 # --- Revenue line record explorer -------------------------------------------
@@ -486,6 +575,10 @@ async def nycha_revenue_sources(fiscal_year: Optional[int] = None, sort: str = "
 # with the rollup.
 _REV_REC_GRAIN = ("budget_fiscal_year, revenue_category, revenue_class, funding_source, "
                   "budget_name, budget_type, revenue_expense_category, responsibility_center")
+# _REV_REC_GRAIN as the record's OUTPUT columns (budget_fiscal_year is aliased year):
+# the unique key of a revenue record, used to break ties in the list and export.
+_REV_REC_KEY = ("year, revenue_category, revenue_class, funding_source, budget_name, "
+                "budget_type, revenue_expense_category, responsibility_center")
 _REV_REC_SORTS = {"recognized": "recognized", "modified": "modified", "adopted": "adopted",
                   "category": "revenue_category"}
 _REV_REC_COLS = ["year", "revenue_category", "revenue_class", "funding_source", "budget_name",
@@ -517,7 +610,10 @@ def _query_revenue_records(fiscal_year, q, sort, order, page, limit) -> dict:
     total = con.execute(f"SELECT COUNT(*) FROM ({full}) t", params).fetchone()[0]
     col = _REV_REC_SORTS.get(sort, "recognized")
     order_sql = "ASC" if order == "asc" else "DESC"
-    rows = con.execute(f"{full} ORDER BY {col} {order_sql} NULLS LAST LIMIT ? OFFSET ?",
+    # ⚠ The line grain breaks ties. Measured 2026-10-01: the 50,000-row export sorted
+    # by recognized differed in 18,450 rows (all recognized = 0) between DuckDB 1.4.5
+    # and 1.5.6, and run to run on one version.
+    rows = con.execute(f"{full} ORDER BY {col} {order_sql} NULLS LAST, {_REV_REC_KEY} LIMIT ? OFFSET ?",
                        params + [int(limit), (max(page, 1) - 1) * int(limit)]).fetchall()
     cols = [d[0] for d in con.description]
     con.close()
@@ -535,14 +631,14 @@ def _query_revenue_records(fiscal_year, q, sort, order, page, limit) -> dict:
 async def nycha_revenue_records(fiscal_year: Optional[int] = None, q: Optional[str] = None,
                                 sort: str = "recognized", order: str = "desc",
                                 page: int = 1, limit: int = 25):
-    if not _available("nycha_revenue"):
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_revenue", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     limit = max(1, min(limit, 200))
     key = f"nycha:revenue:rec:{fiscal_year}:{q}:{sort}:{order}:{page}:{limit}"
     try:
         return await _cached_async(key, lambda: _query_revenue_records(fiscal_year, q, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA revenue records failed: {exc}")
+        return _read_failed("revenue records", exc, _LIST_EMPTY)
 
 
 @router.get("/revenue/records/export")
@@ -588,6 +684,74 @@ def _contracts_grain(src: str) -> str:
 _CONTRACTS_EMPTY = {"available": False, "totals": {}, "by_year": [], "top_vendors": []}
 
 
+# ⚠⚠ THE CONTRACT GRAIN, BUILT ONCE PER SOURCE FILE (performance, 2026-12-01). The list and
+# its export rebuilt the grain from the 16.9M-row feed on EVERY page, sort and search, then
+# the vendor crosswalk join, twice (count + page): 3.4-4.4s at the origin for any page but
+# the cached first one, while the grain is 251k rows. Readers search by vendor name, so
+# almost every read was a new key. Written once to a small Parquet (17MB, 3.6s) named by
+# both source files' mtimes, so a refresh of either builds a new one; the list then reads
+# 43-90ms a page and 444-534ms a search. Same rows, same totals (measured: search
+# "SETTLEMENT" 12 both ways). Only the ALL-YEARS set: a fiscal_year filter builds its own
+# grain from that year's rows, as before. A local lake only (an S3 base has no mtime).
+# test_nycha_contract_grain.py.
+_GRAIN_DIR = os.environ.get("NYCHA_GRAIN_DIR", "/tmp")
+_grain_lock = threading.Lock()
+
+
+def _grain_src() -> Optional[str]:
+    """read_parquet() of the all-years contract grain (+ vendor_id), building it if this
+    pair of source files has none yet. None when it cannot be had (S3 base, a failed
+    build): the caller builds the grain inline, as before."""
+    base = _BASE.rstrip("/")
+    if base.lower().startswith("http"):
+        return None
+    src = f"{base}/{_FILES['nycha_contracts']}"
+    xw = f"{base}/nycha_vendor_crosswalk.parquet"
+    try:
+        stamp = f"{int(os.path.getmtime(src))}-{int(os.path.getmtime(xw)) if os.path.exists(xw) else 0}"
+    except OSError:
+        return None
+    path = os.path.join(_GRAIN_DIR, f"nycha_contract_grain-{stamp}.parquet")
+    if not os.path.exists(path):
+        with _grain_lock:
+            if not os.path.exists(path):
+                tmp = f"{path}.{os.getpid()}.part"
+                xj, xsel = _crosswalk_clause("c")
+                con = _con()
+                try:
+                    grain = _contracts_grain(f"read_parquet({_file('nycha_contracts')})")
+                    con.execute(f"COPY (WITH c AS ({grain}) SELECT c.*{xsel} FROM c {xj}) TO '{tmp}' (FORMAT parquet)")
+                    os.replace(tmp, path)
+                except Exception as exc:  # noqa: BLE001 - the inline grain still answers
+                    logger.error("[nycha] contract grain build failed: %s", exc_str(exc))
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    return None
+                finally:
+                    con.close()
+                for old in os.listdir(_GRAIN_DIR):
+                    if old.startswith("nycha_contract_grain-") and old != os.path.basename(path):
+                        try:
+                            os.remove(os.path.join(_GRAIN_DIR, old))
+                        except OSError:
+                            pass
+    return f"read_parquet('{path}')"
+
+
+def _contracts_set(fiscal_year) -> str:
+    """FROM-clause body for the contract list and its export: one row per contract, with
+    vendor_id when the crosswalk exists, aliased `c`."""
+    if not fiscal_year and (g := _grain_src()) is not None:
+        return f"{g} c"
+    src = f"read_parquet({_file('nycha_contracts')})"
+    if fiscal_year:
+        src = f"(SELECT * FROM {src} WHERE TRY_CAST(fiscal_year AS INTEGER) = {int(fiscal_year)})"
+    xj, xsel = _crosswalk_clause("c")
+    return f"(WITH c AS ({_contracts_grain(src)}) SELECT c.*{xsel} FROM c {xj}) c"
+
+
 def _query_contracts_summary() -> dict:
     con = _con()
     src = f"read_parquet({_file('nycha_contracts')})"
@@ -601,7 +765,7 @@ def _query_contracts_summary() -> dict:
     ).fetchall()
     top_v = con.execute(
         f"{g} SELECT vendor, COUNT(*) n, COALESCE(SUM(current_amt),0) v FROM c "
-        f"WHERE vendor IS NOT NULL GROUP BY vendor ORDER BY v DESC LIMIT 15"
+        f"WHERE vendor IS NOT NULL GROUP BY vendor ORDER BY v DESC, vendor LIMIT 15"
     ).fetchall()
     con.close()
     return {
@@ -619,26 +783,39 @@ _CONTRACT_SORTS = {"current": "current_amt", "invoiced": "invoiced", "original":
 
 
 def _query_contracts_list(fiscal_year, q, sort, order, page, limit) -> dict:
+    # The set first: building it may open its own connection (_grain_src).
+    cset = _contracts_set(fiscal_year)      # optional FY filter: contracts in that fiscal year
     con = _con()
-    src = f"read_parquet({_file('nycha_contracts')})"
-    # optional FY filter: restrict to contracts appearing in that fiscal year
-    fy_src = src
-    if fiscal_year:
-        fy_src = f"(SELECT * FROM {src} WHERE TRY_CAST(fiscal_year AS INTEGER) = {int(fiscal_year)})"
     outer_where, params = "", []
     if q:
         outer_where = "WHERE vendor ILIKE ? OR purpose ILIKE ? OR contract_id ILIKE ?"
         like = f"%{q}%"; params = [like, like, like]
     col = _CONTRACT_SORTS.get(sort, "current_amt")
     order_sql = "ASC" if order == "asc" else "DESC"
-    xj, xsel = _crosswalk_clause("c")
-    full = f"WITH c AS ({_contracts_grain(fy_src)}) SELECT c.*{xsel} FROM c {xj} {outer_where}"
-    total = con.execute(f"SELECT COUNT(*) FROM ({full}) t", params).fetchone()[0]
+    full = f"SELECT c.* FROM {cset} {outer_where}"
+    # ONE scan: the page and the match count together (`count(*) OVER ()` is taken before
+    # LIMIT). Counting in its own query read the 251k-contract grain twice: a vendor search
+    # took 0.26-0.37s, now 0.17-0.22s (prod, 2026-12-02, same rows and totals).
+    # ⚠ `c.contract_id` breaks ties (one row per contract: _contracts_grain). Without
+    # it, rows tied on the sort column (thousands of $4,950 small purchases) came back
+    # in whatever order DuckDB chose, so a page could repeat or skip a contract, and
+    # DuckDB 1.4 and 1.5 chose differently (measured 2026-10-01).
     rows = con.execute(
-        f"{full} ORDER BY {col} {order_sql} NULLS LAST LIMIT ? OFFSET ?",
+        f"SELECT c.*, count(*) OVER () AS _total FROM {cset} {outer_where} "
+        f"ORDER BY {col} {order_sql} NULLS LAST, c.contract_id LIMIT ? OFFSET ?",
         params + [int(limit), (max(page, 1) - 1) * int(limit)]
     ).fetchall()
-    cols = [d[0] for d in con.description]
+    cols = [d[0] for d in con.description][:-1]
+    if rows:
+        total = int(rows[0][-1])
+        rows = [r[:-1] for r in rows]
+    elif page <= 1:
+        # An empty FIRST page is an empty set: nothing to count. Counting anyway made a
+        # search that matched nothing scan twice again (0.49-0.98s on prod, 2026-12-03).
+        total = 0
+    else:
+        # A page past the end has no row to carry the count: count on its own (rare).
+        total = con.execute(f"SELECT COUNT(*) FROM ({full}) t", params).fetchone()[0]
     con.close()
     data = []
     for r in rows:
@@ -653,26 +830,26 @@ def _query_contracts_list(fiscal_year, q, sort, order, page, limit) -> dict:
 
 @router.get("/contracts/summary")
 async def nycha_contracts_summary():
-    if not _available("nycha_contracts"):
-        return _CONTRACTS_EMPTY
+    if (nr := _not_ready("nycha_contracts", _CONTRACTS_EMPTY)) is not None:
+        return nr
     try:
         return await _cached_async("nycha:contracts:summary", _query_contracts_summary)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA contracts summary failed: {exc}")
+        return _read_failed("contracts summary", exc, _CONTRACTS_EMPTY)
 
 
 @router.get("/contracts")
 async def nycha_contracts(fiscal_year: Optional[int] = None, q: Optional[str] = None,
                           sort: str = "current", order: str = "desc",
                           page: int = 1, limit: int = 50):
-    if not _available("nycha_contracts"):
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_contracts", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     limit = max(1, min(limit, 200))
     key = f"nycha:contracts:{fiscal_year}:{q}:{sort}:{order}:{page}:{limit}"
     try:
         return await _cached_async(key, lambda: _query_contracts_list(fiscal_year, q, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA contracts failed: {exc}")
+        return _read_failed("contracts", exc, _LIST_EMPTY)
 
 
 _CONTRACT_EXPORT_CAP = 50000
@@ -684,11 +861,8 @@ _CONTRACT_EXPORT_COLS = ["contract_id", "vendor", "purpose", "responsibility_cen
 
 def _query_contracts_export(fiscal_year, q, sort, order) -> tuple:
     """CSV of the filtered contract set (contract grain), capped. Returns (csv, n)."""
+    cset = _contracts_set(fiscal_year)
     con = _con()
-    src = f"read_parquet({_file('nycha_contracts')})"
-    fy_src = src
-    if fiscal_year:
-        fy_src = f"(SELECT * FROM {src} WHERE TRY_CAST(fiscal_year AS INTEGER) = {int(fiscal_year)})"
     outer_where, params = "", []
     if q:
         outer_where = "WHERE vendor ILIKE ? OR purpose ILIKE ? OR contract_id ILIKE ?"
@@ -697,8 +871,11 @@ def _query_contracts_export(fiscal_year, q, sort, order) -> tuple:
     order_sql = "ASC" if order == "asc" else "DESC"
     cols = ", ".join(_CONTRACT_EXPORT_COLS)
     rows = con.execute(
-        f"WITH c AS ({_contracts_grain(fy_src)}) SELECT {cols} FROM c {outer_where} "
-        f"ORDER BY {col} {order_sql} NULLS LAST LIMIT {_CONTRACT_EXPORT_CAP}", params
+        f"SELECT {cols} FROM {cset} {outer_where} "
+        # contract_id breaks ties: at the cap, WHICH tied rows made the export was
+        # arbitrary (164 of 50,000 rows differed between DuckDB 1.4 and 1.5, all at
+        # $4,950, measured 2026-10-01).
+        f"ORDER BY {col} {order_sql} NULLS LAST, contract_id LIMIT {_CONTRACT_EXPORT_CAP}", params
     ).fetchall()
     con.close()
     buf = io.StringIO()
@@ -813,8 +990,13 @@ def _spending_available() -> bool:
         con.execute(f"SELECT 1 FROM read_parquet({_spending_glob()}, hive_partitioning=true) LIMIT 1").fetchone()
         con.close()
         ok = True
-    except Exception:
-        ok = False
+    except Exception as exc:
+        # As `_available` (review 2026-11-14 M4): no files is "not ingested"; anything else failed.
+        if "No files found" not in exc_str(exc) and not _absent("nycha_spending", exc):
+            logger.warning(f"[nycha] spending parquet unreadable: {exc_str(exc)}")
+            _avail_why["nycha_spending"] = "unreadable"
+            return False
+    _avail_why["nycha_spending"] = "ok" if ok else "absent"
     _avail_cache["val"]["nycha_spending"] = ok
     _avail_cache["ts"] = now
     return ok
@@ -847,15 +1029,15 @@ def _query_spending_summary() -> dict:
     ).fetchall()
     by_cat = con.execute(
         f"SELECT spending_category, COALESCE(SUM({_SPEND}),0) v FROM {src} "
-        f"WHERE spending_category IS NOT NULL GROUP BY spending_category ORDER BY v DESC LIMIT 15"
+        f"WHERE spending_category IS NOT NULL GROUP BY spending_category ORDER BY v DESC, spending_category LIMIT 15"
     ).fetchall()
     by_fund = con.execute(
         f"SELECT funding_source, COALESCE(SUM({_SPEND}),0) v FROM {src} "
-        f"WHERE funding_source IS NOT NULL GROUP BY funding_source ORDER BY v DESC LIMIT 15"
+        f"WHERE funding_source IS NOT NULL GROUP BY funding_source ORDER BY v DESC, funding_source LIMIT 15"
     ).fetchall()
     top_v = con.execute(
         f"SELECT vendor, COALESCE(SUM({_SPEND}),0) v FROM {src} "
-        f"WHERE vendor IS NOT NULL AND vendor NOT IN ('N/A','') GROUP BY vendor ORDER BY v DESC LIMIT 15"
+        f"WHERE vendor IS NOT NULL AND vendor NOT IN ('N/A','') GROUP BY vendor ORDER BY v DESC, vendor LIMIT 15"
     ).fetchall()
     s8 = con.execute(
         f"SELECT CASE WHEN upper(section_8)='Y' THEN 'Section 8' ELSE 'Other' END grp, "
@@ -892,7 +1074,7 @@ def _query_spending_by_development(fiscal_year, sort, order, page, limit) -> dic
     )
     total = con.execute(f"SELECT COUNT(*) FROM ({base}) t").fetchone()[0]
     rows = con.execute(
-        f"{base} ORDER BY {col} {order_sql} LIMIT ? OFFSET ?",
+        f"{base} ORDER BY {col} {order_sql}, development LIMIT ? OFFSET ?",
         [int(limit), (max(page, 1) - 1) * int(limit)]
     ).fetchall()
     con.close()
@@ -906,19 +1088,19 @@ def _query_spending_by_development(fiscal_year, sort, order, page, limit) -> dic
 
 @router.get("/spending/summary")
 async def nycha_spending_summary():
-    if not _spending_available():
-        return _SPENDING_EMPTY
+    if (nr := _not_ready("nycha_spending", _SPENDING_EMPTY)) is not None:
+        return nr
     try:
         return await _cached_async("nycha:spending:summary", _query_spending_summary)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA spending summary failed: {exc}")
+        return _read_failed("spending summary", exc, _SPENDING_EMPTY)
 
 
 @router.get("/spending/by-development")
 async def nycha_spending_by_development(fiscal_year: Optional[int] = None, sort: str = "spending",
                                         order: str = "desc", page: int = 1, limit: int = 50):
-    if not _spending_available():
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_spending", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     # ⚠ `available: True` with no rows, NOT a 500 and NOT `available: False` — the
     # lake is fine, that year simply has no partition. `fiscal_years` is served so
     # a consumer can tell "no data for 2027" from "we are broken".
@@ -930,7 +1112,7 @@ async def nycha_spending_by_development(fiscal_year: Optional[int] = None, sort:
     try:
         return await _cached_async(key, lambda: _query_spending_by_development(fiscal_year, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA spending by-development failed: {exc}")
+        return _read_failed("spending by-development", exc, _LIST_EMPTY)
 
 
 # --- Spending payment-grain record explorer ---------------------------------
@@ -961,22 +1143,46 @@ def _spend_rec_where(fiscal_year, spending_category, section_8):
     return "WHERE " + " AND ".join(where), params
 
 
+# The aggregate each sortable column is in _SPEND_REC_SELECT (test_nycha_spending_records_speed
+# pins that they match), so the key pass sorts exactly as the full row would.
+_SPEND_REC_SORT_EXPR = {"amount": "MAX(TRY_CAST(check_amount AS DOUBLE))",
+                        "issue_date": "MAX(issue_date)", "vendor": "MAX(vendor)"}
+
+
 def _query_spending_records(fiscal_year, q, spending_category, section_8, sort, order, page, limit) -> dict:
+    """One row per payment (document_id), paginated.
+
+    ⚠ LATE MATERIALIZATION. 23.1M feed rows collapse to 2.49M payments, and building
+    every payment's 13 MAX() columns to keep one page took ~20s cold (measured on prod
+    2026-10-01; memory was not the limit: 17.4s at 2 GB). So a first pass aggregates
+    only document_id + the sort key (+ the searched columns when `q` is set), picks the
+    page, and only the page's payments get their full row. Same rows, same order:
+    3.2-5.5s on the same queries. The export (a 50,000-row page) takes the same path.
+    """
     con = _con()
     src = f"read_parquet({_spending_glob(fiscal_year)}, hive_partitioning=true)"
     base_where, params = _spend_rec_where(fiscal_year, spending_category, section_8)
-    pay = f"{_SPEND_REC_SELECT} FROM {src} {base_where} GROUP BY document_id"
-    outer, oparams = "", []
-    if q:
-        outer = "WHERE vendor ILIKE ? OR purpose ILIKE ? OR document_id ILIKE ? OR contract_id ILIKE ?"
-        like = f"%{q}%"; oparams = [like, like, like, like]
-    xj, xsel = _crosswalk_clause("pay")
-    full = f"WITH pay AS ({pay}) SELECT pay.*{xsel} FROM pay {xj} {outer}"
-    total = con.execute(f"SELECT COUNT(*) FROM ({full}) t", params + oparams).fetchone()[0]
     col = _SPEND_REC_SORTS.get(sort, "amount")
     order_sql = "ASC" if order == "asc" else "DESC"
-    rows = con.execute(f"{full} ORDER BY {col} {order_sql} NULLS LAST LIMIT ? OFFSET ?",
-                       params + oparams + [int(limit), (max(page, 1) - 1) * int(limit)]).fetchall()
+    searched, outer, oparams = "", "", []
+    if q:
+        # The same aggregates the old full-row filter read: MAX(vendor), MAX(purpose), MAX(contract_id).
+        searched = ", MAX(vendor) AS q_vendor, MAX(purpose) AS q_purpose, MAX(contract_id) AS q_contract"
+        outer = "WHERE q_vendor ILIKE ? OR q_purpose ILIKE ? OR document_id ILIKE ? OR q_contract ILIKE ?"
+        like = f"%{q}%"; oparams = [like, like, like, like]
+    keys = (f"SELECT * FROM (SELECT document_id, {_SPEND_REC_SORT_EXPR[col]} AS sort_key{searched} "
+            f"FROM {src} {base_where} GROUP BY document_id) k {outer}")
+    total = con.execute(f"SELECT COUNT(*) FROM ({keys}) t", params + oparams).fetchone()[0]
+    # ⚠ document_id breaks ties: one row per payment, and the crosswalk join cannot
+    # repeat one (nycha_vendor_name is its primary key).
+    page_ids = (f"SELECT document_id FROM ({keys}) k "
+                f"ORDER BY sort_key {order_sql} NULLS LAST, document_id LIMIT ? OFFSET ?")
+    xj, xsel = _crosswalk_clause("pay")
+    pay = (f"{_SPEND_REC_SELECT} FROM {src} {base_where} "
+           f"AND document_id IN ({page_ids}) GROUP BY document_id")
+    rows = con.execute(f"WITH pay AS ({pay}) SELECT pay.*{xsel} FROM pay {xj} "
+                       f"ORDER BY pay.{col} {order_sql} NULLS LAST, pay.document_id",
+                       params + params + oparams + [int(limit), (max(page, 1) - 1) * int(limit)]).fetchall()
     cols = [d[0] for d in con.description]
     con.close()
     data = []
@@ -993,8 +1199,8 @@ async def nycha_spending_records(fiscal_year: Optional[int] = None, q: Optional[
                                  spending_category: Optional[str] = None, section_8: Optional[str] = None,
                                  sort: str = "amount", order: str = "desc",
                                  page: int = 1, limit: int = 25):
-    if not _spending_available():
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+    if (nr := _not_ready("nycha_spending", {"available": False, "data": [], "total": 0, "page": 1, "pages": 1})) is not None:
+        return nr
     # See _spending_years: an unknown partition is an empty result, not a 500.
     if _spending_fy_missing(fiscal_year):
         return {"available": True, "data": [], "total": 0, "page": 1, "pages": 1,
@@ -1004,7 +1210,7 @@ async def nycha_spending_records(fiscal_year: Optional[int] = None, q: Optional[
     try:
         return await _cached_async(key, lambda: _query_spending_records(fiscal_year, q, spending_category, section_8, sort, order, page, limit))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA spending records failed: {exc}")
+        return _read_failed("spending records", exc, _LIST_EMPTY)
 
 
 _SPEND_EXPORT_CAP = 50000
@@ -1046,6 +1252,22 @@ async def nycha_spending_records_export(fiscal_year: Optional[int] = None, q: Op
 # (routers/oce.py::get_vendor, via the nycha_vendor_crosswalk reverse lookup).
 # ---------------------------------------------------------------------------
 
+class NychaUnreadable(RuntimeError):
+    """A lake the vendor activity needs FAILED to read (not "not ingested yet")."""
+
+
+def _refuse_unreadable(out: dict) -> dict:
+    """Raise when a side is None because its lake FAILED to read, so no vendor-activity answer is
+    built (or cached) with that side as None, which every reader takes for "no NYCHA activity"
+    (review 2026-11-20 M12: the rollup is built once at the 04:00 pre-warm and kept 24 h, so one
+    failed read hid NYCHA on every vendor profile for a day). "Absent" (not ingested) stays None."""
+    bad = [d for side, d in (("contracts", "nycha_contracts"), ("spending", "nycha_spending"))
+           if out[side] is None and _avail_why.get(d) == "unreadable"]
+    if bad:
+        raise NychaUnreadable(f"unreadable: {', '.join(bad)}")
+    return out
+
+
 def _query_vendor_activity(names: list) -> dict:
     """Aggregate NYCHA contract + spending activity for a set of raw NYCHA vendor
     names (one PASSPort vendor can match several name variants). Contracts at
@@ -1081,18 +1303,152 @@ def _query_vendor_activity(names: list) -> dict:
                                "max_year": int(max_fy) if max_fy is not None else None}
         finally:
             con.close()
-    return out
+    return _refuse_unreadable(out)
+
+
+def _query_vendor_rollup() -> dict:
+    """Every NYCHA vendor NAME's activity, the figures `_query_vendor_activity` gives for
+    that one name, from ONE scan of each lake: {"contracts": {name: {...}} | None,
+    "spending": {name: {...}} | None} (None = that lake is unavailable, as there).
+
+    ⚠⚠ WHY (performance #1142, measured on prod 2026-11-18). The vendor profile's NYCHA
+    section scanned the whole 21.9M-row spending lake for EACH vendor (`vendor IN (?)`
+    prunes nothing): 0.88-1.2 s per crosswalked vendor, the one regularly slow api route
+    (`/oce/vendor/{id}`, ~360 `[slow]` lines a day), each scan holding a DuckDB pool
+    thread. Crawlers visit many distinct vendors, so the per-name cache rarely hit. This
+    rollup is 3.5 s (spending, 43,611 names) + 0.5 s (contracts, 3,523) once a day.
+    """
+    out = {"contracts": None, "spending": None}
+    if _available("nycha_contracts"):
+        con = _con()
+        try:
+            src = f"read_parquet({_file('nycha_contracts')})"
+            out["contracts"] = {
+                v: {"count": int(n), "current": float(cur), "invoiced": float(inv)}
+                for v, n, cur, inv in con.execute(
+                    f"WITH c AS ({_contracts_grain(src)}) "
+                    f"SELECT vendor, COUNT(*), COALESCE(SUM(current_amt),0), COALESCE(SUM(invoiced),0) "
+                    f"FROM c WHERE vendor IS NOT NULL GROUP BY vendor").fetchall()}
+        finally:
+            con.close()
+    if _spending_available():
+        con = _con()
+        try:
+            con.execute("SET memory_limit='2GB';")
+            src = f"read_parquet({_spending_glob()}, hive_partitioning=true)"
+            out["spending"] = {
+                v: {"total": float(total), "payments": int(pays),
+                    "min_year": int(lo) if lo is not None else None,
+                    "max_year": int(hi) if hi is not None else None}
+                for v, total, pays, lo, hi in con.execute(
+                    f"SELECT vendor, COALESCE(SUM({_SPEND}),0), COUNT(DISTINCT document_id), "
+                    f"MIN(fiscal_year), MAX(fiscal_year) FROM {src} "
+                    f"WHERE vendor IS NOT NULL GROUP BY vendor").fetchall()}
+        finally:
+            con.close()
+    return _refuse_unreadable(out)
+
+
+_ROLLUP_BUILD = threading.Lock()
+
+
+def _vendor_rollup() -> dict:
+    """The daily rollup, built ONCE when cold: concurrent first callers wait on the
+    build instead of each scanning the lake. Sync, inside the DuckDB pool."""
+    key = "nycha:vendor-rollup"
+    hit = _cache_get(key)
+    if hit is not _MISS:
+        return hit
+    with _ROLLUP_BUILD:
+        return _cached(key, _query_vendor_rollup)
+
+
+async def prewarm_vendor_rollup():
+    """For main.py's sequential startup pre-warm."""
+    await to_duckdb_thread(_vendor_rollup)
+
+
+# What each NYCHA tab on the org profile asks for when opened with no filters, exactly as
+# Organizations.php builds it (limit 25 where the controller sends it, else the endpoint's
+# default; each tab's default sort). A cached answer is keyed on these arguments, so they
+# must match the controller or the warm fills keys no reader asks for —
+# test_nycha_tab_prewarm.py reads the controller's defaults and compares.
+TAB_DEFAULTS = {
+    "budget": {"records": {"sort": "modified", "limit": 25}},
+    "revenue": {"records": {"sort": "recognized", "limit": 25}},
+    "contracts": {"list": {"sort": "current", "limit": 25}},
+    "spending": {"records": {"sort": "amount", "limit": 25},
+                 "by_development": {"sort": "spending", "limit": 50}},
+    "vendors": {"list": {"sort": "spending", "limit": 25}},
+}
+
+
+async def prewarm_tab_defaults():
+    """Warm every NYCHA tab's unfiltered view (#1516).
+
+    The cache lives in process for 24h, so it empties on every api restart (each deploy
+    and the 04:00 restart) and on every review decision (`clear_cache`). The first reader
+    after either paid the cold scan: the Contracts tab measured 3.8-5.8s at nginx, eight
+    times on 2026-12-02, against 0.06s warm. Sequential, one scan at a time, like main.py's
+    pre-warm. Each call is the endpoint itself, so the keys are the ones a request makes."""
+    t = TAB_DEFAULTS
+    await nycha_budget_summary()
+    await nycha_budget_units(fiscal_year=None)
+    await nycha_budget_records(fiscal_year=None, q=None, order="desc", page=1, **t["budget"]["records"])
+    await nycha_revenue_summary()
+    await nycha_revenue_sources(fiscal_year=None)
+    await nycha_revenue_records(fiscal_year=None, q=None, order="desc", page=1, **t["revenue"]["records"])
+    await nycha_contracts_summary()
+    await nycha_contracts(fiscal_year=None, q=None, order="desc", page=1, **t["contracts"]["list"])
+    summary = await nycha_spending_summary()
+    # The Spending tab opens on the latest year (Organizations.php `$sFy`).
+    fy = summary.get("latest_year") if isinstance(summary, dict) else None
+    await nycha_spending_by_development(fiscal_year=fy, order="desc", page=1, **t["spending"]["by_development"])
+    await nycha_spending_records(fiscal_year=fy, q=None, spending_category=None, section_8=None,
+                                 order="desc", page=1, **t["spending"]["records"])
+    await nycha_vendors(q=None, order="desc", page=1, **t["vendors"]["list"])
+
+
+def rewarm_soon() -> None:
+    """After `clear_cache`, warm the tabs again in the background (no-op without a loop)."""
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _run():
+        try:
+            await prewarm_tab_defaults()
+        except Exception as exc:  # noqa: BLE001 - a warm that fails leaves the old cold path
+            logger.warning("[nycha] tab re-warm failed: %s", exc_str(exc))
+    loop.create_task(_run())
+
+
+_NO_CONTRACTS = {"count": 0, "current": 0.0, "invoiced": 0.0}
+_NO_SPENDING = {"total": 0.0, "payments": 0, "min_year": None, "max_year": None}
 
 
 def vendor_activity_for_names(names: list) -> Optional[dict]:
     """Sync (DuckDB) — call via to_duckdb_thread from async handlers. Returns
     None when the vendor has no NYCHA activity at all, so callers can omit the
-    section entirely. Cached daily like the other NYCHA rollups."""
+    section entirely. Cached daily like the other NYCHA rollups.
+
+    ONE name (1,809 of 1,870 crosswalked vendors) reads the daily rollup. Several names
+    keep the exact query: payments are DISTINCT documents, and 45 documents carry more
+    than one vendor name, so per-name counts must not be summed."""
     names = sorted({(n or "").strip() for n in names} - {""})
     if not names:
         return None
-    key = "nycha:vendor-activity:" + "|".join(names)
-    act = _cached(key, lambda: _query_vendor_activity(names))
+    if len(names) == 1:
+        roll = _vendor_rollup()
+        act = {"contracts": None if roll["contracts"] is None
+                            else dict(roll["contracts"].get(names[0], _NO_CONTRACTS)),
+               "spending": None if roll["spending"] is None
+                            else dict(roll["spending"].get(names[0], _NO_SPENDING))}
+    else:
+        key = "nycha:vendor-activity:" + "|".join(names)
+        act = _cached(key, lambda: _query_vendor_activity(names))
     c, s = act.get("contracts"), act.get("spending")
     if not (c and c["count"]) and not (s and (s["payments"] or s["total"])):
         return None
@@ -1107,7 +1463,7 @@ async def nycha_vendor_activity(name: str):
     try:
         act = await to_duckdb_thread(vendor_activity_for_names, [name])
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA vendor activity failed: {exc}")
+        return _read_failed("vendor activity", exc, {"available": False})
     return {"available": act is not None, **(act or {})}
 
 
@@ -1205,12 +1561,16 @@ async def nycha_vendors(q: Optional[str] = None, sort: str = "spending", order: 
                         page: int = 1, limit: int = 25):
     """Searchable/sortable/paginated directory of all NYCHA vendors."""
     if not (_available("nycha_contracts") or _spending_available()):
-        return {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+        empty = {"available": False, "data": [], "total": 0, "page": 1, "pages": 1}
+        if "unreadable" in (_avail_why.get("nycha_contracts"), _avail_why.get("nycha_spending")):
+            return JSONResponse(status_code=503, content={**empty, "read_failed": True},
+                                headers={"Cache-Control": "no-store"})
+        return empty
     limit = max(1, min(int(limit), 200))
     try:
         return await to_duckdb_thread(_vendors_page, q, sort, order, page, limit)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA vendors failed: {exc}")
+        return _read_failed("vendors", exc, _LIST_EMPTY)
 
 
 _VEND_EXPORT_CAP = 50000
@@ -1236,18 +1596,21 @@ async def nycha_vendors_export(q: Optional[str] = None, sort: str = "spending", 
     })
 
 
-def _vendor_crosswalk_id(name: str) -> Optional[str]:
+def _vendor_crosswalk_id(name: str, con=None) -> Optional[str]:
+    """`con`: a caller's open connection, reused (the contract page reads everything on one)."""
     xpath = f"{_BASE.rstrip('/')}/nycha_vendor_crosswalk.parquet"
     if _BASE.lower().startswith("http") or not os.path.exists(xpath):
         return None
-    con = _con()
+    own = con is None
+    con = _con() if own else con
     try:
         r = con.execute(
             f"SELECT passport_supplier_id FROM read_parquet('{xpath}') "
             f"WHERE nycha_vendor_name = ? AND passport_supplier_id IS NOT NULL LIMIT 1", [name]
         ).fetchone()
     finally:
-        con.close()
+        if own:
+            con.close()
     return r[0] if r else None
 
 
@@ -1260,7 +1623,7 @@ def _query_vendor_contracts(name: str) -> list:
         src = f"(SELECT * FROM read_parquet({_file('nycha_contracts')}) WHERE vendor = ?)"
         rows = con.execute(
             f"WITH c AS ({_contracts_grain(src)}) SELECT c.* FROM c "
-            f"ORDER BY current_amt DESC NULLS LAST LIMIT 500", [name]
+            f"ORDER BY current_amt DESC NULLS LAST, contract_id LIMIT 500", [name]
         ).fetchall()
         cols = [d[0] for d in con.description]
     finally:
@@ -1294,7 +1657,7 @@ async def nycha_vendor(name: str):
     try:
         return await to_duckdb_thread(_vendor_profile, name)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA vendor profile failed: {exc}")
+        return _read_failed("vendor profile", exc, {"available": False, "vendor": name, "contract_list": [], "contracts": None, "spending": None})
 
 
 # ---------------------------------------------------------------------------
@@ -1303,57 +1666,61 @@ async def nycha_vendor(name: str):
 # ---------------------------------------------------------------------------
 
 def _query_nycha_contract(cid: str) -> Optional[dict]:
+    """ONE connection, and ONE read of the spending lake: the contract's rows go to a temp table the three
+    payment figures read (performance #1142: three connections and three lake scans took 1.0-1.4s quiet
+    and 7.8s in a burst; this reads 0.2-0.3s). A fresh connection, so the temp table is this call's own."""
     if not _available("nycha_contracts"):
         return None
     con = _con()
     try:
         src = f"(SELECT * FROM read_parquet({_file('nycha_contracts')}) WHERE contract_id = ?)"
         row = con.execute(f"WITH c AS ({_contracts_grain(src)}) SELECT c.* FROM c LIMIT 1", [cid]).fetchone()
-        cols = [d[0] for d in con.description]
-    finally:
-        con.close()
-    if not row:
-        return None
-    contract = dict(zip(cols, row))
-    for k in ("original", "current_amt", "invoiced", "releases"):
-        contract[k] = float(contract[k]) if contract.get(k) is not None else 0.0
+        if not row:
+            return None
+        contract = dict(zip([d[0] for d in con.description], row))
+        for k in ("original", "current_amt", "invoiced", "releases"):
+            contract[k] = float(contract[k]) if contract.get(k) is not None else 0.0
 
-    vid = _vendor_crosswalk_id(contract["vendor"]) if contract.get("vendor") else None
+        vid = _vendor_crosswalk_id(contract["vendor"], con) if contract.get("vendor") else None
 
-    payments = None
-    if _spending_available():
-        con = _con()
-        try:
+        payments = None
+        spending = _spending_available()
+        if not spending and _avail_why.get("nycha_spending") == "unreadable":
+            # The lake FAILED to read: the page says its payments could not be loaded, never shows
+            # the contract as if none were recorded (review 2026-11-22 C12). Not ingested = None.
+            payments = {"read_failed": True}
+        if spending:
             con.execute("SET memory_limit='2GB';")
-            src = f"read_parquet({_spending_glob()}, hive_partitioning=true)"
+            lake = f"read_parquet({_spending_glob()}, hive_partitioning=true)"
+            con.execute(f"CREATE TEMP TABLE pay_rows AS SELECT * FROM {lake} WHERE contract_id = ?", [cid])
             total, cnt, mn, mx = con.execute(
                 f"SELECT COALESCE(SUM({_SPEND}),0), COUNT(DISTINCT document_id), "
-                f"MIN(fiscal_year), MAX(fiscal_year) FROM {src} WHERE contract_id = ?", [cid]
+                f"MIN(fiscal_year), MAX(fiscal_year) FROM pay_rows"
             ).fetchone()
             by_year = con.execute(
-                f"SELECT fiscal_year, COALESCE(SUM({_SPEND}),0) FROM {src} "
-                f"WHERE contract_id = ? GROUP BY fiscal_year ORDER BY fiscal_year", [cid]
+                f"SELECT fiscal_year, COALESCE(SUM({_SPEND}),0) FROM pay_rows "
+                f"GROUP BY fiscal_year ORDER BY fiscal_year"
             ).fetchall()
             plist = con.execute(
-                f"WITH pay AS ({_SPEND_REC_SELECT} FROM {src} "
-                f"WHERE contract_id = ? AND document_id IS NOT NULL GROUP BY document_id) "
-                f"SELECT * FROM pay ORDER BY amount DESC NULLS LAST LIMIT 100", [cid]
+                f"WITH pay AS ({_SPEND_REC_SELECT} FROM pay_rows "
+                f"WHERE document_id IS NOT NULL GROUP BY document_id) "
+                f"SELECT * FROM pay ORDER BY amount DESC NULLS LAST, document_id LIMIT 100"
             ).fetchall()
             pcols = [d[0] for d in con.description]
-        finally:
-            con.close()
-        plist_out = []
-        for r in plist:
-            d = dict(zip(pcols, r))
-            d["amount"] = float(d["amount"]) if d.get("amount") is not None else 0.0
-            plist_out.append(d)
-        payments = {
-            "total": float(total), "count": int(cnt),
-            "min_year": int(mn) if mn is not None else None,
-            "max_year": int(mx) if mx is not None else None,
-            "by_year": [{"year": int(y), "spending": float(v)} for (y, v) in by_year if y is not None],
-            "list": plist_out,
-        }
+            plist_out = []
+            for r in plist:
+                d = dict(zip(pcols, r))
+                d["amount"] = float(d["amount"]) if d.get("amount") is not None else 0.0
+                plist_out.append(d)
+            payments = {
+                "total": float(total), "count": int(cnt),
+                "min_year": int(mn) if mn is not None else None,
+                "max_year": int(mx) if mx is not None else None,
+                "by_year": [{"year": int(y), "spending": float(v)} for (y, v) in by_year if y is not None],
+                "list": plist_out,
+            }
+    finally:
+        con.close()
     return {"available": True, "contract": contract, "vendor_id": vid, "payments": payments}
 
 
@@ -1363,26 +1730,35 @@ def search_vendors(term: str, limit: int = 8) -> list:
     grain) rather than the full 43k contracts∪spending aggregate, so the navbar
     typeahead stays snappy — the meaningful NYCHA-only vendors (e.g. ADAMS
     EUROPEAN) are contract vendors. Attaches the crosswalk vendor_id so matched
-    names can link to the City profile. Resilient: returns [] on any failure."""
+    names can link to the City profile. Not ingested yet: []. A read that FAILED raises, so the
+    search marks its answer incomplete instead of reading "no NYCHA vendor" (review 2026-11-20 L22)."""
     term = (term or "").strip()
-    if not term or not _available("nycha_contracts"):
+    if not term:
+        return []
+    if not _available("nycha_contracts"):
+        if _avail_why.get("nycha_contracts") == "unreadable":
+            raise RuntimeError("nycha_contracts parquet unreadable")
         return []
     try:
         con = _con()
         try:
-            src = f"(SELECT * FROM read_parquet({_file('nycha_contracts')}) WHERE vendor ILIKE ?)"
+            # The caller's text is a LITERAL: `\`, `%`, `_` escaped, and DuckDB has no default escape
+            # character, so it is named (review 2026-11-14 L28).
+            src = (f"(SELECT * FROM read_parquet({_file('nycha_contracts')}) "
+                   "WHERE vendor ILIKE ? ESCAPE '\\')")
+            esc = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             rows = con.execute(
                 f"WITH c AS ({_contracts_grain(src)}) "
                 f"SELECT vendor, COUNT(*) contracts, COALESCE(SUM(current_amt),0) cur "
                 f"FROM c WHERE vendor IS NOT NULL AND vendor <> '' "
-                f"GROUP BY vendor ORDER BY cur DESC LIMIT ?",  # `current` is a reserved word
-                [f"%{term}%", int(limit)]
+                f"GROUP BY vendor ORDER BY cur DESC, vendor LIMIT ?",  # `current` is a reserved word
+                [f"%{esc}%", int(limit)]
             ).fetchall()
         finally:
             con.close()
-    except Exception as exc:  # resilient (must never break federated search) but not silent
-        logger.warning(f"[nycha] search_vendors failed for {term!r}: {exc}")
-        return []
+    except Exception as exc:
+        logger.warning(f"[nycha] search_vendors failed for {term!r}: {exc_str(exc)}")
+        raise
     xw = _crosswalk_name_to_id()
     return [{"vendor": v, "contracts": int(n), "current": float(cur), "vendor_id": xw.get(v)}
             for (v, n, cur) in rows]
@@ -1395,7 +1771,13 @@ async def nycha_contract(id: str):
     try:
         data = await to_duckdb_thread(_query_nycha_contract, id)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"NYCHA contract profile failed: {exc}")
+        return _read_failed("contract profile", exc, {"available": False})
     if data is None:
+        # A lake that FAILED to read is not "no such contract" (the page's 404) (review 2026-11-20 M11).
+        if _avail_why.get("nycha_contracts") == "unreadable":
+            return _read_failed("contract profile", NychaUnreadable("nycha_contracts unreadable"), {"available": False})
         return {"available": False}
+    if (data.get("payments") or {}).get("read_failed"):
+        # The contract read; its payments did not. Never edge-cached: the next request tries again.
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
     return data

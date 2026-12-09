@@ -2,8 +2,7 @@
 
 
 @section('head')
-	<meta name="description" content="News and events from all of NYC's government agencies via the City Record" />
-	<meta rel="canonical" href="{!! route('notices') !!}" />
+	<meta name="description" content="{{ $slist[$section] ?? 'Notices' }} from all of NYC's government agencies, published in the City Record." />
 @endsection
 
 
@@ -13,34 +12,29 @@
 
 @section('content')
 	<div class="inner_container">
-		<div id="pos-header" class="org-header">
-			<div class="row mx-2">
-				<div class="col-md-9 org_detailheader">
-					<div class="db-eyebrow">Notices</div>
-					<h1 class="main_hdr db-profile-title">{{ $slist[$section] }}
-						@if ($section == 'events')
-							&nbsp;<a title="Copy Events iCal feed link" onclick="copyLinkM(this, 'events-ical-link');"><i class="bi bi-calendar-event share_icon_container" data-bs-toggle="popover" data-content="Events iCal feed link copied to clipboard" placement="left" trigger="manual" style="cursor: pointer; top:-3px;"></i></a>
-							<textarea id="events-ical-link" class="details">{!! route('noticesIcalEvents') !!}</textarea>
-						@endif
-						@if ($section == 'news')
-							&nbsp;<a title="Copy News RSS feed link" onclick="copyLinkM(this, 'news-rss-link');"><i class="bi bi-rss share_icon_container" data-bs-toggle="popover" data-content="News RSS feed link copied to clipboard" placement="left" trigger="manual" style="cursor: pointer; top:-3px;"></i></a>
-							<textarea id="news-rss-link" class="details">{!! route('noticesRSSNews') !!}</textarea>
-						@endif
-					</h1>
-					<p>{!! $details['description'] !!}</p>
-				</div>
-				<div class="col-md-3 mt-2" id="org_summary">
-					<table class="table-sm stats-table" width="100%">
-					<thead>
-						<tr>
-						<th scope="col" width="50%" class="text-center px-0" data-content="See the project info published on specific dates.">Year&nbsp;<small><i class="bi bi-question-circle-fill ml-1" style="top:-1px;position:relative;"></i></small></th>
-						<th scope="col" width="50%" id="pub_date_filter"></th>
-						</tr>
-					</thead>
-					</table>
-				</div>
-			</div>
-		</div>
+		<x-db.page-head :title="$slist[$section]">
+			<x-slot:titleExtra>
+				@if ($section == 'events')
+					&nbsp;<a title="Copy Events iCal feed link" onclick="copyLinkM(this, 'events-ical-link');"><i class="bi bi-calendar-event share_icon_container" data-bs-toggle="popover" data-content="Events iCal feed link copied to clipboard" placement="left" trigger="manual" style="cursor: pointer; top:-3px;"></i></a>
+					<textarea id="events-ical-link" class="details">{!! route('noticesIcalEvents') !!}</textarea>
+				@endif
+				@if ($section == 'news')
+					&nbsp;<a title="Copy News RSS feed link" onclick="copyLinkM(this, 'news-rss-link');"><i class="bi bi-rss share_icon_container" data-bs-toggle="popover" data-content="News RSS feed link copied to clipboard" placement="left" trigger="manual" style="cursor: pointer; top:-3px;"></i></a>
+					<textarea id="news-rss-link" class="details">{!! route('noticesRSSNews') !!}</textarea>
+				@endif
+			</x-slot:titleExtra>
+			{!! $details['description'] !!}
+			<x-slot:actions>
+				<table class="table-sm stats-table" id="org_summary">
+				<thead>
+					<tr>
+					<th scope="col" class="text-center px-0" data-content="See the project info published on specific dates.">Year&nbsp;<small><i class="bi bi-question-circle-fill ml-1" style="top:-1px;position:relative;"></i></small></th>
+					<th scope="col" id="pub_date_filter"></th>
+					</tr>
+				</thead>
+				</table>
+			</x-slot:actions>
+		</x-db.page-head>
 
 		<div class="db-tabs-wrap is-scroll org_headermenu mb-4">
 			<nav class="db-tabs submenu_org" aria-label="Notices sections">
@@ -74,21 +68,27 @@
 		function details(d) {
 			return '<table cellpadding="5" cellspacing="0" border="0" style="padding-left:50px;">'+
 			  @foreach ((array)$details['details'] as $h=>$f)
-				(d["{{ $f }}"] ? '<tr><td>{{ $h }}:</td><td>'+d["{{ $f }}"]+'</td></tr>' : '') +
+				(d["{{ $f }}"] ? '<tr><td>{{ $h }}:</td><td>'+escHtml(d["{{ $f }}"])+'</td></tr>' : '') +
 			  @endforeach
 			'</table>';
 		}
 		var datatable = null
-		var dataurl = '{!! $url !!}'
+		var dataurl = {{ Js::from($url) }}
 		var year = null
 		
 		$(document).ready(function() {
 			/* custom pub_date filter on top-right */
-			//$.get("{!! $dates_req_url !!}", function (resp) {
-			fapireq("{!! $dates_req_url !!}", function (resp) {
-				var select = $('<select class="filter mt-1" style="width:100%;" id="filter-1" name="filter-1" aria-controls="myTable"><option value="" selected>- Publication Date -</option></select>')
+			// ⚠ The data is loaded ONE YEAR at a time (the url's `pubdate`; one year of notices
+			// is ~44,000 rows), so there is no "all years". The placeholder used to be a
+			// choosable empty value: picking it again loaded year '' and left the table at
+			// "Showing 0 to 0 of 0 entries". It is disabled now, and an empty value never
+			// reloads. Its id is its own: `filter-1` is DBTable.columnFilters' id for the
+			// column-1 (Agency) filter, so the two shared one id and that label pointed here.
+			fapireq({{ Js::from($dates_req_url) }}, function (resp) {
+				var select = $('<select class="filter mt-1" style="width:100%;" id="pub-date-filter" name="pub-date-filter" aria-label="Publication year" aria-controls="myTable"><option value="" disabled>- Publication Date -</option></select>')
 					.appendTo($("#pub_date_filter"))
 					.on('change', function () {
+						if (!$(this).val()) return;
 						year = $(this).val()
 						$('.loading').show()
 						//datatable.ajax.url(dataurl.replace('pubdate', val)).load(function () {
@@ -149,44 +149,18 @@
 
 					@if ($details['filters'])
 						initComplete: function () {
-							this.api().columns([{{ $details['fltsCols'] }}]).every(function (c,a,i) {
-								var delim = {!! json_encode($details['fltDelim']) !!};
-								var column = this;
-								var select = $('<select class="filter" id="filter-' + column[0][0] + '" name="filter-' + column[0][0] + '" aria-controls="myTable"><option value="" selected>- ' + $(column.header()).text() + ' -</option></select>')
-									.appendTo($("div.toolbar .row"))
-									.on('change', function () {
-										var val = $(this).val()
-										column
-											.search(val ? val : '', false, false)
-											.draw();
-									});
-								select.wrap('<div class="drop_dowm_select col"></div>');
-								$('div.toolbar').insertAfter('#myTable_filter');
-
-								var tt = []
-								dd = column.data()
-
-								column.data().each(function (d, j) {
-									d = typeof d == 'string' ? d.replace(/<[^>]+>/gi, '') : d
-									if (c in delim && typeof d == 'string') {
-										d.split(delim[c]).forEach(function (v, k) {
-											tt.push(v)
-										})
-									}
-									else
-										tt.push(d)
-								})
-								tt = [...new Set(tt)]
-
-								tt.sort().forEach(function (d, j) {
-									select.append('<option value="'+d+'">'+d+'</option>')
-								});
+							// Column filters come from the one builder, DBTable.columnFilters (db-tables.js).
+							// Ids stay filter-<col>, so the presets below still find them by id.
+							var flt = DBTable.columnFilters(this.api(), {
+								columns: [{{ $details['fltsCols'] }}],
+								delims: {{ Js::from($details['fltDelim']) }},
 							});
+							if (Object.keys(flt).length) { $('div.toolbar').insertAfter('#myTable_filter'); }
 
 							@foreach ($details['filters'] as $i=>$v)
 								@if ($v)
 									setTimeout(function(){
-										$('#filter-{{ $i }}').find('[value*="{!! $v !!}"]').prop('selected',true).trigger('change')
+										$('#filter-{{ $i }}').find({{ Js::from('[value*="' . $v . '"]') }}).prop('selected',true).trigger('change')
 									}, 500 + 1000 * {{ $i }});
 								@endif
 							@endforeach
@@ -257,7 +231,7 @@
 		<div class="col-md-12">
 			<div class="bottom_lastupdate">
 		@if ($dataset)
-				<p class="lead"><img src="/img/info.png"> This data comes from <a href="{{ $dataset['Citation URL'] }}" target="_blank">{{ $dataset['Name'] ?? '' }}</a><span class="float-right" style="font-weight: 300;"><i>Last updated {{ $crolLastUpdated ?? explode(' ', $dataset['Last Updated'] ?? '')[0] }}</i></span></p>
+				<p class="lead"><img src="/img/info.png"> This data comes from <a href="{{ $dataset['Citation URL'] }}" target="_blank">{{ $dataset['Name'] ?? '' }}</a><span class="float-right" style="font-weight: 300;"><i>Last updated {{ \App\Custom\DateText::date($crolLastUpdated ?? explode(' ', $dataset['Last Updated'] ?? '')[0]) }}</i></span></p>
 			</div>
 		</div>
 	</div>

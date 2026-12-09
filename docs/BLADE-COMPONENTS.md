@@ -6,8 +6,11 @@
 > CSS — no new styling, one source of truth. Live demo: **`/styleguide/components`**;
 > full visual reference: `/styleguide`.
 
-Files live in `app/resources/views/components/db/`. Laravel 7 auto-discovers
-them as `<x-db.NAME>`.
+Files live in `app/resources/views/components/db/`. Laravel auto-discovers
+them as `<x-db.NAME>`. Every one is shown in the living reference (`/styleguide`,
+`/styleguide/components`, `/styleguide/provenance`) or named as site chrome:
+`test_styleguide_coverage.py`. Each has a React twin in `sarapis/databook-ui` (the
+Claude Design system), which vendors this repo's CSS.
 
 ## Conventions
 
@@ -35,17 +38,24 @@ them as `<x-db.NAME>`.
 | `x-db.tab` | `href`, `active` | `<x-db.tab href="#" active>Overview</x-db.tab>` |
 | `x-db.alert` | `tone`, `dismissible`, `icon` | `<x-db.alert tone="warning">Heads up.</x-db.alert>` |
 | `x-db.eyebrow` | — | `<x-db.eyebrow>Procurement</x-db.eyebrow>` |
-| `x-db.hero` | `title`, `eyebrow` | `<x-db.hero title="Agencies" eyebrow="Directory">…</x-db.hero>` |
+| `x-db.page-head` | `title`, `description` (or the slot, for links), `trail`, slots `titleExtra`, `actions` | **Every Data page's header** (owner, 2026-10-30; `test_data_page_head.py`). The trail defaults to `SiteNav::dataTrail()` (Data / section); the chrome's breadcrumbs hide while it shows. `<x-db.page-head title="Vendors" description="…" />` |
+| `x-db.hero` | `title`, `eyebrow` | **Landing pages only** (home, a project site's front), never a Data page. `<x-db.hero title="Agencies" eyebrow="Directory">…</x-db.hero>` |
 | `x-db.search` | `placeholder` (+ `name`/`id` pass through to input) | `<x-db.search name="q" placeholder="Search…" />` |
 | `x-db.empty` | `icon`, `title` | `<x-db.empty title="No results">Try another filter.</x-db.empty>` |
 | `x-db.icon` | `name` | `<x-db.icon name="arrow-right" />` |
-| `x-db.chart-card` | `title` | wraps a `<canvas>` in the fixed-height `.db-chart-body` |
+| `x-db.chart-card` | `title` | wraps a `<canvas>` in the fixed-height `.db-chart-body`; colours from `js/db-charts.js` (`DBChart.palette`, `.slice` for part-to-whole) |
+| `x-db.term` | `slug` | a glossary term (`App\Custom\Glossary`, `/glossary`): `<x-db.term slug="registered-amount">registered amount</x-db.term>` |
+| `x-db.toc` | `items`, `title`, `numbered` | a page's contents: sticky sidebar from `md` up |
+| `x-db.source-files` | `sources`, `title` | "Where this came from": each City file's fetch time and SHA-256 (`App\Custom\SourceFiles`) |
+| `x-db.data-provenance` | `mode=page\|scoped\|record`, `datasets`, `coverage` | the datasets accordion on profile pages |
+| `x-db.provenance-mark` / `-legend` / `-coverage` | `tier=derived\|ai\|reviewed\|volunteer` | a value not straight from the City (`/styleguide/provenance`) |
+| `x-db.volunteer-note` / `-checked` / `-source` | see each file | a volunteer contribution, its review state and its source |
+| chrome: `x-db.appbar`, `account-menu`, `left-menu`, `site-shell`, `site-footer`, `shell-script`, `workspace`, `workspace-link` | — | drawn by the layout; the signed-in shell is `<x-db.site-shell>` |
 
 ## Notes / limits
 
-- **Laravel 7**: anonymous components + `@props` + `$attributes->merge()` (class
-  concatenation) all work; the `@class` directive and `$attributes->class()`
-  helper are 8+ — don't use them here.
+- **Colours** come from the tokens (`var(--db-*)`) or, in a chart, `DBChart`; the Data
+  pages carry no hex literal and no raw Bootstrap `.btn` (`test_data_page_head.py`).
 - The dropdown-tab (`.db-tab-dd` + JS menu), profile headers, facet rails, map
   controls, org chart, jobs grid, and the orange Analysis components are v2 —
   use raw `.db-*` markup for those until componentized.

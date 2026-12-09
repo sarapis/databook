@@ -18,9 +18,11 @@ class SliceLinks
      * @param string $route  the route each linkable slice opens
      * @param string $param  the route parameter the slice's slug fills
      * @param string $fragment  an anchor to land on, without the '#' ('' for none)
+     * @param array  $extra  further route parameters every link carries (e.g. an
+     *                       agency tab's `org`, so its slice opens that agency's list)
      * @return array [{label, color, href|null}]
      */
-    public static function links($block, string $route, string $param, string $fragment = ''): array
+    public static function links($block, string $route, string $param, string $fragment = '', array $extra = []): array
     {
         $out = [];
         foreach ((is_array($block) ? ($block['items'] ?? []) : []) as $it) {
@@ -31,7 +33,7 @@ class SliceLinks
                       // legend — the canvas legend is off.
                       'color' => $it['color'] ?? 'UNKNOWN',
                       'href'  => (!($it['grey'] ?? false) && ($it['slug'] ?? '') !== '')
-                          ? route($route, [$param => $it['slug']]) . ($fragment !== '' ? '#' . $fragment : '')
+                          ? route($route, array_merge($extra, [$param => $it['slug']])) . ($fragment !== '' ? '#' . $fragment : '')
                           : null];
         }
         return $out;

@@ -43,7 +43,7 @@ This document details the data flow for the "Civil Service Titles" dashboard (`/
 3.  The file is instantly available at `/var/shared/dashboard_data.json` in the App container.
 4.  Clear cache to see changes immediately:
     ```bash
-    sudo docker exec databook-app php artisan view:clear
+    sudo docker exec -u www-data databook-app php artisan view:clear
     ```
 
 *No manual file copying is required.*

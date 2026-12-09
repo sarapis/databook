@@ -101,4 +101,15 @@ return [
 
     'prefix' => env('CACHE_PREFIX', Str::slug(env('APP_NAME', 'laravel'), '_').'_cache'),
 
+    /*
+    | Laravel 13's unserialization hardening, opted into 2026-09-25 (it was
+    | null, i.e. OFF, because our config file predates it). `false` means a
+    | cached value is unserialized with allowed_classes=false: no object can be
+    | revived from the cache, so a poisoned entry cannot become a gadget chain.
+    | ⚠ Safe only because every value this app caches is an array or scalar
+    | (DatabookAPI decodes JSON with assoc=true) — test_l13_unserialization.py.
+    | Caching an object would come back as __PHP_Incomplete_Class.
+    */
+    'serializable_classes' => false,
+
 ];

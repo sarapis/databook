@@ -88,7 +88,7 @@ class CsvDataset:
                     if v == '':
                         t = 'string';
                     else:
-                        t = 'numeric' if re.search('^[-+]?\s*\d+\.?\d*$', v.strip()) else 'string'
+                        t = 'numeric' if re.search(r'^[-+]?\s*\d+\.?\d*$', v.strip()) else 'string'
                 else:
                     t = 'string'
                     
@@ -182,5 +182,5 @@ class CsvDataset:
         
         
     def url2fn(url):
-        return re.findall('([^/]+?)(?:\.csv)?$', url)[0].lower()
+        return re.findall(r'([^/]+?)(?:\.csv)?$', url)[0].lower()
         

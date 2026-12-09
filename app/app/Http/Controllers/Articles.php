@@ -29,9 +29,9 @@ class Articles extends Controller
 
         return view('article', [
             'article' => $article,
-            'pagetitle' => $article['title'] . " | NYC Databook",
+            'pagetitle' => $article['title'],
             'breadcrumbs' => [
-                [route('root'), 'Home'],
+                [route('blog'), 'Blog'],
                 [null, $article['title']],
             ],
         ]);
@@ -49,7 +49,7 @@ class Articles extends Controller
 
         return view('blog', [
             'articles' => $articles,
-            'pagetitle' => 'Blog | WeGovNYC Databook',
+            'pagetitle' => 'Blog',
             'breadcrumbs' => [
                 [route('root'), 'Home'],
                 [null, 'Blog'],

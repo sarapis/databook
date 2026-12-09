@@ -54,10 +54,11 @@ def _views_putting_a_url_in_a_stat_val():
 def test_every_view_that_renders_a_url_in_a_stat_val_lets_it_break():
     views = _views_putting_a_url_in_a_stat_val()
     # non-vacuity: a guard that scans nothing passes, which is this repo's
-    # oldest defect. The two known emitters are orgsAgencies + orgsDirectory.
-    assert len(views) >= 2, f"scanned the views and found only {len(views)} URL emitters"
+    # oldest defect. The known emitter is orgsAgencies (orgsDirectory, the other,
+    # was an unrouted view and was deleted 2026-09-25).
+    assert len(views) >= 1, f"scanned the views and found only {len(views)} URL emitters"
     names = {p.name for p in views}
-    assert {"orgsAgencies.blade.php", "orgsDirectory.blade.php"} <= names, names
+    assert {"orgsAgencies.blade.php"} <= names, names
 
     for p in views:
         code = _code(p)

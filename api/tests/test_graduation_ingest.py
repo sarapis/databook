@@ -149,7 +149,7 @@ def test_the_section_endpoint_filters_to_School_grain():
 
 def test_the_view_section_keys_on_the_DBN_not_the_building():
     """`Geographic Subdivision` holds a DBN (02M422), so the section must read
-    `system_code`. `location_code` is the building (M422) and matches nothing.
+    `dbn` (the school register's DBN). `location_code` (M422) matches nothing.
     """
     path = os.path.join(API, '..', 'app', 'app', 'Custom', 'SchoolDatasets.php')
     src = open(os.path.normpath(path), encoding='utf-8').read()
@@ -157,8 +157,8 @@ def test_the_view_section_keys_on_the_DBN_not_the_building():
     start = src.index("'graduation' => [")
     block = src[start:src.index("],", src.index("'DBNkey'", start))]
     assert "'table' => 'graduationoutcomes'" in block
-    assert "'DBNkey' => 'system_code'" in block, (
-        "the graduation section must key on system_code (the DBN)")
+    assert "'DBNkey' => 'dbn'" in block, (
+        "the graduation section must key on dbn (the DBN)")
     assert "'location_code'" not in block
 
 

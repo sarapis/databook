@@ -29,11 +29,20 @@ test.describe('Databook smoke', () => {
         expect(await page.title()).not.toEqual('');
     });
 
-    test('organizations page hydrates stat counters', async ({ page }) => {
-        // /organizations redirects to the agencies list, whose stat tiles are
-        // populated from the API after load; a broken API leaves the counter
-        // blank (a &nbsp; placeholder) or 0. #agencies_no is the live hook.
+    test('organizations overview counts City government bodies', async ({ page }) => {
+        // /organizations is its own overview page (it used to redirect to the
+        // agencies list). Its "What All Organizations holds" band is rendered
+        // server-side from the API; a broken API leaves no group or a 0.
         await safeGoto(page, '/organizations');
+        const cityCount = page.locator('.org-ov-groups h3 .org-ov-num').first();
+        await expect(cityCount).toBeVisible({ timeout: 30_000 });
+        await expect(cityCount).toHaveText(/[1-9]/, { timeout: 30_000 });
+    });
+
+    test('agencies list hydrates stat counters', async ({ page }) => {
+        // The agencies list's stat tiles are populated from the API after load;
+        // a broken API leaves the counter blank (a &nbsp; placeholder) or 0.
+        await safeGoto(page, '/organizations/agencies');
         const counter = page.locator('#agencies_no');
         await expect(counter).toBeVisible({ timeout: 30_000 });
         await expect(counter).toHaveText(/[1-9]/, { timeout: 30_000 });

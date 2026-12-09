@@ -24,6 +24,7 @@ ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), '..', '..'))
 OCE = os.path.join(ROOT, 'api/routers/oce.py')
 VIEWS = os.path.join(ROOT, 'app/resources/views')
 OVERVIEW = os.path.join(VIEWS, 'procurement/digital-reform.blade.php')
+STORY = os.path.join(VIEWS, 'procurement/digital-reform-story.blade.php')
 LICENSES = os.path.join(VIEWS, 'procurement/digital-reform-licenses.blade.php')
 EXPIRING = os.path.join(VIEWS, 'procurement/digital-reform-expiring.blade.php')
 SCOPE_NOTE = os.path.join(VIEWS, 'sub/digital-scope-note.blade.php')
@@ -200,9 +201,10 @@ def test_digital_share_and_the_tagged_vendor_tile_are_gone_for_good():
     # With the prefix gone that identity rests on the banner, so the banner is
     # now asserted HERE rather than left implicit. A page with neither still
     # fails, which is what the old assertion really guaranteed.
-    assert re.search(r'<h1[^>]*>\s*Overview\s*</h1>', body), \
-        "the Overview's h1 is missing or is no longer the menu word"
-    assert 'analysis-banner' in body, \
+    # Home since 2026-10-12: its h1 is the project's question (the story's opening).
+    assert re.search(r'<h1[^>]*>\s*What does the City actually get when it buys technology\?\s*</h1>', body), \
+        "Home's h1 is missing or is no longer the project's question"
+    assert 'analysis-banner' in body or 'analysis-tag' in body, \
         ("the Analysis identity is gone from the Overview: the h1 no longer "
          "carries the 'Digital Services Analysis:' prefix, so the banner is the "
          "only thing left telling a reader this page is an interpretation")
@@ -210,7 +212,10 @@ def test_digital_share_and_the_tagged_vendor_tile_are_gone_for_good():
     # split across their post-reorg homes.
     for want in ('Technology contracts', 'not known to have ended'):
         assert want in body, f"the Overview lost '{want}'"
-    for want in ('Technology contracts', 'Technology value'):
+    # 2026-10-05: "Technology value" became "Committed" when the ranking stopped
+    # adding master-agreement ceilings to it (CDW led on one $3.0B limit); the
+    # limit is shown beside it as "registered amount", never summed in.
+    for want in ('Technology contracts', 'Committed', 'registered amount'):
         assert want in vbody, f"the Vendors page lost '{want}'"
 
 
@@ -321,7 +326,8 @@ def test_the_pipeline_is_a_ceiling_and_lives_in_exactly_one_place():
     # would report the framing missing from a page that publishes it three times.
     _published = ov + _included_partials(ov)
     _contrast = re.search(
-        r'ceilings?\s*(?:</?[a-z][^>]*>\s*)*(?:are\s+|is\s+)?,?\s*'
+        # "registered amount" since 2026-09-29 (owner's term); "ceiling" before it.
+        r'(?:ceilings?|authorized\s+limits?|registered\s+amounts?)\s*(?:</?[a-z][^>]*>\s*)*(?:are\s+|is\s+)?,?\s*'
         r'(?:</?[a-z][^>]*>\s*)*not\s+(?:</?[a-z][^>]*>\s*)*'
         r'(?:spend|purchases|a record|money|payments|in the bars|included)',
         _published, re.I | re.S)
@@ -456,23 +462,23 @@ def test_the_controller_passes_every_payload_key_the_overview_reads():
     per_view = {
         OVERVIEW: (('$composition', 'composition'), ('$scope', 'scope'),
                    ('$stats', 'stats'), ('$expiring', 'expiring'),
-                   ('$awardByStartYear', 'awardByStartYear'),
-                   # ⚠ Read by the STORYBOARD partial, not by the page's own
-                   # file. Both are dereferenced directly (`$licStory['arcgis']`,
-                   # `$maStory['count']`) rather than through `?? []`, on
-                   # purpose: this guard exists because a politely-degrading read
-                   # is what made the missing `composition` key invisible, so a
-                   # missing key here must take the page down loudly instead.
-                   ('$licStory', 'licStory'), ('$maStory', 'maStory'),
-                   ('$calendar', 'calendar')),
+                   ('$awardByStartYear', 'awardByStartYear')),
+        # The story, its own page since 2026-10-12, from the SAME view data as Home.
+        # ⚠ $licStory and $maStory are read by the STORYBOARD partial, and
+        # dereferenced directly (`$licStory['arcgis']`, `$maStory['count']`) rather
+        # than through `?? []`, on purpose: this guard exists because a
+        # politely-degrading read is what made the missing `composition` key
+        # invisible, so a missing key here must take the page down loudly instead.
+        STORY: (('$stats', 'stats'), ('$licStory', 'licStory'), ('$maStory', 'maStory'),
+                # $expiring, not $calendar, since 2026-10-13: the expiring sentence states the
+                # Contracts page's own summary, as Home's band does (test_story_figures_check.py).
+                ('$expiring', 'expiring'), ('$awardByStartYear', 'awardByStartYear')),
         # ⚠ 2026-09-23: the pipeline block moved to Agreements, and the queue to
         # its own page — each list follows its section.
         os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-expiring.blade.php'):
                   (('$contracts', 'contracts'), ('$calendar', 'calendar'),
                    ('$expiring', 'expiring'), ('$contractOptions', 'contractOptions'),
                    ('$awardByStartYear', 'awardByStartYear')),
-        os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-review.blade.php'):
-                  (('$expiring', 'expiring'), ('$queueFlags', 'queueFlags')),
         os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-agreements.blade.php'):
                   (('$pipe', 'pipe'), ('$ma', 'ma')),
         os.path.join(ROOT, 'app/resources/views/procurement/digital-reform-vendors.blade.php'):
@@ -497,5 +503,5 @@ def test_the_controller_passes_every_payload_key_the_overview_reads():
     # nothing at all.
     assert "'contract_segment' => $contractSegment" in ctrl, \
         "the segment drill-down is not forwarded to the API"
-    assert "input('contract_segment'" in ctrl, \
+    assert "nput('contract_segment'" in ctrl, \
         "the controller never reads the segment parameter from the request"

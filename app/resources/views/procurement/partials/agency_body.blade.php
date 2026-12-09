@@ -17,15 +17,24 @@
       $vendors           array   — vendor rows
 --}}
 @php
-    $agencyName = $agency['name'] ?? 'Agency';
+    // On an org's own page the org's shown name (App\Custom\OrgName); standalone, the agency text.
+    $agencyName = (isset($org) && is_array($org) && \App\Custom\OrgName::shown($org) !== '')
+        ? \App\Custom\OrgName::shown($org) : ($agency['name'] ?? 'Agency');
 
     // Derived highlights from the contracts/vendors already in scope (no extra query).
     // Largest contract + count of contracts expiring within 12 months (renewal signal).
+    // One row per contract; `value` is current-else-award and `amount_kind` says what it
+    // is. Only COMMITTED contracts compete for "largest": a master's figure is an
+    // registered amount and an in-approval vehicle is not yet committed.
+    // The money tiles in compact form (full figure in the title): seven tiles in a row
+    // left a full-dollar figure too narrow, and it broke mid-number ("$2,112,3 / 61,483").
+    $fmtTileM = \App\Custom\Money::short(...);
     $largest = null; $expiringSoon = 0;
     $nowTs = time(); $in12 = strtotime('+12 months');
     foreach ($contracts as $c) {
-        $amt = (float) ($c['award_amount'] ?? 0);
-        if (!$largest || $amt > (float) ($largest['award_amount'] ?? 0)) $largest = $c;
+        $amt = (float) ($c['value'] ?? $c['award_amount'] ?? 0);
+        if (($c['amount_kind'] ?? 'committed') === 'committed'
+            && (!$largest || $amt > (float) ($largest['value'] ?? $largest['award_amount'] ?? 0))) $largest = $c;
         $ts = !empty($c['end_date']) ? strtotime($c['end_date']) : 0;
         if ($ts && $ts >= $nowTs && $ts <= $in12) $expiringSoon++;
     }
@@ -51,11 +60,28 @@
         <div class="db-stat">
             <div class="db-stat-label">Contracts</div>
             <div class="db-stat-value">{{ number_format($stats['contracts'] ?? 0) }}</div>
+            <div class="db-stat-sub">registered, each counted once</div>
         </div>
         <div class="db-stat is-accent">
-            <div class="db-stat-label">Total Value @include('procurement.partials.source_badge', ['source' => 'mocs'])</div>
-            <div class="db-stat-value">${{ number_format($stats['total_value'] ?? 0, 0) }}</div>
+            <div class="db-stat-label">Committed @include('procurement.partials.source_badge', ['source' => 'mocs'])</div>
+            @php $committedV = $stats['committed'] ?? $stats['total_value'] ?? 0; @endphp
+            <div class="db-stat-value" title="${{ number_format($committedV, 0) }}">{{ $fmtTileM($committedV) }}</div>
+            <div class="db-stat-sub">current value of registered contracts</div>
         </div>
+        @if(($stats['ceiling_count'] ?? 0) > 0)
+        <div class="db-stat">
+            <div class="db-stat-label">Master agreements</div>
+            <div class="db-stat-value" title="${{ number_format($stats['ceiling'] ?? 0, 0) }}">{{ $fmtTileM($stats['ceiling'] ?? 0) }}</div>
+            <div class="db-stat-sub">registered amount on {{ number_format($stats['ceiling_count']) }}; not committed, not added</div>
+        </div>
+        @endif
+        @if(($stats['in_approval_count'] ?? 0) > 0)
+        <div class="db-stat">
+            <div class="db-stat-label">In approval</div>
+            <div class="db-stat-value" title="${{ number_format($stats['in_approval'] ?? 0, 0) }}">{{ $fmtTileM($stats['in_approval'] ?? 0) }}</div>
+            <div class="db-stat-sub">{{ number_format($stats['in_approval_count']) }} not yet registered; not committed</div>
+        </div>
+        @endif
         <div class="db-stat">
             <div class="db-stat-label">Solicitations</div>
             <div class="db-stat-value">{{ number_format($stats['solicitations'] ?? 0) }}</div>
@@ -84,7 +110,7 @@
                 <div style="font-size: var(--db-text-lg); font-weight: var(--db-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="{{ $topVendor['name'] ?? '' }}">
                     @if(!empty($topVendor['vendor_id']))<a href="{{ route('procurement.vendor', ['id' => $topVendor['vendor_id']]) }}">{{ $topVendor['name'] ?? '—' }}</a>@else{{ $topVendor['name'] ?? '—' }}@endif
                 </div>
-                <div style="color: var(--db-primary); font-weight: var(--db-weight-semibold); font-variant-numeric: tabular-nums;">${{ number_format($topVendor['total_value'] ?? 0, 0) }}<span style="color: var(--db-text-muted); font-weight: var(--db-weight-regular);"> · {{ number_format($topVendor['contract_count'] ?? 0) }} contracts</span></div>
+                <div style="color: var(--db-primary); font-weight: var(--db-weight-semibold); font-variant-numeric: tabular-nums;">${{ number_format($topVendor['total_value'] ?? 0, 0) }}<span style="color: var(--db-text-muted); font-weight: var(--db-weight-normal);"> · {{ number_format($topVendor['contract_count'] ?? 0) }} contracts</span></div>
             </div></div>
         </div>
         @endif
@@ -92,7 +118,7 @@
         <div class="col-md-6 mb-3">
             <div class="db-card h-100"><div class="db-card-body">
                 <div style="font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); color: var(--db-text-muted); margin-bottom: var(--db-space-1);">Largest contract</div>
-                <div style="font-size: var(--db-text-lg); font-weight: var(--db-weight-semibold); color: var(--db-primary); font-variant-numeric: tabular-nums;">${{ number_format($largest['award_amount'] ?? 0, 0) }}</div>
+                <div style="font-size: var(--db-text-lg); font-weight: var(--db-weight-semibold); color: var(--db-primary); font-variant-numeric: tabular-nums;">${{ number_format($largest['value'] ?? $largest['award_amount'] ?? 0, 0) }}</div>
                 <div style="color: var(--db-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="{{ $largest['vendor'] ?? '' }}">
                     <span style="font-family: var(--db-font-mono); font-size: var(--db-text-xs);">@if(!empty($largest['ctr_id']))<a href="{{ route('procurement.contract', ['id' => $largest['ctr_id']]) }}">{{ $largest['contract_id'] ?? $largest['ctr_id'] }}</a>@else{{ $largest['contract_id'] ?? '—' }}@endif</span>@if(!empty($largest['vendor'])) · {{ $largest['vendor'] }}@endif
                 </div>
@@ -111,7 +137,7 @@
         </div>
         <div class="col-lg-6 mb-4">
             <div class="db-chart-card h-100">
-                <div class="db-chart-head"><span class="db-chart-title">Spending By Year</span></div>
+                <div class="db-chart-head"><span class="db-chart-title">Committed by start year</span></div>
                 <div class="db-chart-body" style="height: 250px;"><canvas id="yearlySpendingChart"></canvas></div>
             </div>
         </div>
@@ -120,7 +146,7 @@
     <div class="row">
         <div class="col-lg-6 mb-4">
             <div class="db-chart-card h-100">
-                <div class="db-chart-head"><span class="db-chart-title">Top Vendors (By Spending)</span></div>
+                <div class="db-chart-head"><span class="db-chart-title">Top vendors (by committed value)</span></div>
                 <div class="db-chart-body" style="height: 300px;"><canvas id="vendorPieChart"></canvas></div>
             </div>
         </div>
@@ -129,7 +155,7 @@
                 <div class="db-chart-head"><span class="db-chart-title">Top 10 Vendors</span></div>
                 <div class="table-responsive" style="max-height: 300px;">
                     <table class="db-table">
-                        <thead><tr><th>Vendor</th><th class="db-num">Value</th></tr></thead>
+                        <thead><tr><th>Vendor</th><th class="db-num">Committed</th></tr></thead>
                         <tbody>
                             @foreach(array_slice($vendors, 0, 10) as $vendor)
                             <tr>
@@ -153,7 +179,7 @@
         <div class="d-flex align-items-center" style="gap: var(--db-space-15);">
             <h3 class="mb-0">Checkbook Spending @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h3>
         </div>
-        <a href="{{ route('procurement.transactions.search', ['agency' => $agencyName]) }}" class="db-btn db-btn-outline db-btn-sm">Explore spending →</a>
+        <a href="{{ route('procurement.transactions.search', ['agency' => $agencyName] + (!empty($agency['org_id']) ? ['org_id' => $agency['org_id']] : [])) }}" class="db-btn db-btn-outline db-btn-sm">Explore spending →</a>
     </div>
 
     <div class="db-stat-grid mb-4" id="agSpendStats">
@@ -170,7 +196,7 @@
         </div>
         <div class="col-lg-6 mb-4" id="agSubCard" style="display:none;">
             <div class="db-card h-100"><div class="db-card-body">
-                <h3 style="margin: 0 0 var(--db-space-1); font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); color: var(--db-text-muted);">Top sub-vendors</h3>
+                <h3 style="margin: 0 0 var(--db-space-1); font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); color: var(--db-text-muted);">Top sub-vendors, reported by primes</h3>
                 <div class="db-ranked-list" id="agSubList"></div>
             </div></div>
         </div>
@@ -198,7 +224,7 @@
                         <th>Contract ID</th>
                         <th>Title</th>
                         <th class="sortable" data-table="contracts" data-key="vendor" data-type="string">Vendor <span class="sort-icon"></span></th>
-                        <th class="db-num sortable" data-table="contracts" data-key="award_amount" data-type="number">Amount <span class="sort-icon"></span></th>
+                        <th class="db-num sortable" data-table="contracts" data-key="value" data-type="number">Amount <span class="sort-icon"></span></th>
                         <th class="sortable" data-table="contracts" data-key="start_date" data-type="string">Start <span class="sort-icon"></span></th>
                         <th class="sortable" data-table="contracts" data-key="end_date" data-type="string">End <span class="sort-icon"></span></th>
                         <th>Status</th>
@@ -262,7 +288,7 @@
                     <tr>
                         <th class="sortable" data-table="vendors" data-key="name" data-type="string">Vendor <span class="sort-icon"></span></th>
                         <th class="db-num sortable" data-table="vendors" data-key="contract_count" data-type="number">Contracts <span class="sort-icon"></span></th>
-                        <th class="db-num sortable" data-table="vendors" data-key="total_value" data-type="number">Total Value @include('procurement.partials.source_badge', ['source' => 'mocs']) <span class="sort-icon"></span></th>
+                        <th class="db-num sortable" data-table="vendors" data-key="total_value" data-type="number">Committed @include('procurement.partials.source_badge', ['source' => 'mocs']) <span class="sort-icon"></span></th>
                     </tr>
                 </thead>
                 <tbody id="vendorsTableBody"></tbody>
@@ -278,7 +304,7 @@
             <h3 class="mb-0">Recent Transactions @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h3>
             <span id="orgTxCount" class="db-badge db-badge-neutral">—</span>
         </div>
-        <a href="{{ route('procurement.transactions.search', ['agency' => $agencyName]) }}" class="db-btn db-btn-outline db-btn-sm">View All Transactions →</a>
+        <a href="{{ route('procurement.transactions.search', ['agency' => $agencyName] + (!empty($agency['org_id']) ? ['org_id' => $agency['org_id']] : [])) }}" class="db-btn db-btn-outline db-btn-sm">View All Transactions →</a>
     </div>
     <div class="db-table-wrap">
         <div class="table-responsive">
@@ -316,7 +342,7 @@
     .sort-icon { font-size: 0.7em; color: var(--db-primary); }
 </style>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+@include('sub.chartjs')
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     DBChart.apply(Chart);
@@ -385,6 +411,16 @@ document.addEventListener('DOMContentLoaded', function() {
         return { render, next, prev, sortBy };
     }
 
+    // A contract's figure by its kind: a master's is a registered amount, an
+    // in-approval vehicle's is not committed (never "$0" for a value not on record).
+    function amountCell(c) {
+        const v = (c.value !== undefined && c.value !== null) ? c.value : c.award_amount;
+        if (v === undefined || v === null) return '<span class="text-muted">not recorded</span>';
+        const kind = c.amount_kind === 'ceiling' ? '<div class="text-muted small">registered amount</div>'
+            : c.amount_kind === 'in_approval' ? '<div class="text-muted small">in approval</div>' : '';
+        return '$' + Math.round(v).toLocaleString() + kind;
+    }
+
     // Contract row renderer
     function renderContractRow(c) {
         const statusClass = (c.status === 'Active') ? 'db-badge-success' : 'db-badge-neutral';
@@ -392,7 +428,7 @@ document.addEventListener('DOMContentLoaded', function() {
             <td><a href="/procurement/contract/${c.ctr_id}" class="fw-semibold">${c.contract_id || c.ctr_id}</a></td>
             <td class="text-muted">${c.contract_title || ''}</td>
             <td>${(c.vendor || '').substring(0, 40)}</td>
-            <td class="db-num">$${(c.award_amount || 0).toLocaleString()}</td>
+            <td class="db-num">${amountCell(c)}</td>
             <td class="text-nowrap">${c.start_date || '-'}</td>
             <td class="text-nowrap">${c.end_date || '-'}</td>
             <td><span class="db-badge ${statusClass}"><span class="db-dot"></span>${c.status || '-'}</span></td>
@@ -470,7 +506,7 @@ document.addEventListener('DOMContentLoaded', function() {
             data: {
                 labels: yearlyData.map(d => d.year),
                 datasets: [{
-                    label: 'Spending ($)',
+                    label: 'Committed ($)',
                     data: yearlyData.map(d => d.total_value),
                     backgroundColor: DBChart.accent,
                     borderRadius: 4
@@ -505,10 +541,14 @@ document.addEventListener('DOMContentLoaded', function() {
     const agencyName = @json($agencyName);
     if (!agencyName) return;
     const apiBase = @json(config('apis.fapi_public_entry', 'https://api.databook.nyc'));
-    const url = `${apiBase}/oce/transactions?agency=${encodeURIComponent(agencyName)}&limit=10&sort=date&order=desc`;
+    // org_id: every Checkbook spelling of this org, exactly (the name alone missed
+    // DCWP's "&" spellings and read $0); the name stays for an org with none.
+    const orgId = @json($agency['org_id'] ?? null);
+    const url = `${apiBase}/oce/transactions?agency=${encodeURIComponent(agencyName)}${orgId ? '&org_id=' + encodeURIComponent(orgId) : ''}&limit=10&sort=date&order=desc`;
 
+    // ⚠ A non-200 (the api's 503 past its query limit) is an error, never a zero.
     fetch(url)
-        .then(r => r.json())
+        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(data => {
             const rows = data.data || [];
             const tbody = document.getElementById('orgTxTableBody');
@@ -545,7 +585,8 @@ document.addEventListener('DOMContentLoaded', function() {
     const agencyName = @json($agencyName);
     if (!agencyName) return;
     const apiBase = @json(config('apis.fapi_public_entry', 'https://api.databook.nyc'));
-    const q = encodeURIComponent(agencyName);
+    const orgId = @json($agency['org_id'] ?? null);
+    const q = encodeURIComponent(agencyName) + (orgId ? '&org_id=' + encodeURIComponent(orgId) : '');
     const money = n => {
         n = parseFloat(n || 0);
         if (n >= 1e9) return '$' + (n/1e9).toFixed(1) + 'B';
@@ -569,10 +610,13 @@ document.addEventListener('DOMContentLoaded', function() {
         let tiles = tile('Actual spending', money(tx && tx.total_amount), 'paid out', true) +
                     tile('Payments', (tx && tx.total ? Number(tx.total).toLocaleString() : '0'), 'transactions');
         if (mwbe && mwbe.available) {
-            tiles += tile('Certified M/WBE', money(mwbe.certified_mwbe && mwbe.certified_mwbe.total_amount), 'of spending');
+            tiles += tile('Certified M/WBE', money(mwbe.certified_mwbe && mwbe.certified_mwbe.total_amount), 'of City payments');
             tiles += tile('Woman-owned', money(mwbe.woman_owned && mwbe.woman_owned.total_amount));
-        } else if (sub && sub.payment_count > 0) {
-            tiles += tile('Sub-vendor spending', money(sub.total_amount), Number(sub.payment_count).toLocaleString() + ' payments');
+        }
+        // Stated beside paid, never added: a prime-reported sub-vendor payment is part of
+        // the prime's City payment (api modules/spendgrain).
+        if (sub && sub.payment_count > 0) {
+            tiles += tile('Reported paid to sub-vendors', money(sub.total_amount), 'by primes, part of their payments');
         }
         if (stats) stats.innerHTML = tiles;
 

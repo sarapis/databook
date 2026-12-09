@@ -11,26 +11,20 @@
     instantly and a cold/slow Parquet-scan endpoint only delays its own widget
     (never the whole page). Same pattern as the transactions table.
 --}}
-<div class="db-hero">
-    <div class="inner_container">
-        <div class="container db-hero-inner">
-            <div class="db-hero-copy">
-                <div class="db-eyebrow" style="color: var(--db-accent);">Procurement</div>
-                <h1>Spending @include('procurement.partials.source_badge', ['source' => 'checkbook'])</h1>
-                <p style="max-width: 62ch; font-size: var(--db-text-lg); line-height: 1.5; color: var(--db-text-on-navy-muted); margin: var(--db-space-2) 0 0;">Every dollar the City of New York pays out — searchable by payee, agency, and expense category, sourced from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener" style="color: var(--db-on-dark-accent);">Checkbook NYC</a>.</p>
-                <form action="{{ route('procurement.transactions.search') }}" method="GET" style="margin-top: var(--db-space-4); max-width: 620px;">
-                    <div class="db-search">
-                        <i class="bi bi-search"></i>
-                        <input type="search" name="q" placeholder="Search payees, agencies, categories…" aria-label="Search spending" autocomplete="off">
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div>
-</div>
-
 <div class="inner_container">
-    <div class="container" style="padding-top: var(--db-space-5); padding-bottom: var(--db-space-8);">
+    <div class="container" style="padding-bottom: var(--db-space-8);">
+
+        <x-db.page-head title="Transactions" tab="City payments">
+            <x-slot:titleExtra> @include('procurement.partials.source_badge', ['source' => 'checkbook'])</x-slot:titleExtra>
+            Every payment the City of New York makes, searchable by payee, agency and expense category, from <a href="https://www.checkbooknyc.com" target="_blank" rel="noopener">Checkbook NYC</a>.
+        </x-db.page-head>
+        <form action="{{ route('procurement.transactions.search') }}" method="GET" class="mb-4" style="max-width: 620px;">
+            <div class="db-search">
+                <i class="bi bi-search"></i>
+                <input type="search" name="q" placeholder="Search payees, agencies, categories…" aria-label="Search spending" autocomplete="off">
+            </div>
+        </form>
+
 
         {{-- Stat tiles (values filled client-side) --}}
         <div class="db-stat-grid">
@@ -94,12 +88,12 @@
         {{-- Sub-vendor spending lens (shown client-side when there's data) --}}
         <div id="subvendor-section" style="margin-top: var(--db-space-7); display: none;">
             <div style="display: flex; align-items: baseline; justify-content: space-between; gap: var(--db-space-2); margin-bottom: var(--db-space-1);">
-                <h2 style="margin: 0; font-size: var(--db-text-xl);">Sub-vendor spending</h2>
+                <h2 style="margin: 0; font-size: var(--db-text-xl);">Sub-vendor payments reported by primes</h2>
                 <a href="{{ route('procurement.transactions.search', ['fiscal_year' => $fiscal_year, 'sub_vendor' => 'Yes']) }}" class="db-btn db-btn-ghost db-btn-sm">View all sub-vendor payments</a>
             </div>
-            <p style="color: var(--db-text-muted); font-size: var(--db-text-sm); margin: 0 0 var(--db-space-2);">Payments the City made to sub-vendors working under prime contractors.</p>
+            <p style="color: var(--db-text-muted); font-size: var(--db-text-sm); margin: 0 0 var(--db-space-2);">What prime contractors report paying their sub-vendors. This money is part of the primes' City payments above: it is shown here, never added to them.</p>
             <div class="db-stat-grid">
-                <div class="db-stat is-accent"><div class="db-stat-label">Sub-vendor spending</div><div class="db-stat-value" id="sv-total">—</div><div class="db-stat-sub">FY{{ $fiscal_year }}</div></div>
+                <div class="db-stat is-accent"><div class="db-stat-label">Reported paid to sub-vendors</div><div class="db-stat-value" id="sv-total">—</div><div class="db-stat-sub">FY{{ $fiscal_year }}</div></div>
                 <div class="db-stat"><div class="db-stat-label">Payments</div><div class="db-stat-value" id="sv-payments">—</div></div>
                 <div class="db-stat"><div class="db-stat-label">Sub-vendors</div><div class="db-stat-value" id="sv-subs">—</div></div>
                 <div class="db-stat"><div class="db-stat-label">Prime vendors</div><div class="db-stat-value" id="sv-primes">—</div></div>
@@ -110,7 +104,7 @@
                     <div class="db-ranked-list" id="sv-top-subs"></div>
                 </div></div>
                 <div class="db-card"><div class="db-card-body">
-                    <h3 style="margin: 0 0 var(--db-space-1); font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); color: var(--db-text-muted);">Top primes routing sub-payments</h3>
+                    <h3 style="margin: 0 0 var(--db-space-1); font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); color: var(--db-text-muted);">Primes reporting the most</h3>
                     <div class="db-ranked-list" id="sv-top-primes"></div>
                 </div></div>
             </div>
@@ -122,12 +116,13 @@
                 <h2 style="margin: 0; font-size: var(--db-text-xl);">M/WBE spending</h2>
                 <a href="{{ route('procurement.transactions.search', ['fiscal_year' => $fiscal_year, 'woman_owned' => 'Yes']) }}" class="db-btn db-btn-ghost db-btn-sm">View women-owned payments</a>
             </div>
-            <p style="color: var(--db-text-muted); font-size: var(--db-text-sm); margin: 0 0 var(--db-space-2);">Spending attributed to minority- and women-owned business enterprises, per Checkbook NYC's certification categories.</p>
+            <p style="color: var(--db-text-muted); font-size: var(--db-text-sm); margin: 0 0 var(--db-space-2);">City payments to minority- and women-owned business enterprises, per Checkbook NYC's certification categories. M/WBE sub-vendor payments reported by primes are a separate figure: that money is already inside the primes' payments, so the two are never added.</p>
             <div class="db-stat-grid">
                 <div class="db-stat is-accent"><div class="db-stat-label">Certified M/WBE spending</div><div class="db-stat-value" id="mw-certified">—</div><div class="db-stat-sub">FY{{ $fiscal_year }}</div></div>
                 <div class="db-stat"><div class="db-stat-label">Woman-owned</div><div class="db-stat-value" id="mw-woman">—</div></div>
                 <div class="db-stat"><div class="db-stat-label">Emerging (EBE)</div><div class="db-stat-value" id="mw-emerging">—</div></div>
                 <div class="db-stat"><div class="db-stat-label">Certified payments</div><div class="db-stat-value" id="mw-certified-n">—</div></div>
+                <div class="db-stat"><div class="db-stat-label">M/WBE sub-vendors, reported by primes</div><div class="db-stat-value" id="mw-sub-certified">—</div><div class="db-stat-sub">part of the primes' payments, not added</div></div>
             </div>
             <div class="db-card" style="margin-top: var(--db-space-4);"><div class="db-card-body">
                 <h3 style="margin: 0 0 var(--db-space-1); font-size: var(--db-text-2xs); font-weight: var(--db-weight-bold); text-transform: uppercase; letter-spacing: var(--db-tracking-caps); color: var(--db-text-muted);">Spending by M/WBE category</h3>
@@ -139,7 +134,7 @@
 </div>
 
 <style>.db-rank-skel { color: var(--db-text-muted); font-size: var(--db-text-sm); padding: var(--db-space-2) 0; }</style>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+@include('sub.chartjs')
 <script>
 (function () {
     const FY = {{ (int) $fiscal_year }};
@@ -253,6 +248,7 @@
         $('mw-certified-n').textContent = num((d.certified_mwbe||{}).payment_count);
         $('mw-woman').textContent = money((d.woman_owned||{}).total_amount);
         $('mw-emerging').textContent = money((d.emerging||{}).total_amount);
+        $('mw-sub-certified').textContent = money(((d.sub_vendor_reported||{}).certified_mwbe||{}).total_amount);
         $('mw-categories').innerHTML = (d.by_category || []).map((c, i) =>
             `<a class="db-ranked-item" href="/procurement/transactions/search?fiscal_year=${FY}&mwbe_category=${enc(c.category||'')}" style="text-decoration:none;color:inherit;">` +
             `<span class="db-ranked-rank">${i+1}</span>` +

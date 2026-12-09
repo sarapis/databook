@@ -25,12 +25,10 @@ routers/payroll.py.
 import csv
 import os
 import time
-import xml.etree.ElementTree as ET
 
-import requests
-
-from extractors import checkbook_post, clean_text, get_current_fiscal_year, upload_to_s3
-from modules.errfmt import exc_str
+from extractors import (
+    checkbook_page, checkbook_last_page, records_pages, clean_text, get_current_fiscal_year, upload_to_s3,
+)
 
 FILE_NAME = "payroll_data.csv"
 MAX_RECORDS_PER_REQUEST = 20000
@@ -48,6 +46,7 @@ def _num(text: str | None) -> float:
         return 0.0
 
 
+@records_pages("payroll")
 def download_payroll(year: str = None, dry_run: bool = False) -> tuple[str | None, int]:
     """Download + roll up Checkbook NYC payroll for a fiscal year. Returns
     (rollup_csv_path|None, rollup_row_count)."""
@@ -68,12 +67,9 @@ def download_payroll(year: str = None, dry_run: bool = False) -> tuple[str | Non
         <criteria><name>fiscal_year</name><type>value</type><value>{year}</value></criteria>
     </search_criteria>
 </request>"""
-        try:
-            resp = checkbook_post(payload, label="payroll")
-            root = ET.fromstring(resp.content)
-        except (requests.exceptions.RequestException, ET.ParseError) as e:
-            print(f"[payroll] error at offset {offset}: {exc_str(e)}")
-            break
+        # A failed page raises CheckbookIncomplete: the rollup is written only after
+        # every page arrived (review 2026-11-14 M18).
+        root = checkbook_page(payload, label="payroll", where=f"FY{year} offset {offset}")
 
         txns = root.findall(".//transaction")
         if not txns:
@@ -102,7 +98,7 @@ def download_payroll(year: str = None, dry_run: bool = False) -> tuple[str | Non
 
         if rows_in % 200000 < MAX_RECORDS_PER_REQUEST:
             print(f"[payroll] FY{year}: {rows_in:,} rows read, {len(agg):,} groups so far")
-        if dry_run or len(txns) < MAX_RECORDS_PER_REQUEST:
+        if dry_run or checkbook_last_page(root, offset, len(txns), MAX_RECORDS_PER_REQUEST):
             break
         offset += MAX_RECORDS_PER_REQUEST
         time.sleep(1)
@@ -146,6 +142,8 @@ async def run(dry_run: bool = False) -> dict:
 
 if __name__ == "__main__":
     import argparse
+    from extractors import configure_cli_logging
+    configure_cli_logging()
     ap = argparse.ArgumentParser(description="Download + roll up Checkbook NYC Payroll")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--year", type=str, default=None)
