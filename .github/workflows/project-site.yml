@@ -69,7 +69,8 @@ jobs:
       - run: pip install PyYAML==6.0.3
       - name: Round trip through the database model
         working-directory: .
-        run: python3 scripts/site-content-roundtrip.py
+        run: |
+          if ls projects/*/site.config.yml >/dev/null 2>&1; then python3 scripts/site-content-roundtrip.py; else echo "projects/ is not in the public snapshot, so there is nothing to round-trip"; fi
 
   # ⚠ The publish job RETIRED 2026-10-13 (PROJECT-SITES-PLAN decision 37): site content
   # lives in Postgres and is published from its rows (api/modules/sitebuild.py, the
